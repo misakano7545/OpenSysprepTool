@@ -379,3 +379,53 @@ TEST_CASE("sysprep: sequence report lists every step with its SC word")
     CHECK(text.find("RunSysprep") != std::string::npos);
     CHECK(text.find("ClearJunkfiles") != std::string::npos);
 }
+
+// 虚拟机实测（Win10 19045 审核模式，sysprep 跑过一轮后）抓到的问题：
+// ImageState=IMAGE_STATE_UNDEPLOYABLE 时，界面显示「封装支持：支持」，
+// plan() 也一条阻塞项都不报 —— 用户会照着按下去，白等一轮重启。
+TEST_CASE("sysprep: UNDEPLOYABLE 是阻塞项，不是提示")
+{
+    osp::sysinfo::SysprepInfo info;
+    info.available = true;
+    info.imageState = "IMAGE_STATE_UNDEPLOYABLE";
+    info.phase = "undeployable";
+    info.sysprepPending = false;
+    info.auditMode = false;
+
+    osp::sysprep::Report report;
+    osp::sysprep::appendSetupStateChecks(info, report);
+    CHECK(report.blockers.size() == 1);
+    CHECK(!report.warnings.empty() == false); // 阻塞项足够，不再重复提示
+    CHECK(report.blockers[0].find("不可部署") != std::string::npos);
+    CHECK(report.blockers[0].find("UNDEPLOYABLE") != std::string::npos);
+}
+
+TEST_CASE("sysprep: 审核模式给提示但不拦，待 OOBE 也只给提示")
+{
+    {
+        osp::sysinfo::SysprepInfo info;
+        info.available = true;
+        info.imageState = "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT";
+        info.phase = "auditMode";
+        info.auditMode = true;
+
+        osp::sysprep::Report report;
+        osp::sysprep::appendSetupStateChecks(info, report);
+        CHECK(report.blockers.empty()); // 审核模式正是该封装的时候
+        CHECK(report.warnings.size() == 1);
+        CHECK(report.warnings[0].find("审核模式") != std::string::npos);
+    }
+    {
+        osp::sysinfo::SysprepInfo info;
+        info.available = true;
+        info.imageState = "IMAGE_STATE_SPECIALIZE_RESEAL_TO_OOBE";
+        info.phase = "pendingOobe";
+        info.sysprepPending = true;
+
+        osp::sysprep::Report report;
+        osp::sysprep::appendSetupStateChecks(info, report);
+        CHECK(report.blockers.empty());
+        CHECK(report.warnings.size() == 1);
+        CHECK(report.warnings[0].find("OOBE") != std::string::npos);
+    }
+}

@@ -3313,11 +3313,27 @@ SmokeResult runSmokeTest(bool visible)
                 break;
             }
         }
-        context.record(
-            firstButton != nullptr && ::GetWindowTheme(firstButton) != nullptr,
-            "真实按钮挂上了视觉样式（GetWindowTheme 非空）",
-            firstButton == nullptr ? "页面上没有按钮" : "IsThemeActive=" + std::to_string(::IsThemeActive())
-        );
+        // 会话 0（vmtoolsd 拉起）、经典主题、Server Core 上 IsThemeActive()=0，
+        // 这时按钮本来就不该有视觉样式 —— 那是环境的属性，不是程序的缺陷。
+        // 但它也不能静默放过：有主题的会话里必须真的挂上，否则等于没验。
+        const bool themed = ::IsThemeActive() != 0;
+        if (!themed)
+        {
+            context.record(
+                true,
+                "环境无视觉样式，跳过按钮主题检查（IsThemeActive=0）",
+                "会话 0 / 经典主题下属正常；有主题的会话里这条必须真的通过"
+            );
+        }
+        else
+        {
+            context.record(
+                firstButton != nullptr && ::GetWindowTheme(firstButton) != nullptr,
+                "真实按钮挂上了视觉样式（GetWindowTheme 非空）",
+                firstButton == nullptr ? "页面上没有按钮"
+                                       : "IsThemeActive=" + std::to_string(::IsThemeActive())
+            );
+        }
     }
 
     // TAPPMSGFORM 提示框（不上屏）：尺寸 480x242、正文回显、确定返回确认

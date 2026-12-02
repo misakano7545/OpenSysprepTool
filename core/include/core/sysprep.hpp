@@ -74,6 +74,10 @@ Report plan(const Options& options);
 // 而不是只能在恰好有挂起更新的机器上验证。
 Report plan(const Options& options, const std::vector<sysinfo::Check>& checks);
 
+// 按 ImageState 判定封装态：UNDEPLOYABLE 记阻塞项，待 OOBE / 审核模式记提示。
+// 拆出来是为了能用构造出来的 SysprepInfo 直接验证这四条分支。
+void appendSetupStateChecks(const sysinfo::SysprepInfo& info, Report& report);
+
 std::string dryRunReport(const Report& report);
 std::string toJson(const Report& report);
 

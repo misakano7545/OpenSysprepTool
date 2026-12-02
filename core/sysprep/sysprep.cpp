@@ -311,6 +311,39 @@ Sha2Check checkSha2Support(const std::string& image)
     return check;
 }
 
+// 按 ImageState 决定的封装态：有的只能提示，有的必须拦。
+// 单独抽出来是为了能用构造出来的 SysprepInfo 单测 —— plan() 内部那条路径
+// 必须真的采集本机状态，谁也没法在测试机上把 ImageState 改成 UNDEPLOYABLE。
+void appendSetupStateChecks(const sysinfo::SysprepInfo& info, Report& report)
+{
+    if (info.phase == "undeployable")
+    {
+        // 阻塞而不是提示：UNDEPLOYABLE 的系统上 sysprep 一定失败，
+        // 「提示一下然后照跑」等于让用户白等一轮重启。
+        report.blockers.push_back(
+            "镜像状态不可部署（ImageState=" + info.imageState +
+            "）：sysprep 的通用化次数已耗尽或上次未走完，需先用 DISM 修复映像"
+        );
+        return;
+    }
+    if (info.sysprepPending)
+    {
+        report.warnings.push_back(
+            "此系统已经 generalize 完成，正在等待进入 OOBE（ImageState=" + info.imageState +
+            "），再次封装大概率失败；SC 在这里会提示「此系统已经被成功封装，确定继续封装？」"
+        );
+        return;
+    }
+    if (info.auditMode)
+    {
+        report.warnings.push_back(
+            "当前处于审核模式（ImageState=" + info.imageState +
+            "）：Administrator 已启用、sysprep 界面常驻桌面属正常现象，"
+            "这是 OEM 预装态，封装会在该模式下执行"
+        );
+    }
+}
+
 Report plan(const Options& options)
 {
     return plan(options, {});
@@ -410,21 +443,7 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedC
         // SC 在同一位置会弹「此系统已经被成功封装，确定继续封装？」再让人决定。
         // 只有真的 generalize 完、在等 OOBE 才配这句话；
         // 审核模式（*_RESEAL_TO_AUDIT）是 OEM 预装态，正是该封装的时候，不能报警。
-        if (checkup.sysprep.sysprepPending)
-        {
-            report.warnings.push_back(
-                "此系统已经 generalize 完成，正在等待进入 OOBE（ImageState=" + checkup.sysprep.imageState +
-                "），再次封装大概率失败；SC 在这里会提示「此系统已经被成功封装，确定继续封装？」"
-            );
-        }
-        else if (checkup.sysprep.auditMode)
-        {
-            report.warnings.push_back(
-                "当前处于审核模式（ImageState=" + checkup.sysprep.imageState +
-                "）：Administrator 已启用、sysprep 界面常驻桌面属正常现象，"
-                "这是 OEM 预装态，封装会在该模式下执行"
-            );
-        }
+        appendSetupStateChecks(checkup.sysprep, report);
     }
 
     report.steps.push_back("1. 前置检查      sysprep.exe 存在、目标系统具备 SHA-2 签名支持");

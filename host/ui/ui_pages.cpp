@@ -525,23 +525,43 @@ Page systemPage(const sysinfo::CheckupReport& report)
     std::string arch = report.os.architecture.empty() ? std::string("unknown") : report.os.architecture;
     arch += report.os.is64BitOs ? "（64 位系统）" : "（32 位系统）";
 
+    // 值列只有 184px（图纸 Lab_SysprepSupportv 的宽度），9pt 下大约装得下 13 个汉字。
+    // 虚拟机实测：「不支持（镜像状态 UNDEPLOYABLE，需先修复）」被截成
+    // 「不支持（镜像状态: UNDEPLOY...」，恰好把最要紧的结论吃掉了。
+    // 所以这里只写结论 + 短语，完整原因（ImageState 原文）放进 note 走悬停提示。
     std::string sysprepText;
+    std::string sysprepNote;
     if (!report.sysprep.available)
     {
-        sysprepText = "不支持（未找到 sysprep.exe）";
+        sysprepText = "不支持（无 sysprep）";
+        sysprepNote = "本机找不到 sysprep.exe，无法封装";
+    }
+    else if (report.sysprep.phase == "undeployable")
+    {
+        // IMAGE_STATE_UNDEPLOYABLE：通用化次数耗尽或上次没走完，再封一定失败。
+        // 必须是「不支持」，不能落到最后的「支持」上。
+        sysprepText = "不支持（镜像不可部署）";
+        sysprepNote = "ImageState=" + report.sysprep.imageState +
+            "：sysprep 的通用化次数已耗尽或上次未走完，需先用 DISM 修复映像";
     }
     else if (report.sysprep.sysprepPending)
     {
-        sysprepText = "不支持（已 generalize，等待进入 OOBE）";
+        sysprepText = "不支持（待进 OOBE）";
+        sysprepNote = "ImageState=" + report.sysprep.imageState +
+            "：已 generalize 完成，正在等待进入 OOBE，再次封装大概率失败";
     }
     else if (report.sysprep.auditMode)
     {
         // 审核模式是 OEM 预装态，正是封装该干活的状态，SC 也显示"支持此系统"
-        sysprepText = "支持（当前为审核模式）";
+        sysprepText = "支持（审核模式）";
+        sysprepNote = "ImageState=" + report.sysprep.imageState +
+            "：Ctrl+Shift+F3 进入的审核模式是 OEM 预装态，可以直接封装";
     }
     else
     {
         sysprepText = "支持";
+        sysprepNote = "ImageState=" +
+            (report.sysprep.imageState.empty() ? std::string("(未读到)") : report.sysprep.imageState);
     }
 
     char sizeBuffer[96] = {};
@@ -587,7 +607,12 @@ Page systemPage(const sysinfo::CheckupReport& report)
     basic.fields.push_back(makeInfo("Lab_OsRelativesize", "", "相对容量:"));
     basic.fields.push_back(makeInfo("Lab_OsRelativesizev", "相对容量", percentBuffer));
     basic.fields.push_back(makeInfo("Lab_SysprepSupport", "", "封装支持:"));
-    basic.fields.push_back(makeInfo("Lab_SysprepSupportv", "封装支持判定", sysprepText));
+    {
+        // 值列窄，结论之外的原因（ImageState 原文）只能走悬停提示
+        Field support = makeInfo("Lab_SysprepSupportv", "封装支持判定", sysprepText);
+        support.note = sysprepNote;
+        basic.fields.push_back(std::move(support));
+    }
     page.groups.push_back(std::move(basic));
 
     // DFM: Gb_Osallinfo『封装体检』——只保留体检按钮与结果行；

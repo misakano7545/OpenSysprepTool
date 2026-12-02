@@ -698,3 +698,38 @@ TEST_CASE("系统名称不会把版本名重复拼两遍")
         CHECK(words[i] != words[i - 1]);
     }
 }
+
+// 虚拟机实测暴露的界面缺陷：镜像 UNDEPLOYABLE 时「封装支持」显示成了「支持」。
+// 这一行是用户决定"能不能按开始封装"的唯一依据，错一个字就是白跑一轮 sysprep。
+TEST_CASE("母盘系统页：封装支持一栏按 ImageState 分档")
+{
+    const auto textOf = [](const osp::sysinfo::CheckupReport& report) -> std::string {
+        const osp::ui::Page page = osp::ui::systemPage(report);
+        const osp::ui::Field* field = fieldOf(page, "Lab_SysprepSupportv");
+        return field == nullptr ? std::string("(缺控件)") : field->value;
+    };
+
+    osp::sysinfo::CheckupReport report = fixedReport();
+    CHECK(textOf(report) == "支持"); // 普通系统、无 Alert
+
+    report.sysprep.phase = "auditMode";
+    report.sysprep.auditMode = true;
+    report.sysprep.imageState = "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT";
+    CHECK(textOf(report) == "支持（审核模式）");
+
+    report.sysprep.phase = "pendingOobe";
+    report.sysprep.auditMode = false;
+    report.sysprep.sysprepPending = true;
+    CHECK(textOf(report).find("不支持") == 0);
+
+    // 这一条就是 guest 上抓到的那个 bug：UNDEPLOYABLE 不能落到「支持」
+    report.sysprep.phase = "undeployable";
+    report.sysprep.sysprepPending = false;
+    report.sysprep.imageState = "IMAGE_STATE_UNDEPLOYABLE";
+    const std::string undeployable = textOf(report);
+    CHECK(undeployable.find("不支持") == 0);
+    CHECK(undeployable == "不支持（镜像不可部署）");
+
+    report.sysprep.available = false;
+    CHECK(textOf(report) == "不支持（无 sysprep）");
+}
