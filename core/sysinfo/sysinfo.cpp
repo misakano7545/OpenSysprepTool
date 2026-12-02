@@ -369,20 +369,34 @@ void fillSysprepInfo(SysprepInfo& info, std::vector<std::string>& warnings)
     // GeneralizationState == 7 是所有正常装完的系统都有的默认值，不能作为"已封装"判据。
     // CleanupState 的取值语义在各版本间不一致（0/1/2/3 含义随 Windows 版本变化），
     // 同样不能单独判定，只作为参考值输出。
-    // 真正无歧义的"已封装待部署"标志只有两个：
-    //   1) ImageState 进入 *_RESEAL_TO_OOBE（sysprep 已执行，等待重启进 OOBE）
-    //   2) OOBEInProgress == 1
-    const bool resealToOobe = info.imageState.find("_RESEAL_TO_OOBE") != std::string::npos;
+    //
+    // 权威判据只有 ImageState 一个：
+    //   *_RESEAL_TO_AUDIT  -> 审核模式（Ctrl+Shift+F3 的 OEM 预装态），封装的标准起点
+    //   *_RESEAL_TO_OOBE   -> generalize 已执行、等重启进 OOBE，这才是"已封装待部署"
+    // OOBEInProgress 在审核模式下同样是 1，拿它单独判定会把 OEM 预装态误报成待部署。
+    const SetupPhase phase = classifyImageState(info.imageState, info.oobeInProgress);
+    info.phase = setupPhaseId(phase);
+    info.auditMode = (phase == SetupPhase::AuditMode);
+    info.sysprepPending = (phase == SetupPhase::PendingOobe);
 
-    info.sysprepPending = resealToOobe || info.oobeInProgress;
-
-    if (info.sysprepPending)
+    if (phase == SetupPhase::AuditMode)
     {
-        info.note = "封装已执行，系统处于待 OOBE/待部署状态，再次 sysprep 可能失败";
+        info.note = "审核模式（ImageState=" + info.imageState +
+            "）：由 Ctrl+Shift+F3 或 sysprep /audit 进入，Administrator 已启用、"
+            "sysprep 界面常驻桌面。这是 OEM 预装态，也是执行封装的标准起点，可以直接封装";
     }
-    else if (info.imageState == "IMAGE_STATE_COMPLETE")
+    else if (phase == SetupPhase::PendingOobe)
+    {
+        info.note = "generalize 已执行，系统等待重启进入 OOBE（ImageState=" + info.imageState +
+            "）；此时不宜再次封装";
+    }
+    else if (phase == SetupPhase::Complete)
     {
         info.note = "正常完成态（ImageState=IMAGE_STATE_COMPLETE），可执行封装";
+    }
+    else if (phase == SetupPhase::Undeployable)
+    {
+        info.note = "ImageState=IMAGE_STATE_UNDEPLOYABLE，镜像不可部署，封装前需先修复";
     }
     else if (info.imageState.empty())
     {
@@ -390,7 +404,7 @@ void fillSysprepInfo(SysprepInfo& info, std::vector<std::string>& warnings)
     }
     else
     {
-        info.note = "ImageState=" + info.imageState + "，未见待部署标记";
+        info.note = "ImageState=" + info.imageState + "，未识别该取值，按正常态处理";
     }
 
     if (!hasGeneralization)
@@ -531,9 +545,10 @@ void fillCloneIndicators(
 )
 {
     CloneIndicator generalized;
-    generalized.name = "封装已执行待部署";
+    generalized.name = "generalize 已执行待进 OOBE";
     generalized.detected = sysprep.sysprepPending;
     generalized.detail = "ImageState=" + (sysprep.imageState.empty() ? "unknown" : sysprep.imageState) +
+        " 阶段=" + (sysprep.phase.empty() ? "unknown" : sysprep.phase) +
         " OOBEInProgress=" + (sysprep.oobeInProgress ? "1" : "0") +
         " CleanupState=" + std::to_string(sysprep.cleanupState);
     out.push_back(generalized);
@@ -571,8 +586,12 @@ void fillCloneIndicators(
     name.detail = hostName.empty() ? "读取失败" : hostName;
     out.push_back(name);
 
-    // 只有前三项属于"已封装/克隆"的强信号，主机名仅作参考。
-    likelyClone = generalized.detected || panther.detected || setuperr.detected;
+    // 只有 generalized 属于强信号：ImageState 真的落在 *_RESEAL_TO_OOBE。
+    //
+    // Panther\unattend.xml 与 Sysprep\Panther\setuperr.log 都不是强信号：
+    // 用应答文件装机、进审核模式（Ctrl+Shift+F3）、sysprep /audit 都会留下它们，
+    // 一台全新装好的 OEM 预装机器同样会有。把它们算进"疑似克隆"等于给正常机器报警。
+    likelyClone = generalized.detected;
 }
 
 // ---------------------------------------------------------------- 杀软（WMI）
@@ -866,6 +885,72 @@ std::string formatBytes(std::uint64_t bytes)
 } // namespace
 
 // ---------------------------------------------------------------- 采集
+
+// 镜像阶段分类：定义在匿名命名空间之外，因为 sysinfo.hpp 对外声明了它们（单测要用）。
+SetupPhase classifyImageState(const std::string& imageState, bool oobeInProgress)
+{
+    (void)oobeInProgress; // 审核模式下同样为 1，不能参与强判定，只作旁证
+    if (imageState.empty())
+    {
+        return SetupPhase::Unknown;
+    }
+    // 审核模式：Ctrl+Shift+F3 或 sysprep /audit 之后落到这两个值。
+    // 这是 OEM 预装的标准状态，也是执行封装的正常起点，不是"已封装"。
+    if (imageState.find("_RESEAL_TO_AUDIT") != std::string::npos)
+    {
+        return SetupPhase::AuditMode;
+    }
+    // generalize 已跑完、正在等重启进 OOBE：这才是"已封装待部署"。
+    if (imageState.find("_RESEAL_TO_OOBE") != std::string::npos)
+    {
+        return SetupPhase::PendingOobe;
+    }
+    if (imageState == "IMAGE_STATE_COMPLETE")
+    {
+        return SetupPhase::Complete;
+    }
+    if (imageState == "IMAGE_STATE_UNDEPLOYABLE")
+    {
+        return SetupPhase::Undeployable;
+    }
+    return SetupPhase::Unknown;
+}
+
+const char* setupPhaseId(SetupPhase phase)
+{
+    switch (phase)
+    {
+    case SetupPhase::Complete:
+        return "complete";
+    case SetupPhase::AuditMode:
+        return "auditMode";
+    case SetupPhase::PendingOobe:
+        return "pendingOobe";
+    case SetupPhase::Undeployable:
+        return "undeployable";
+    case SetupPhase::Unknown:
+    default:
+        return "unknown";
+    }
+}
+
+std::string setupPhaseText(SetupPhase phase)
+{
+    switch (phase)
+    {
+    case SetupPhase::Complete:
+        return "正常完成态";
+    case SetupPhase::AuditMode:
+        return "审核模式（OEM 预装态）";
+    case SetupPhase::PendingOobe:
+        return "已 generalize，等待进 OOBE";
+    case SetupPhase::Undeployable:
+        return "镜像不可部署";
+    case SetupPhase::Unknown:
+    default:
+        return "未识别";
+    }
+}
 
 // ---------------------------------------------------------------- 体检项（M10）
 
@@ -1525,6 +1610,8 @@ std::string toJson(const CheckupReport& report)
     sysprep["exePath"] = report.sysprep.exePath;
     sysprep["imageState"] = report.sysprep.imageState;
     sysprep["sysprepPending"] = report.sysprep.sysprepPending;
+    sysprep["auditMode"] = report.sysprep.auditMode;
+    sysprep["phase"] = report.sysprep.phase;
     sysprep["oobeInProgress"] = report.sysprep.oobeInProgress;
     sysprep["cleanupState"] = report.sysprep.cleanupState;
     sysprep["generalizationState"] = report.sysprep.generalizationState;
@@ -1651,6 +1738,8 @@ std::string toSummaryText(const CheckupReport& report)
     line("  可用      : " + std::string(report.sysprep.available ? "是" : "否"));
     line("  路径      : " + report.sysprep.exePath);
     line("  ImageState: " + (report.sysprep.imageState.empty() ? "(未读到)" : report.sysprep.imageState));
+    line("  阶段      : " + (report.sysprep.phase.empty() ? "unknown" : report.sysprep.phase) +
+        (report.sysprep.auditMode ? "（审核模式）" : ""));
     line("  待部署    : " + std::string(report.sysprep.sysprepPending ? "是" : "否"));
     line("  说明      : " + report.sysprep.note);
     line("");
@@ -1674,7 +1763,7 @@ std::string toSummaryText(const CheckupReport& report)
     }
     line("");
 
-    line("[克隆版检测]  判定: " + std::string(report.isLikelyClone ? "疑似克隆/已封装" : "正常"));
+    line("[克隆版检测]  判定: " + std::string(report.isLikelyClone ? "疑似已封装待部署" : "未见封装残留"));
     for (const CloneIndicator& c : report.cloneIndicators)
     {
         line(std::string("  ") + (c.detected ? "[命中] " : "[正常] ") + c.name + "  (" + c.detail + ")");

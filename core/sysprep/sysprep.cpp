@@ -408,13 +408,22 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedC
         report.checks = checkup.checks;
 
         // SC 在同一位置会弹「此系统已经被成功封装，确定继续封装？」再让人决定。
-        // 本工具非交互，所以把这句话变成警告：不阻断，但必须让调用方看见。
-        if (checkup.sysprep.sysprepPending || checkup.sysprep.oobeInProgress)
+        // 只有真的 generalize 完、在等 OOBE 才配这句话；
+        // 审核模式（*_RESEAL_TO_AUDIT）是 OEM 预装态，正是该封装的时候，不能报警。
+        if (checkup.sysprep.sysprepPending)
         {
             report.warnings.push_back(
-                "此系统已经被成功封装（ImageState=" + checkup.sysprep.imageState +
-                "，OOBEInProgress=" + (checkup.sysprep.oobeInProgress ? "1" : "0") +
+                "此系统已经 generalize 完成，正在等待进入 OOBE（ImageState=" +
+                checkup.sysprep.imageState +
                 "），再次封装大概率失败；SC 在这里会提示「此系统已经被成功封装，确定继续封装？」"
+            );
+        }
+        else if (checkup.sysprep.auditMode)
+        {
+            report.warnings.push_back(
+                "当前处于审核模式（ImageState=" + checkup.sysprep.imageState +
+                "）：Administrator 已启用、sysprep 界面常驻桌面属正常现象，"
+                "这是 OEM 预装态，封装会在该模式下执行"
             );
         }
     }

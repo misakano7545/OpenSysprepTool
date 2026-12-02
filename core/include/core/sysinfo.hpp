@@ -32,12 +32,29 @@ struct SysprepInfo
     bool available = false;                // sysprep.exe 存在且可读
     std::string exePath;                   // 绝对路径
     std::string imageState;                // HKLM\...\Setup\State\ImageState，如 IMAGE_STATE_COMPLETE
-    bool sysprepPending = false;           // 已封装且处于待 OOBE/待部署状态（不可逆风险）
+    bool sysprepPending = false;           // 已 generalize 且等待进 OOBE（不可逆风险）
     bool oobeInProgress = false;           // HKLM\SYSTEM\Setup\OOBEInProgress
     std::uint32_t cleanupState = 0;        // HKLM\SYSTEM\Setup\Status\SysprepStatus（可能不存在）
     std::uint32_t generalizationState = 0; // 注意：7 是装完系统的默认值，不能单独作为判据
+    bool auditMode = false;                // 审核模式（OEM 预装态）：ImageState 落在 *_RESEAL_TO_AUDIT
+    std::string phase;                     // complete / auditMode / pendingOobe / unknown
     std::string note;
 };
+
+// 镜像所处阶段。ImageState 是唯一权威信号，OOBEInProgress 只能作旁证：
+// 审核模式下 OOBEInProgress 同样为 1，若拿它单独判定会把 OEM 预装态误报成"待部署"。
+enum class SetupPhase
+{
+    Unknown,     // 读不到 ImageState
+    Complete,    // IMAGE_STATE_COMPLETE：正常系统
+    AuditMode,   // *_RESEAL_TO_AUDIT：审核模式，Ctrl+Shift+F3 进入，封装的标准起点
+    PendingOobe, // *_RESEAL_TO_OOBE：generalize 已执行，等待重启进 OOBE
+    Undeployable // IMAGE_STATE_UNDEPLOYABLE：镜像不可部署
+};
+
+SetupPhase classifyImageState(const std::string& imageState, bool oobeInProgress);
+const char* setupPhaseId(SetupPhase phase);
+std::string setupPhaseText(SetupPhase phase);
 
 // ---------------------------------------------------------------- 分区
 struct PartitionInfo

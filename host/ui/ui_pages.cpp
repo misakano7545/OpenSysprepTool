@@ -532,7 +532,12 @@ Page systemPage(const sysinfo::CheckupReport& report)
     }
     else if (report.sysprep.sysprepPending)
     {
-        sysprepText = "不支持（系统已封装，处于待 OOBE/待部署状态）";
+        sysprepText = "不支持（已 generalize，等待进入 OOBE）";
+    }
+    else if (report.sysprep.auditMode)
+    {
+        // 审核模式是 OEM 预装态，正是封装该干活的状态，SC 也显示"支持此系统"
+        sysprepText = "支持（当前为审核模式）";
     }
     else
     {

@@ -222,3 +222,46 @@ TEST_CASE("sysinfo: collect evaluates every check with a known severity")
     CHECK(json.find("\"blocking\"") != std::string::npos);
     CHECK(json.find("pendingServicing") != std::string::npos);
 }
+
+// ---- ImageState 分类：审核模式不是"已封装" ----
+//
+// 实机取证（Win10 19045 审核模式，Ctrl+Shift+F3）：
+//   ImageState = IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT
+//   OOBEInProgress = 1
+// 旧实现把 OOBEInProgress=1 当成"待部署"，把 OEM 预装态误报成了克隆版。
+
+TEST_CASE("sysinfo: audit mode is recognised, not treated as already sealed")
+{
+    using osp::sysinfo::SetupPhase;
+    using osp::sysinfo::classifyImageState;
+
+    CHECK(classifyImageState("IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT", true) == SetupPhase::AuditMode);
+    CHECK(classifyImageState("IMAGE_STATE_GENERALIZE_RESEAL_TO_AUDIT", false) == SetupPhase::AuditMode);
+
+    // OOBEInProgress=1 在审核模式下同样成立，不能把它当成强信号
+    CHECK(classifyImageState("IMAGE_STATE_COMPLETE", true) == SetupPhase::Complete);
+    CHECK(classifyImageState("IMAGE_STATE_COMPLETE", false) == SetupPhase::Complete);
+}
+
+TEST_CASE("sysinfo: only *_RESEAL_TO_OOBE counts as pending deployment")
+{
+    using osp::sysinfo::SetupPhase;
+    using osp::sysinfo::classifyImageState;
+
+    CHECK(classifyImageState("IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE", true) == SetupPhase::PendingOobe);
+    CHECK(classifyImageState("IMAGE_STATE_SPECIALIZE_RESEAL_TO_OOBE", false) == SetupPhase::PendingOobe);
+
+    CHECK(classifyImageState("IMAGE_STATE_UNDEPLOYABLE", false) == SetupPhase::Undeployable);
+    CHECK(classifyImageState("", true) == SetupPhase::Unknown);
+    CHECK(classifyImageState("IMAGE_STATE_WHATEVER_NEW", false) == SetupPhase::Unknown);
+}
+
+TEST_CASE("sysinfo: setup phase ids are stable for JSON consumers")
+{
+    using osp::sysinfo::SetupPhase;
+    CHECK(std::string(osp::sysinfo::setupPhaseId(SetupPhase::AuditMode)) == "auditMode");
+    CHECK(std::string(osp::sysinfo::setupPhaseId(SetupPhase::PendingOobe)) == "pendingOobe");
+    CHECK(std::string(osp::sysinfo::setupPhaseId(SetupPhase::Complete)) == "complete");
+    CHECK(std::string(osp::sysinfo::setupPhaseId(SetupPhase::Unknown)) == "unknown");
+    CHECK(osp::sysinfo::setupPhaseText(SetupPhase::AuditMode).find("审核模式") != std::string::npos);
+}
