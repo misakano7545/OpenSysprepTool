@@ -1048,6 +1048,36 @@ Page deployPage(const config::Config& cfg)
         start.fields.push_back(std::move(tip));
     }
     page.groups.push_back(std::move(start));
+
+    // 分辨率这一行原本三个控件都没有可见标签：一个下拉写着「不设置」、
+    // 两个数字框写着 0 和 0，用户看不出这仨是同一件事，更看不出
+    // 「1024 0 0」是什么意思。图纸在这个位置留了 105px 空白（x=14..119），
+    // 正好够放一个「部署分辨率:」；宽高之间那 18px 补一个「×」。
+    //
+    // 这两个控件不进 ui_dfm_coords.inc（那张表逐条来自 DFM，不该有图纸上没有的东西），
+    // 坐标在这里直接给。它们由冒烟的两条断言守住：本页控件数 = 16、
+    // 每个控件都能按图纸坐标摆出来（verify_ui.py 逐页核对计数）。
+    for (Group& group : page.groups)
+    {
+        if (group.id != "Gb_DeploySet")
+        {
+            continue;
+        }
+        Field caption = makeInfo("Lab_DeployResolution", "", "部署分辨率:");
+        caption.x = 14;
+        caption.y = 78;
+        caption.width = 100;
+        caption.height = 26;
+        group.fields.push_back(std::move(caption));
+
+        Field times = makeInfo("Lab_DeployMul", "", "×");
+        times.x = 291;
+        times.y = 78;
+        times.width = 18;
+        times.height = 26;
+        times.align = 2;
+        group.fields.push_back(std::move(times));
+    }
     return page;
 }
 
@@ -2053,6 +2083,8 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
             "Cb_Admin",
             "Btn_DeployRun",
             "Lab_DeployTip",
+            "Lab_DeployResolution",
+            "Lab_DeployMul",
         };
     }
     if (pageId == "sysprep")
