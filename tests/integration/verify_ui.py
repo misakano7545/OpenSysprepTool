@@ -437,10 +437,14 @@ def main(argv: list[str]) -> int:
     for forbidden in ["vcruntime140.dll", "msvcp140.dll", "ucrtbase.dll"]:
         check(f"没有 {forbidden}", forbidden not in dlls)
 
-    # 「用的是原生标准控件」不靠导入表猜，而是看冒烟测试的实测结论
+    # 「用的是原生标准控件」不靠导入表猜，而是看冒烟测试的实测结论。
+    # 外壳已从页签控件改成 5 个 100x78 自绘导航按钮（几何逐条取 DFM 的
+    # Btn_sys/Btn_Targetsys/Btn_Task/Btn_deploy/Btn_prep），所以这里核对的是
+    # 「导航按钮仍由系统 Button 类承载」—— 自绘是子类化接管绘制，不是自造窗口类。
     if not skipped:
         lines = "\n".join(report.get("lines", []))
-        check("页签控件实测为系统标准的 SysTabControl32", "页签控件是系统标准的 SysTabControl32" in lines)
+        check("导航按钮实测为系统标准的 Button 类", "导航按钮是系统标准的 Button 类" in lines)
+        check("五个导航按钮实测全部就位", "五个导航按钮全部就位" in lines)
         check("通用控件库 comctl32 实测已加载", "通用控件库 comctl32 已加载" in lines)
 
     win7_gate = os.path.join(HERE, "verify_win7_compat.py")

@@ -19,6 +19,8 @@ add_executable(ospt
   # M7a：主界面框架与配置页（原生控件 + WTL 薄封装）
   ui/ui_frame.cpp
   ui/ui_pages.cpp
+  # 自绘皮肤层：分组框/按钮/勾选/单选/导航全部自绘（几何仍按 DFM）
+  ui/skin.cpp
   # M10：在界面里拉起 osptd 并读回结构化进度（运行页 / 完成页）
   ui/deploy_runner.cpp
   # M10：SC 的小确认弹窗 TSBOX（重启方式 / 宽带创建方式）
