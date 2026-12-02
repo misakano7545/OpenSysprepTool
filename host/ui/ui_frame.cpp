@@ -3903,7 +3903,21 @@ int capturePagesToFiles(const std::string& prefix, bool fromScreen)
         if (saveWindowToBmp(frame.m_hWnd, path, fromScreen))
         {
             ++written;
-            std::printf("截图 %s\n", path.c_str());
+            // 把整窗/客户区/非客户区尺寸一起打出来，让「标题栏到底在不在图里」
+            // 变成一串可核对的数字，而不是靠肉眼猜。
+            RECT windowBox = {};
+            RECT clientBox = {};
+            ::GetWindowRect(frame.m_hWnd, &windowBox);
+            ::GetClientRect(frame.m_hWnd, &clientBox);
+            std::printf(
+                "截图 %s  整窗=%dx%d 客户区=%dx%d 非客户区高=%d\n",
+                path.c_str(),
+                static_cast<int>(windowBox.right - windowBox.left),
+                static_cast<int>(windowBox.bottom - windowBox.top),
+                static_cast<int>(clientBox.right - clientBox.left),
+                static_cast<int>(clientBox.bottom - clientBox.top),
+                static_cast<int>((windowBox.bottom - windowBox.top) - (clientBox.bottom - clientBox.top))
+            );
         }
     }
 
