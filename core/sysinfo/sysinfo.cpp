@@ -1738,8 +1738,10 @@ std::string toSummaryText(const CheckupReport& report)
     line("  可用      : " + std::string(report.sysprep.available ? "是" : "否"));
     line("  路径      : " + report.sysprep.exePath);
     line("  ImageState: " + (report.sysprep.imageState.empty() ? "(未读到)" : report.sysprep.imageState));
-    line("  阶段      : " + (report.sysprep.phase.empty() ? "unknown" : report.sysprep.phase) +
-        (report.sysprep.auditMode ? "（审核模式）" : ""));
+    line(
+        "  阶段      : " + (report.sysprep.phase.empty() ? "unknown" : report.sysprep.phase) +
+        (report.sysprep.auditMode ? "（审核模式）" : "")
+    );
     line("  待部署    : " + std::string(report.sysprep.sysprepPending ? "是" : "否"));
     line("  说明      : " + report.sysprep.note);
     line("");

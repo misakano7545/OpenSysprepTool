@@ -413,8 +413,7 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedC
         if (checkup.sysprep.sysprepPending)
         {
             report.warnings.push_back(
-                "此系统已经 generalize 完成，正在等待进入 OOBE（ImageState=" +
-                checkup.sysprep.imageState +
+                "此系统已经 generalize 完成，正在等待进入 OOBE（ImageState=" + checkup.sysprep.imageState +
                 "），再次封装大概率失败；SC 在这里会提示「此系统已经被成功封装，确定继续封装？」"
             );
         }
@@ -595,17 +594,14 @@ std::string systemRootOr(const std::string& systemRoot)
     {
         return std::string("C:\\Windows");
     }
-    const int size = WideCharToMultiByte(
-        CP_UTF8, 0, buffer, static_cast<int>(length), nullptr, 0, nullptr, nullptr
-    );
+    const int size =
+        WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
     if (size <= 0)
     {
         return std::string("C:\\Windows");
     }
     std::string text(static_cast<std::size_t>(size), '\0');
-    WideCharToMultiByte(
-        CP_UTF8, 0, buffer, static_cast<int>(length), text.data(), size, nullptr, nullptr
-    );
+    WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(length), text.data(), size, nullptr, nullptr);
     return normalizeRoot(text);
 }
 
@@ -650,8 +646,7 @@ std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLi
     return lines;
 }
 
-RunResult run(const Report& report, const Options& options, bool force,
-    const std::string& programOverride)
+RunResult run(const Report& report, const Options& options, bool force, const std::string& programOverride)
 {
     RunResult result;
     result.commandLine = report.commandLine;
@@ -668,8 +663,8 @@ RunResult run(const Report& report, const Options& options, bool force,
     if (!report.blockers.empty() && !force)
     {
         result.blocked = true;
-        result.error = "存在 " + std::to_string(report.blockers.size()) +
-            " 项阻塞，未执行；确需强跑请加 --force";
+        result.error =
+            "存在 " + std::to_string(report.blockers.size()) + " 项阻塞，未执行；确需强跑请加 --force";
         for (const std::string& item : report.blockers)
         {
             result.notes.push_back("阻塞：" + item);
@@ -717,8 +712,9 @@ RunResult run(const Report& report, const Options& options, bool force,
     }
     if (!result.successTagExists)
     {
-        result.notes.push_back("未生成成功标记 " + result.successTag +
-            "；sysprep 未完成系统准备，本次封装按失败处理");
+        result.notes.push_back(
+            "未生成成功标记 " + result.successTag + "；sysprep 未完成系统准备，本次封装按失败处理"
+        );
     }
     if (result.successTagExists && result.exitCode == 0)
     {
@@ -732,32 +728,39 @@ std::vector<Step> sequence()
     // 顺序、文案、SC 键名三列都能与 docs/SC行为对照.md 第一节逐行对上。
     // status 反映本仓库当前真实状态，不允许写成"打算做"。
     return {
-        {1, "changeHdc", "正在更改IDE控制器为标准模式", "HdcChangeing", "todo",
-            "改写存储控制器驱动，需先做离线注入与回滚验证"},
-        {2, "removeDrivers", "正在卸载驱动", "RemoveDrivers", "partial",
-            ""},
-        {3, "changeStandardPc", "正在更改电源模式", "StandardPCChangeing", "todo",
-            "改写 HAL/ACPI，失败会留下无法引导的系统"},
-        {4, "writeUnattend", "正在写入无人值守文件", "WriteUnattend", "done",
-            ""},
-        {5, "decodeSysprep", "正在写入封装文件", "Decodesysprep", "partial",
-            ""},
-        {6, "clearDllCache", "正在清理DllCache目录", "ClearDllcache", "todo",
-            "清理后必须在部署阶段还原，否则目标机缺文件"},
-        {7, "systemSettings", "正在进行系统配置", "Systemsettings", "done",
-            ""},
-        {8, "runSysprep", "正在系统封装", "RunSysprep", "done",
-            ""},
-        {9, "setHal", "正在处理硬件抽象层", "Setpchal", "todo",
-            "删除 Enum\\*_HAL 键属破坏性改写，需先确认目标机可引导"},
-        {10, "loadSrsDrivers", "正在加载磁盘控制器扩展驱动", "LoadsrsDrivers", "done",
-            ""},
-        {11, "loadMsDrivers", "正在调整系统驱动", "LoadmsDrivers", "partial",
-            ""},
-        {12, "addDeployFiles", "正在加载部署组件", "AddDeployfiles", "partial",
-            ""},
-        {13, "clearJunkFiles", "正在清理系统临时文件", "ClearJunkfiles", "done",
-            ""},
+        {1,
+         "changeHdc",
+         "正在更改IDE控制器为标准模式",
+         "HdcChangeing",
+         "todo",
+         "改写存储控制器驱动，需先做离线注入与回滚验证"},
+        {2, "removeDrivers", "正在卸载驱动", "RemoveDrivers", "partial", ""},
+        {3,
+         "changeStandardPc",
+         "正在更改电源模式",
+         "StandardPCChangeing",
+         "todo",
+         "改写 HAL/ACPI，失败会留下无法引导的系统"},
+        {4, "writeUnattend", "正在写入无人值守文件", "WriteUnattend", "done", ""},
+        {5, "decodeSysprep", "正在写入封装文件", "Decodesysprep", "partial", ""},
+        {6,
+         "clearDllCache",
+         "正在清理DllCache目录",
+         "ClearDllcache",
+         "todo",
+         "清理后必须在部署阶段还原，否则目标机缺文件"},
+        {7, "systemSettings", "正在进行系统配置", "Systemsettings", "done", ""},
+        {8, "runSysprep", "正在系统封装", "RunSysprep", "done", ""},
+        {9,
+         "setHal",
+         "正在处理硬件抽象层",
+         "Setpchal",
+         "todo",
+         "删除 Enum\\*_HAL 键属破坏性改写，需先确认目标机可引导"},
+        {10, "loadSrsDrivers", "正在加载磁盘控制器扩展驱动", "LoadsrsDrivers", "done", ""},
+        {11, "loadMsDrivers", "正在调整系统驱动", "LoadmsDrivers", "partial", ""},
+        {12, "addDeployFiles", "正在加载部署组件", "AddDeployfiles", "partial", ""},
+        {13, "clearJunkFiles", "正在清理系统临时文件", "ClearJunkfiles", "done", ""},
     };
 }
 
@@ -804,8 +807,8 @@ std::string sequenceReport()
             mark = "[待做]";
         }
 
-        out += "  " + std::to_string(step.index) + ". " + mark + " " + step.title +
-            "  (" + step.scWord + ")\n";
+        out +=
+            "  " + std::to_string(step.index) + ". " + mark + " " + step.title + "  (" + step.scWord + ")\n";
         if (!step.gate.empty())
         {
             out += "        闸门：" + step.gate + "\n";

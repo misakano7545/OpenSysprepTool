@@ -88,15 +88,15 @@ std::string toJson(const Report& report);
 // 没有 tag 就是没成功，无论退出码是不是 0。
 struct RunResult
 {
-    bool attempted = false;   // 是否真的启动了进程
-    bool blocked = false;     // plan 有阻塞项，按规矩拒绝执行
-    bool ok = false;          // 退出码为 0 且成功标记存在
+    bool attempted = false; // 是否真的启动了进程
+    bool blocked = false;   // plan 有阻塞项，按规矩拒绝执行
+    bool ok = false;        // 退出码为 0 且成功标记存在
     unsigned long exitCode = 0;
     std::string commandLine;
-    std::string error;        // 启动失败的原因
-    std::string successTag;   // 判定用的 tag 全路径
+    std::string error;      // 启动失败的原因
+    std::string successTag; // 判定用的 tag 全路径
     bool successTagExists = false;
-    std::string setuperrLog;      // 失败原因文件全路径
+    std::string setuperrLog;               // 失败原因文件全路径
     std::vector<std::string> setuperrTail; // 最后若干行，便于直接贴进报告
     std::vector<std::string> notes;        // 过程说明（含"退出码 0 但无 tag"这类矛盾）
 };
@@ -110,7 +110,10 @@ std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLi
 
 // 执行。force=false 时若 report.blockers 非空则直接返回 blocked，不启动进程。
 // 单测通过 programOverride 指到可控的假程序，从而不真的封装本机。
-RunResult run(const Report& report, const Options& options, bool force = false,
+RunResult
+run(const Report& report,
+    const Options& options,
+    bool force = false,
     const std::string& programOverride = std::string());
 
 // ---- 工序序列（1:1 对标 SC 的 13 步） ----
@@ -122,11 +125,11 @@ RunResult run(const Report& report, const Options& options, bool force = false,
 struct Step
 {
     int index = 0;
-    std::string id;      // 稳定标识，日志与 JSON 用
-    std::string title;   // 与 SC 进度文案对应
-    std::string scWord;  // SC 的 [Word] 键名，便于与语言文件对照
-    std::string status;  // done / partial / todo / forbidden
-    std::string gate;    // 非空 = 默认不执行的理由
+    std::string id;     // 稳定标识，日志与 JSON 用
+    std::string title;  // 与 SC 进度文案对应
+    std::string scWord; // SC 的 [Word] 键名，便于与语言文件对照
+    std::string status; // done / partial / todo / forbidden
+    std::string gate;   // 非空 = 默认不执行的理由
 };
 
 // 13 步，顺序固定。任何"我们不做"的步骤也必须留在表里，

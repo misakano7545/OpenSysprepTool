@@ -232,7 +232,9 @@ void printUsage()
     );
     std::printf("  ospt --sysprep --dry-run [--image <挂载点>] [--unattend <xml>]     封装编排\n");
     std::printf("  ospt --sysprep --execute [--force] [--after quit|reboot|shutdown]\n");
-    std::printf("                                                    真的执行封装并核对 Sysprep_succeeded.tag\n");
+    std::printf(
+        "                                                    真的执行封装并核对 Sysprep_succeeded.tag\n"
+    );
     std::printf("  ospt --sysprep --sequence                          打印对标 SC 的 13 步工序与缺口\n");
     std::printf("  ospt --sysprep --execute [--no-generalize] [--mirror <目录>]\n");
     std::printf("                                                    结果镜像到宿主可读目录（共享文件夹）\n");
@@ -1091,8 +1093,9 @@ int runSysprep(int argc, char** argv)
     if (outcome.attempted)
     {
         std::printf("退出码 %lu\n", outcome.exitCode);
-        std::printf("成功标记 %s: %s\n", outcome.successTag.c_str(),
-            outcome.successTagExists ? "存在" : "不存在");
+        std::printf(
+            "成功标记 %s: %s\n", outcome.successTag.c_str(), outcome.successTagExists ? "存在" : "不存在"
+        );
         if (!outcome.setuperrTail.empty())
         {
             std::printf("setuperr.log 末 %zu 行:\n", outcome.setuperrTail.size());
@@ -1135,7 +1138,8 @@ int runSysprep(int argc, char** argv)
         {
             const std::string curl =
                 "C:\\Windows\\System32\\curl.exe -s -m 20 -X POST -H \"Content-Type: application/json\""
-                " --data-binary @\"" + payloadPath + "\" \"" + notifyUrl + "\"";
+                " --data-binary @\"" +
+                payloadPath + "\" \"" + notifyUrl + "\"";
             std::uint32_t code = 0;
             std::string runError;
             if (!osp::dism::runCommand(curl, code, runError))
