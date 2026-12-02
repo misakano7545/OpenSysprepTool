@@ -2438,6 +2438,26 @@ void MainFrame::enterDonePage(bool success, const std::string& error)
                 else if (field.id == "PIC_Error" || field.id == "Lab_CompleteErr")
                 {
                     field.visible = !success;
+                    if (field.id == "Lab_CompleteErr")
+                    {
+                        // 图纸原文只有「错误，执行失败！」—— 用户看完仍然不知道该干什么。
+                        // 这里把真实原因接在后面（这一行宽 762px，够放一句），
+                        // 更长的排查建议放进悬停提示，不额外占版面。
+                        if (!success && !error.empty())
+                        {
+                            field.value = "错误，执行失败！" + error;
+                            field.note = "完整原因：" + error +
+                                "\n\n排查顺序：\n"
+                                "1. 打开日志看第一条报错（完成页下方状态栏也有摘要）\n"
+                                "2. 确认待部署的系统分区可写、剩余空间足够\n"
+                                "3. 确认 osptd.exe 与 ospt.exe 在同一目录\n"
+                                "4. 修正后重新点「开始部署」";
+                        }
+                        else
+                        {
+                            field.value = "错误，执行失败！";
+                        }
+                    }
                 }
                 else if (field.id == "Lab_Countdown")
                 {
@@ -3927,7 +3947,40 @@ SmokeResult runSmokeTest(bool visible)
         context.record(ok, "TAPPMSGFORM 提示框：" + detail);
     }
 
-    // 退出无崩溃：销毁窗口并确认进程仍能继续
+    // 完成页的失败分支：必须把真实原因带出来，而不是只说「错误，执行失败！」
+    // 用户原话：「失败页没有任何出错后该怎么办的指引」。
+    {
+        context.frame.enterDonePage(false, "磁盘空间不足（需要 3.2 GB，可用 0.8 GB）");
+        pumpMessages(3);
+
+        const Page* done = findPage(context.frame.pages, "done");
+        const Field* label = done == nullptr ? nullptr : findField(*done, "Lab_CompleteErr");
+        const Field* successImage = done == nullptr ? nullptr : findField(*done, "PIC_Success");
+        context.record(
+            label != nullptr && label->visible && label->value.find("磁盘空间不足") != std::string::npos,
+            "失败页文案带上了真实原因",
+            label == nullptr ? "(缺 Lab_CompleteErr)" : label->value
+        );
+        context.record(
+            label != nullptr && label->note.find("排查顺序") != std::string::npos,
+            "失败页把排查步骤写进了悬停提示",
+            label == nullptr ? "(缺)" : label->note.substr(0, 40)
+        );
+        context.record(successImage == nullptr || !successImage->visible, "失败时不显示成功图");
+
+        // 成功分支要反过来：错误文案隐藏、成功图显示
+        context.frame.enterDonePage(true, std::string());
+        pumpMessages(3);
+        const Page* done2 = findPage(context.frame.pages, "done");
+        const Field* err2 = done2 == nullptr ? nullptr : findField(*done2, "Lab_CompleteErr");
+        const Field* ok2 = done2 == nullptr ? nullptr : findField(*done2, "PIC_Success");
+        context.record(
+            err2 != nullptr && !err2->visible && ok2 != nullptr && ok2->visible,
+            "成功时错误文案隐藏、成功图显示"
+        );
+    }
+
+    // 退出无崩溃：销毁窗口并确认进程能继续
     context.frame.DestroyWindow();
     pumpMessages(5);
     context.record(true, "窗口销毁无崩溃");

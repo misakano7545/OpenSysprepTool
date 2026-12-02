@@ -798,3 +798,16 @@ TEST_CASE("部署页分辨率下拉的选项与拼接写法一致")
         CHECK(combo->optionIds[i] == combo->options[i]);
     }
 }
+
+// 失败页必须给出可执行的下一步，而不只是「错误，执行失败！」
+// 用户的原话是「失败页没有任何出错后该怎么办的指引」。
+TEST_CASE("完成页：失败文案带上原因与排查建议")
+{
+    // 这条逻辑在窗口层（enterDonePage），这里只验「页面里确实有承载字段」，
+    // 具体文本由冒烟的失败分支断言覆盖。
+    const std::vector<osp::ui::Page> pages = osp::ui::pagesFromConfig(osp::config::Config{});
+    const osp::ui::Page* done = osp::ui::findPage(pages, "done");
+    REQUIRE(done != nullptr);
+    CHECK(fieldOf(*done, "Lab_CompleteErr") != nullptr);
+    CHECK(fieldOf(*done, "PIC_Error") != nullptr);
+}
