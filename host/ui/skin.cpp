@@ -79,9 +79,7 @@ HFONT makeFont(int point, int weight, const wchar_t* const* faces, std::size_t f
 }
 
 // 手画竖直渐变：逐行填充。78px 高的按钮也就 78 次，比引 msimg32 划算。
-void verticalGradient(
-    HDC dc, const RECT& box, COLORREF topColor, COLORREF bottomColor, int radius
-)
+void verticalGradient(HDC dc, const RECT& box, COLORREF topColor, COLORREF bottomColor, int radius)
 {
     const int height = box.bottom - box.top;
     if (height <= 0)
@@ -94,11 +92,10 @@ void verticalGradient(
         const auto mix = [t](int a, int b) {
             return static_cast<int>(std::lround(a + (b - a) * t));
         };
-        const COLORREF color = RGB(
-            mix(GetRValue(topColor), GetRValue(bottomColor)),
-            mix(GetGValue(topColor), GetGValue(bottomColor)),
-            mix(GetBValue(topColor), GetBValue(bottomColor))
-        );
+        const COLORREF color =
+            RGB(mix(GetRValue(topColor), GetRValue(bottomColor)),
+                mix(GetGValue(topColor), GetGValue(bottomColor)),
+                mix(GetBValue(topColor), GetBValue(bottomColor)));
         // 首尾几行收窄，做出圆角效果；中间整行填满
         int inset = 0;
         if (radius > 0)
@@ -107,7 +104,8 @@ void verticalGradient(
             if (fromEdge < radius)
             {
                 const double k = static_cast<double>(radius - fromEdge) / radius;
-                inset = static_cast<int>(std::lround(radius - radius * std::sqrt((std::max)(0.0, 1.0 - k * k))));
+                inset =
+                    static_cast<int>(std::lround(radius - radius * std::sqrt((std::max)(0.0, 1.0 - k * k))));
                 inset = (std::max)(0, (std::min)(inset, radius));
             }
         }
@@ -246,8 +244,8 @@ void fillRoundRect(HDC dc, const RECT& box, int radius, COLORREF fill, COLORREF 
     // CLR_INVALID 表示「这一项不画」。注意不能把 CLR_INVALID 直接丢给
     // CreateSolidBrush —— 它的高字节非零，GDI 会当成无效颜色**画成黑色**
     // （实测：分组框内部整块变黑）。必须换成 NULL_BRUSH / PS_NULL。
-    HBRUSH brush = fill == CLR_INVALID ? static_cast<HBRUSH>(::GetStockObject(NULL_BRUSH))
-                                       : ::CreateSolidBrush(fill);
+    HBRUSH brush =
+        fill == CLR_INVALID ? static_cast<HBRUSH>(::GetStockObject(NULL_BRUSH)) : ::CreateSolidBrush(fill);
     HGDIOBJ oldBrush = ::SelectObject(dc, brush);
     HPEN pen = border == CLR_INVALID ? ::CreatePen(PS_NULL, 0, 0) : ::CreatePen(PS_SOLID, 1, border);
     HGDIOBJ oldPen = ::SelectObject(dc, pen);
@@ -355,9 +353,7 @@ void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption)
     }
 }
 
-void paintButton(
-    HDC dc, const RECT& box, const std::wstring& text, bool pressed, bool focused, bool primary
-)
+void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed, bool focused, bool primary)
 {
     if (box.right <= box.left || box.bottom <= box.top)
     {
@@ -449,13 +445,7 @@ void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked)
         HGDIOBJ brush = ::SelectObject(dc, dot);
         HGDIOBJ pen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
         const int inner = 4;
-        ::Ellipse(
-            dc,
-            cx - inner,
-            centerY - inner,
-            cx + inner,
-            centerY + inner
-        );
+        ::Ellipse(dc, cx - inner, centerY - inner, cx + inner, centerY + inner);
         ::SelectObject(dc, pen);
         ::SelectObject(dc, brush);
         ::DeleteObject(dot);
@@ -560,12 +550,7 @@ bool isHot(HWND control)
         return false;
     }
     HoverState* state = nullptr;
-    if (!::GetWindowSubclass(
-            control,
-            hoverProc,
-            kHoverSubclassId,
-            reinterpret_cast<DWORD_PTR*>(&state)
-        ))
+    if (!::GetWindowSubclass(control, hoverProc, kHoverSubclassId, reinterpret_cast<DWORD_PTR*>(&state)))
     {
         return false;
     }
@@ -671,9 +656,7 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
     }
 }
 
-LRESULT CALLBACK paintProc(
-    HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData
-)
+LRESULT CALLBACK paintProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData)
 {
     auto* state = reinterpret_cast<PaintState*>(refData);
     switch (message)
@@ -759,12 +742,7 @@ void setNavActive(HWND control, bool active)
         return;
     }
     PaintState* state = nullptr;
-    if (!::GetWindowSubclass(
-            control,
-            paintProc,
-            kPaintSubclassId,
-            reinterpret_cast<DWORD_PTR*>(&state)
-        ))
+    if (!::GetWindowSubclass(control, paintProc, kPaintSubclassId, reinterpret_cast<DWORD_PTR*>(&state)))
     {
         return;
     }

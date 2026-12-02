@@ -36,9 +36,9 @@ struct Palette
     COLORREF text;        // 正文
     COLORREF textDim;     // 次要说明
     COLORREF textOnAccent;
-    COLORREF accent;      // 主色
+    COLORREF accent; // 主色
     COLORREF accentDown;
-    COLORREF controlBg;   // 输入框底
+    COLORREF controlBg; // 输入框底
     COLORREF controlBorder;
     COLORREF controlLine; // 控件内部分隔线
     COLORREF separator;   // 分隔线
@@ -53,9 +53,9 @@ const Palette& palette();
 // ---------------------------------------------------------------- 字体
 
 // 首次调用时按 DPI 建好并缓存；进程内复用，不做引用计数（都用 GDI 默认对象池）
-HFONT uiFont();    // 9pt 正文
-HFONT boldFont();  // 9pt 粗体（分组标题、选中项）
-HFONT navFont();   // 10pt（导航按钮）
+HFONT uiFont();   // 9pt 正文
+HFONT boldFont(); // 9pt 粗体（分组标题、选中项）
+HFONT navFont();  // 10pt（导航按钮）
 void releaseFonts();
 
 // ---------------------------------------------------------------- 绘制原语
@@ -117,14 +117,14 @@ bool isHot(HWND control);
 // caption 仍留在控件里（无障碍与 WM_GETTEXT 用得上），绘制时由我们取出来画。
 enum class PaintRole
 {
-    Label,        // 只读文本；param = 对齐（0 左 / 1 右 / 2 居中）
-    GroupBox,     // 圆角边框 + 标题压在左上
-    Button,       // 普通命令按钮
-    PrimaryButton,// 主色按钮（开始部署 / 开始封装）
-    Check,        // 复选框（勾选状态由系统维护）
-    Radio,        // 单选框
-    Separator,    // 1px 竖线
-    NavButton,    // 外壳导航按钮；param = 占位图形编号
+    Label,         // 只读文本；param = 对齐（0 左 / 1 右 / 2 居中）
+    GroupBox,      // 圆角边框 + 标题压在左上
+    Button,        // 普通命令按钮
+    PrimaryButton, // 主色按钮（开始部署 / 开始封装）
+    Check,         // 复选框（勾选状态由系统维护）
+    Radio,         // 单选框
+    Separator,     // 1px 竖线
+    NavButton,     // 外壳导航按钮；param = 占位图形编号
 };
 
 void attachPaint(HWND control, PaintRole role, int param = 0);
