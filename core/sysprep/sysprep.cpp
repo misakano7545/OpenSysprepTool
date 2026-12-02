@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/sysinfo.hpp"
+#include "core/dism.hpp"
 #include "core/win7.hpp"
 
 namespace osp::sysprep {
@@ -56,14 +57,20 @@ std::string normalizeRoot(const std::string& path)
     return out;
 }
 
-// 拼接路径：根以分隔符结尾时不要重复加一个（"C:\" + "\Windows" -> "C:\\Windows"）
+// 拼接路径：根以分隔符结尾时不要重复加一个（"C:\\" + "\\Windows" -> "C:\\Windows"）
 std::string joinPath(const std::string& root, const std::string& tail)
 {
     if (root.empty())
     {
         return tail;
     }
-    if (root.back() == '\\' || root.back() == '/')
+    const bool rootHasSep = (root.back() == '\\' || root.back() == '/');
+    const bool tailHasSep = !tail.empty() && (tail.front() == '\\' || tail.front() == '/');
+    if (rootHasSep && tailHasSep)
+    {
+        return root + tail.substr(1);
+    }
+    if (rootHasSep || tailHasSep)
     {
         return root + tail;
     }
@@ -552,6 +559,221 @@ std::string toJson(const Report& report)
     root["checks"] = std::move(checks);
     root["warnings"] = report.warnings;
     return root.dump(2) + "\n";
+}
+
+namespace {
+
+std::string systemRootOr(const std::string& systemRoot)
+{
+    if (!systemRoot.empty())
+    {
+        return normalizeRoot(systemRoot);
+    }
+    wchar_t buffer[MAX_PATH] = {};
+    const DWORD length = GetWindowsDirectoryW(buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH)
+    {
+        return std::string("C:\\Windows");
+    }
+    const int size = WideCharToMultiByte(
+        CP_UTF8, 0, buffer, static_cast<int>(length), nullptr, 0, nullptr, nullptr
+    );
+    if (size <= 0)
+    {
+        return std::string("C:\\Windows");
+    }
+    std::string text(static_cast<std::size_t>(size), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, buffer, static_cast<int>(length), text.data(), size, nullptr, nullptr
+    );
+    return normalizeRoot(text);
+}
+
+} // namespace
+
+std::string successTagPath(const std::string& systemRoot)
+{
+    // SC 的判定点：环境变量展开后是 %SystemRoot%\System32\Sysprep\Sysprep_succeeded.tag
+    return joinPath(systemRootOr(systemRoot), "\\System32\\Sysprep\\Sysprep_succeeded.tag");
+}
+
+std::string setupErrLogPath(const std::string& systemRoot)
+{
+    return joinPath(systemRootOr(systemRoot), "\\System32\\Sysprep\\panther\\setuperr.log");
+}
+
+std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLines)
+{
+    std::vector<std::string> lines;
+    if (utf8Path.empty() || maxLines == 0)
+    {
+        return lines;
+    }
+    std::ifstream in(toWide(utf8Path), std::ios::binary);
+    if (!in)
+    {
+        return lines;
+    }
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        lines.push_back(line);
+        if (lines.size() > maxLines)
+        {
+            lines.erase(lines.begin());
+        }
+    }
+    return lines;
+}
+
+RunResult run(const Report& report, const Options& options, bool force,
+    const std::string& programOverride)
+{
+    RunResult result;
+    result.commandLine = report.commandLine;
+
+    if (!report.ok && report.blockers.empty())
+    {
+        result.blocked = true;
+        result.error = "计划不成立，拒绝执行：" + report.error;
+        return result;
+    }
+
+    // 有阻塞项就不动手。这是 dry-run 之外的第二道闸：
+    // 计划阶段已经算出「现在跑一定失败」，那就别把目标机封坏。
+    if (!report.blockers.empty() && !force)
+    {
+        result.blocked = true;
+        result.error = "存在 " + std::to_string(report.blockers.size()) +
+            " 项阻塞，未执行；确需强跑请加 --force";
+        for (const std::string& item : report.blockers)
+        {
+            result.notes.push_back("阻塞：" + item);
+        }
+        return result;
+    }
+
+    std::string program = programOverride.empty() ? report.program : programOverride;
+    if (program.empty())
+    {
+        program = sysprepPath();
+    }
+    if (program.empty())
+    {
+        result.error = "程序路径为空";
+        return result;
+    }
+
+    // 命令行按 options 重新拼，程序段用实际程序，
+    // 避免「打印的命令」与「实际跑的命令」出现分叉。
+    // 启动统一走 dism::runCommand：它处理了 32 位产物在 System32 上被 WOW64
+    // 重定向到 SysWOW64 的坑（sysprep.exe 只在 System32 下）。
+    std::string line = buildCommandLine(options, program);
+    result.commandLine = line;
+
+    std::uint32_t exitCode = 0;
+    std::string launchError;
+    result.attempted = true;
+    if (!dism::runCommand(line, exitCode, launchError))
+    {
+        result.error = launchError;
+        return result;
+    }
+    result.exitCode = static_cast<unsigned long>(exitCode);
+
+    // 结果判定只看文件证据。退出码 0 但没有 tag 是「没有成功」，不是「成功」。
+    result.successTag = successTagPath();
+    result.successTagExists = std::filesystem::exists(std::filesystem::path(toWide(result.successTag)));
+    result.setuperrLog = setupErrLogPath();
+    result.setuperrTail = readTail(result.setuperrLog, 20);
+
+    if (result.exitCode != 0)
+    {
+        result.notes.push_back("sysprep 退出码非 0：" + std::to_string(result.exitCode));
+    }
+    if (!result.successTagExists)
+    {
+        result.notes.push_back("未生成成功标记 " + result.successTag +
+            "；sysprep 未完成系统准备，本次封装按失败处理");
+    }
+    if (result.successTagExists && result.exitCode == 0)
+    {
+        result.ok = true;
+    }
+    return result;
+}
+
+std::vector<Step> sequence()
+{
+    // 顺序、文案、SC 键名三列都能与 docs/SC行为对照.md 第一节逐行对上。
+    // status 反映本仓库当前真实状态，不允许写成"打算做"。
+    return {
+        {1, "changeHdc", "正在更改IDE控制器为标准模式", "HdcChangeing", "todo",
+            "改写存储控制器驱动，需先做离线注入与回滚验证"},
+        {2, "removeDrivers", "正在卸载驱动", "RemoveDrivers", "partial",
+            ""},
+        {3, "changeStandardPc", "正在更改电源模式", "StandardPCChangeing", "todo",
+            "改写 HAL/ACPI，失败会留下无法引导的系统"},
+        {4, "writeUnattend", "正在写入无人值守文件", "WriteUnattend", "done",
+            ""},
+        {5, "decodeSysprep", "正在写入封装文件", "Decodesysprep", "partial",
+            ""},
+        {6, "clearDllCache", "正在清理DllCache目录", "ClearDllcache", "todo",
+            "清理后必须在部署阶段还原，否则目标机缺文件"},
+        {7, "systemSettings", "正在进行系统配置", "Systemsettings", "done",
+            ""},
+        {8, "runSysprep", "正在系统封装", "RunSysprep", "done",
+            ""},
+        {9, "setHal", "正在处理硬件抽象层", "Setpchal", "todo",
+            "删除 Enum\\*_HAL 键属破坏性改写，需先确认目标机可引导"},
+        {10, "loadSrsDrivers", "正在加载磁盘控制器扩展驱动", "LoadsrsDrivers", "done",
+            ""},
+        {11, "loadMsDrivers", "正在调整系统驱动", "LoadmsDrivers", "partial",
+            ""},
+        {12, "addDeployFiles", "正在加载部署组件", "AddDeployfiles", "partial",
+            ""},
+        {13, "clearJunkFiles", "正在清理系统临时文件", "ClearJunkfiles", "done",
+            ""},
+    };
+}
+
+std::string sequenceReport()
+{
+    const std::vector<Step> steps = sequence();
+    std::string out;
+    out += "SC 封装工序（" + std::to_string(steps.size()) + " 步，1:1 对标）\n";
+    for (const Step& step : steps)
+    {
+        std::string mark;
+        if (step.status == "done")
+        {
+            mark = "[完成]";
+        }
+        else if (step.status == "partial")
+        {
+            mark = "[部分]";
+        }
+        else if (step.status == "forbidden")
+        {
+            mark = "[禁止]";
+        }
+        else
+        {
+            mark = "[待做]";
+        }
+
+        out += "  " + std::to_string(step.index) + ". " + mark + " " + step.title +
+            "  (" + step.scWord + ")\n";
+        if (!step.gate.empty())
+        {
+            out += "        闸门：" + step.gate + "\n";
+        }
+    }
+    return out;
 }
 
 } // namespace osp::sysprep

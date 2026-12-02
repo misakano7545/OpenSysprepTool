@@ -77,4 +77,62 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& checks);
 std::string dryRunReport(const Report& report);
 std::string toJson(const Report& report);
 
+// ---- 真实执行（工序 8） ----
+//
+// SC 的工序 8 是 "RunSysprep=正在系统封装"：调 sysprep.exe，然后看结果标记。
+// 逆向得到的判定证据（见 docs/SC行为对照.md 工序 8）：
+//   %SystemRoot%\System32\Sysprep\Sysprep_succeeded.tag   成功标记
+//   %SystemRoot%\System32\Sysprep\panther\setuperr.log    失败原因
+//
+// 本实现只做「调起来 + 读证据 + 如实回报」，不做任何结果伪造：
+// 没有 tag 就是没成功，无论退出码是不是 0。
+struct RunResult
+{
+    bool attempted = false;   // 是否真的启动了进程
+    bool blocked = false;     // plan 有阻塞项，按规矩拒绝执行
+    bool ok = false;          // 退出码为 0 且成功标记存在
+    unsigned long exitCode = 0;
+    std::string commandLine;
+    std::string error;        // 启动失败的原因
+    std::string successTag;   // 判定用的 tag 全路径
+    bool successTagExists = false;
+    std::string setuperrLog;      // 失败原因文件全路径
+    std::vector<std::string> setuperrTail; // 最后若干行，便于直接贴进报告
+    std::vector<std::string> notes;        // 过程说明（含"退出码 0 但无 tag"这类矛盾）
+};
+
+// 成功标记与错误日志的位置（可用 systemRoot 覆盖，便于单测）。
+std::string successTagPath(const std::string& systemRoot = std::string());
+std::string setupErrLogPath(const std::string& systemRoot = std::string());
+
+// 只读最后 maxLines 行；文件不存在返回空。
+std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLines);
+
+// 执行。force=false 时若 report.blockers 非空则直接返回 blocked，不启动进程。
+// 单测通过 programOverride 指到可控的假程序，从而不真的封装本机。
+RunResult run(const Report& report, const Options& options, bool force = false,
+    const std::string& programOverride = std::string());
+
+// ---- 工序序列（1:1 对标 SC 的 13 步） ----
+//
+// 顺序与命名取自 SC 自己的进度文案（厂商语言文件 [Word] 节）与它自己的日志节名，
+// 证据逐条记在 docs/SC行为对照.md 第一节。这里只描述"有哪些步、按什么顺序"，
+// 每步的实际动作由调用方决定——SC 的第 1/3/9 步（改 IDE/电源模式/清 HAL）
+// 属高风险改写，本工具默认不执行，见 Step::gate。
+struct Step
+{
+    int index = 0;
+    std::string id;      // 稳定标识，日志与 JSON 用
+    std::string title;   // 与 SC 进度文案对应
+    std::string scWord;  // SC 的 [Word] 键名，便于与语言文件对照
+    std::string status;  // done / partial / todo / forbidden
+    std::string gate;    // 非空 = 默认不执行的理由
+};
+
+// 13 步，顺序固定。任何"我们不做"的步骤也必须留在表里，
+// 否则无法证明 1:1 的缺口在哪里。
+std::vector<Step> sequence();
+
+std::string sequenceReport();
+
 } // namespace osp::sysprep

@@ -274,3 +274,108 @@ TEST_CASE("sysprep: dry-run report prints blockers when present")
     CHECK(json.find("\"checks\"") != std::string::npos);
     CHECK(json.find("pendingServicing") != std::string::npos);
 }
+
+// ---- 工序 8：真实执行通道（结果判定以文件证据为准） ----
+
+TEST_CASE("sysprep: success tag and setuperr paths follow SC's layout")
+{
+    const std::string tag = osp::sysprep::successTagPath("D:\\Win");
+    CHECK(tag == "D:\\Win\\System32\\Sysprep\\Sysprep_succeeded.tag");
+
+    // 尾部反斜杠不能变成双写
+    const std::string err = osp::sysprep::setupErrLogPath("D:\\Win\\");
+    CHECK(err == "D:\\Win\\System32\\Sysprep\\panther\\setuperr.log");
+}
+
+TEST_CASE("sysprep: readTail keeps only the last N lines")
+{
+    const std::filesystem::path dir = makeTempDir("ospt-sysprep-tail");
+    const std::filesystem::path log = dir / "setuperr.log";
+    {
+        std::ofstream out(log, std::ios::binary);
+        for (int i = 1; i <= 50; ++i)
+        {
+            out << "line-" << i << "\r\n";
+        }
+    }
+
+    const auto tail = osp::sysprep::readTail(pathUtf8(log), 5);
+    REQUIRE(tail.size() == 5);
+    CHECK(tail.front() == "line-46");
+    CHECK(tail.back() == "line-50");
+
+    // 文件不存在 -> 空，不抛
+    CHECK(osp::sysprep::readTail(pathUtf8(dir / "nope.log"), 5).empty());
+    CHECK(osp::sysprep::readTail(pathUtf8(log), 0).empty());
+}
+
+TEST_CASE("sysprep: run refuses to start when the plan has blockers")
+{
+    osp::sysinfo::Check pending;
+    pending.id = "pendingServicing";
+    pending.severity = "critical";
+    pending.detected = true;
+    pending.title = "待处理的服务操作";
+    pending.message = "系统里有挂起的更新";
+
+    osp::sysprep::Options options;
+    options.afterAction = "quit";
+    const auto report = osp::sysprep::plan(options, {pending});
+    REQUIRE(!report.blockers.empty());
+
+    const auto outcome = osp::sysprep::run(report, options, /*force=*/false);
+    CHECK(outcome.blocked);
+    CHECK_FALSE(outcome.attempted);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.find("阻塞") != std::string::npos);
+}
+
+TEST_CASE("sysprep: run refuses a plan that never became valid")
+{
+    osp::sysprep::Report report;
+    report.ok = false;
+    report.error = "找不到 sysprep.exe";
+
+    osp::sysprep::Options options;
+    const auto outcome = osp::sysprep::run(report, options);
+    CHECK(outcome.blocked);
+    CHECK_FALSE(outcome.attempted);
+    CHECK_FALSE(outcome.ok);
+}
+
+// ---- 工序序列：13 步，与 docs/SC行为对照.md 第一节逐行对齐 ----
+
+TEST_CASE("sysprep: sequence has the 13 SC steps in SC's order")
+{
+    const auto steps = osp::sysprep::sequence();
+    REQUIRE(steps.size() == 13);
+
+    // 序号必须 1..13 连续，顺序表才可信
+    for (std::size_t i = 0; i < steps.size(); ++i)
+    {
+        CHECK(steps[i].index == static_cast<int>(i + 1));
+    }
+
+    CHECK(steps.front().id == "changeHdc");
+    CHECK(steps.back().id == "clearJunkFiles");
+
+    // 工序 8 必须是 sysprep 本身
+    CHECK(steps[7].id == "runSysprep");
+    CHECK(steps[7].scWord == "RunSysprep");
+    CHECK(steps[7].status == "done");
+
+    // 高风险步骤必须带闸门，否则等于默认会去改 HAL
+    CHECK(!steps[0].gate.empty()); // changeHdc
+    CHECK(!steps[2].gate.empty()); // changeStandardPc
+    CHECK(!steps[8].gate.empty()); // setHal
+    CHECK(steps[8].status == "todo");
+}
+
+TEST_CASE("sysprep: sequence report lists every step with its SC word")
+{
+    const std::string text = osp::sysprep::sequenceReport();
+    CHECK(text.find("13 步") != std::string::npos);
+    CHECK(text.find("HdcChangeing") != std::string::npos);
+    CHECK(text.find("RunSysprep") != std::string::npos);
+    CHECK(text.find("ClearJunkfiles") != std::string::npos);
+}

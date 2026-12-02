@@ -231,6 +231,9 @@ void printUsage()
     std::printf("  ospt --inject-drivers --image <挂载点> --srs <目录> --dry-run     模式 B SRS 注册表绑定\n"
     );
     std::printf("  ospt --sysprep --dry-run [--image <挂载点>] [--unattend <xml>]     封装编排\n");
+    std::printf("  ospt --sysprep --execute [--force] [--after quit|reboot|shutdown]\n");
+    std::printf("                                                    真的执行封装并核对 Sysprep_succeeded.tag\n");
+    std::printf("  ospt --sysprep --sequence                          打印对标 SC 的 13 步工序与缺口\n");
     std::printf("  ospt --prepare <cfg.json> [--dry-run|--execute] [--report <json>] [--journal <json>]\n");
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");
     std::printf("  ospt --rollback <journal.json> [--dry-run|--execute]  回滚封装前设置\n");
@@ -906,6 +909,7 @@ int runSysprep(int argc, char** argv)
     std::string reportPath;
     bool dryRun = false;
     bool execute = false;
+    bool force = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -922,6 +926,11 @@ int runSysprep(int argc, char** argv)
         if (arg == "--sysprep")
         {
             continue;
+        }
+        if (arg == "--sequence")
+        {
+            std::fputs(osp::sysprep::sequenceReport().c_str(), stdout);
+            return 0;
         }
         if (arg == "--image")
         {
@@ -950,6 +959,10 @@ int runSysprep(int argc, char** argv)
         else if (arg == "--execute")
         {
             execute = true;
+        }
+        else if (arg == "--force")
+        {
+            force = true;
         }
         else
         {
@@ -1013,18 +1026,32 @@ int runSysprep(int argc, char** argv)
         return 1;
     }
 
-    std::uint32_t code = 0;
-    std::string runError;
     std::printf("执行: %s\n", report.commandLine.c_str());
-    if (!osp::dism::runCommand(report.commandLine, code, runError))
+    const osp::sysprep::RunResult outcome = osp::sysprep::run(report, options, force);
+    if (!outcome.error.empty())
     {
-        std::printf("%s\n", runError.c_str());
-        std::printf("RESULT: FAILED\n");
-        return 1;
+        std::printf("%s\n", outcome.error.c_str());
     }
-    std::printf("退出码 %u\n", code);
-    std::printf("RESULT: %s\n", code == 0 ? "OK" : "FAILED");
-    return code == 0 ? 0 : 1;
+    for (const std::string& note : outcome.notes)
+    {
+        std::printf("  %s\n", note.c_str());
+    }
+    if (outcome.attempted)
+    {
+        std::printf("退出码 %lu\n", outcome.exitCode);
+        std::printf("成功标记 %s: %s\n", outcome.successTag.c_str(),
+            outcome.successTagExists ? "存在" : "不存在");
+        if (!outcome.setuperrTail.empty())
+        {
+            std::printf("setuperr.log 末 %zu 行:\n", outcome.setuperrTail.size());
+            for (const std::string& line : outcome.setuperrTail)
+            {
+                std::printf("  | %s\n", line.c_str());
+            }
+        }
+    }
+    std::printf("RESULT: %s\n", outcome.ok ? "OK" : "FAILED");
+    return outcome.ok ? 0 : 1;
 }
 
 // ---------------------------------------------------------------- M7a：UI 冒烟测试
