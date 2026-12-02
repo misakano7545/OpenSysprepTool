@@ -3104,6 +3104,65 @@ SmokeResult runSmokeTest(bool visible)
     context.record(true, "创建主窗口");
     pumpMessages(5);
 
+    // 窗口必须带系统标题栏与三个按钮。
+    // 这条是用户直接提的问题：「为什么连最基础的最小化和关闭按钮都没有」——
+    // 实际窗口一直有，但 --ui-shot 只截客户区，证据里被裁掉了。
+    {
+        const LONG_PTR style = ::GetWindowLongPtrW(handle, GWL_STYLE);
+        const bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+        const bool hasSystem = (style & WS_SYSMENU) != 0;
+        const bool hasMin = (style & WS_MINIMIZEBOX) != 0;
+        const bool hasMax = (style & WS_MAXIMIZEBOX) != 0;
+        context.record(
+            hasCaption && hasSystem && hasMin && hasMax,
+            "窗口有标题栏 + 最小化 / 最大化 / 关闭按钮",
+            "caption=" + std::string(hasCaption ? "1" : "0") + " sys=" + std::string(hasSystem ? "1" : "0") +
+                " min=" + std::string(hasMin ? "1" : "0") + " max=" + std::string(hasMax ? "1" : "0")
+        );
+
+        // 非客户区高度必须为正：为 0 说明标题栏被吃掉，用户看到的就只剩内容区
+        RECT windowBox = {};
+        RECT clientBox = {};
+        ::GetWindowRect(handle, &windowBox);
+        ::GetClientRect(handle, &clientBox);
+        const int nonClientHeight = (windowBox.bottom - windowBox.top) - (clientBox.bottom - clientBox.top);
+        context.record(
+            nonClientHeight >= 30,
+            "非客户区（标题栏 + 菜单）确实存在",
+            "高度=" + std::to_string(nonClientHeight)
+        );
+    }
+
+    // 分组框必须装得下自己的标题带（18px），否则标题会被控件边界裁掉。
+    // 这条防的正是用户看到的「标题字显示不完全」：标题曾经画在控件上边界之外，
+    // 负坐标直接被裁，只剩半截字。
+    {
+        int captioned = 0;
+        int tooShort = 0;
+        std::string detail;
+        for (const Page& page : context.frame.pages)
+        {
+            for (const Group& group : page.groups)
+            {
+                if (group.caption.empty())
+                {
+                    continue;
+                }
+                ++captioned;
+                if (group.height > 0 && group.height < 24)
+                {
+                    ++tooShort;
+                    detail += group.id + "(" + std::to_string(group.height) + ") ";
+                }
+            }
+        }
+        context.record(
+            captioned > 0 && tooShort == 0,
+            "带标题的分组框高度都装得下 18px 标题带",
+            "分组=" + std::to_string(captioned) + " 过矮=" + std::to_string(tooShort) + " " + detail
+        );
+    }
+
     HWND panelHandle = context.frame.panel != nullptr ? context.frame.panel->m_hWnd : nullptr;
     context.record(panelHandle != nullptr, "页面面板存在");
 
@@ -3686,18 +3745,14 @@ SmokeResult runSmokeTest(bool visible)
 // 内存 DIB 上，逐页存成 BMP，用来核对版面和观感。
 bool saveWindowToBmp(HWND window, const std::string& path, bool fromScreen)
 {
-    RECT client = {};
-    if (fromScreen)
-    {
-        // 屏幕抓取要整窗（含边框标题栏）的分辨率，否则抓出来是「标题栏 + 客户区上半截」
-        ::GetWindowRect(window, &client);
-    }
-    else
-    {
-        ::GetClientRect(window, &client);
-    }
-    const int width = client.right - client.left;
-    const int height = client.bottom - client.top;
+    // 一律按整窗（含标题栏与边框）取尺寸与位置。
+    // 之前离线截图只取客户区，于是证据里根本看不到系统的标题栏、
+    // 最小化 / 最大化 / 关闭按钮 —— 用户据截图质疑「连最小化和关闭都没有」，
+    // 这就是原因：图里被裁掉了，不是窗口没有。
+    RECT windowBox = {};
+    ::GetWindowRect(window, &windowBox);
+    const int width = windowBox.right - windowBox.left;
+    const int height = windowBox.bottom - windowBox.top;
     if (width <= 0 || height <= 0)
     {
         return false;
@@ -3743,8 +3798,22 @@ bool saveWindowToBmp(HWND window, const std::string& path, bool fromScreen)
     }
     else
     {
-        ::SendMessageW(window, WM_PRINT, reinterpret_cast<WPARAM>(memory), PRF_CLIENT | PRF_ERASEBKGND);
-        printWindowTree(window, memory, 0, 0, skin::palette().pageBg);
+        // PRF_NONCLIENT 负责标题栏与边框，PRF_CLIENT 是内容区。
+        ::SendMessageW(
+            window, WM_PRINT, reinterpret_cast<WPARAM>(memory), PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND
+        );
+        // 子控件的坐标是相对客户区的，加到「客户区在整窗里的偏移」上。
+        RECT clientBox = {};
+        ::GetClientRect(window, &clientBox);
+        POINT clientOrigin = {0, 0};
+        ::ClientToScreen(window, &clientOrigin);
+        printWindowTree(
+            window,
+            memory,
+            clientOrigin.x - windowBox.left,
+            clientOrigin.y - windowBox.top,
+            skin::palette().pageBg
+        );
     }
     ::GdiFlush();
 

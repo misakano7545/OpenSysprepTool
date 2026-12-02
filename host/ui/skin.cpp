@@ -326,9 +326,16 @@ void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption)
     {
         return;
     }
-    // 标题压在左上角边框上：先在标题位置擦掉一段边线，再画字
+    // 标题字高：9pt 雅黑在 96dpi 下约 16px，留 18px 给标题带。
+    //
+    // 这里踩过一次：原来把标题画在 box.top - 8（分组框上边框之上），
+    // 而控件客户区就是 box，负坐标直接被裁掉 —— 标题只剩下半截。
+    // 现在改成「边框从 titleBand 之下开始，标题画在 titleBand 里」，
+    // 与 Win32 BS_GROUPBOX 的语义一致，也不会画出控件边界。
+    const int titleBand = 18;
     const int pad = 10;
-    int titleLeft = box.left + pad;
+    const int titleLeft = box.left + pad;
+
     int titleWidth = 0;
     if (!caption.empty())
     {
@@ -337,18 +344,23 @@ void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption)
         ::GetTextExtentPoint32W(dc, caption.c_str(), static_cast<int>(caption.size()), &size);
         ::SelectObject(dc, oldFont);
         titleWidth = size.cx;
-
-        RECT erase = {titleLeft - 2, box.top - 1, titleLeft + titleWidth + 4, box.top + 1};
-        HBRUSH background = ::CreateSolidBrush(gPalette.pageBg);
-        ::FillRect(dc, &erase, background);
-        ::DeleteObject(background);
     }
 
-    fillRoundRect(dc, box, 4, gPalette.pageBg, gPalette.groupBorder);
+    // 1) 先画边框（圆角矩形，填充页面底色）
+    const RECT frame = {box.left, box.top + titleBand, box.right, box.bottom};
+    fillRoundRect(dc, frame, 4, gPalette.pageBg, gPalette.groupBorder);
 
+    // 2) 再把标题位置那段上边框擦掉，做出「边框被标题断开」的效果。
+    //    必须在画边框之后擦，否则会被边框重新盖住。
     if (titleWidth > 0)
     {
-        RECT titleBox = {titleLeft, box.top - 8, titleLeft + titleWidth + 2, box.top + 8};
+        RECT gap = {titleLeft - 3, frame.top - 1, titleLeft + titleWidth + 5, frame.top + 2};
+        HBRUSH background = ::CreateSolidBrush(gPalette.pageBg);
+        ::FillRect(dc, &gap, background);
+        ::DeleteObject(background);
+
+        // 3) 最后写标题文字，整块都落在客户区内
+        RECT titleBox = {titleLeft, box.top, titleLeft + titleWidth + 2, box.top + titleBand};
         drawText(dc, titleBox, caption, boldFont(), gPalette.groupTitle, 0);
     }
 }
