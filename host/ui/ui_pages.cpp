@@ -1400,6 +1400,11 @@ Page donePage()
     endProgress.height = 8;
     endProgress.dfmClass = "TAeroColorProgressBar";
     endProgress.note = "图纸坐标逐字；高度 8px";
+    // 默认不显示：图纸上它就压在「关机/重启」两个按钮的矩形里
+    // （按钮 y=242..269、进度条 y=254..262），SC 自己这张图纸就是叠着的。
+    // 完成页的结果已经由大图 + 文案说清楚了，再让一条 8px 的条从按钮背后穿过去
+    // 只会看着像没画好。要看得见进度的是「运行」页那两条。
+    endProgress.visible = false;
     end.fields.push_back(std::move(endProgress));
 
     Field countdown;
@@ -1432,7 +1437,23 @@ Page donePage()
 
     // Btn_Bugs 在图纸上存在（331,268 118x27，Caption 'Bug'），但它是「错误报告」，
     // 要把崩溃信息发到 SC 的服务器 —— 宪章 §7 与 2026-10-25 裁决都不做。
-    // 这里是本页唯一的有意缺项，见 docs/SC窗体对照.md 的备注列。
+    //
+    // 那个矩形不空着：图纸的倒计时文案写着「如需取消请点“返回”」，
+    // 而整张图纸里根本没有「返回」按钮 —— 文案指向一个不存在的控件，
+    // 用户照着点只会找不到。把「返回」放在 Btn_Bugs 的矩形上，
+    // 既让文案成立，几何也仍然逐像素对得上图纸。
+    Field back;
+    back.id = "Btn_Back";
+    back.label = "返回(&B)";
+    back.kind = FieldKind::Button;
+    back.action = "cancelCountdown";
+    back.x = 331;
+    back.y = 268;
+    back.width = 118;
+    back.height = 27;
+    back.dfmClass = "TMlSkinColorButton";
+    back.note = "占用图纸 Btn_Bugs 的矩形；取消自动重启并回到部署页";
+    end.fields.push_back(std::move(back));
 
     Field shutdown;
     shutdown.id = "Btn_Shutdown";
@@ -2112,6 +2133,7 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
             "Pro_End",
             "Lab_Countdown",
             "Lab_CompleteErr",
+            "Btn_Back",
             "Btn_Shutdown",
             "Btn_Restart",
         };

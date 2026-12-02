@@ -124,9 +124,13 @@ TEST_CASE("ui: 完成页与 DFM 一致，只有 Btn_Bugs 是有意缺项")
     CHECK(page.dfmLayout);
     CHECK(page.title == "完成");
 
-    // Btn_Bugs 要连 SC 的服务器发错误报告，宪章 §7 不做；其余 8 个必须一个不少
-    CHECK(fieldCount(page) == dfm.size() - 1);
+    // Btn_Bugs 要连 SC 的服务器发错误报告，宪章 §7 不做。
+    // 它的矩形（331,268 118x27）不空着：图纸倒计时文案写着「如需取消请点“返回”」，
+    // 而整张图纸里没有「返回」按钮，所以 Btn_Back 就落在这个矩形上。
+    // 因此数量仍是 9：8 个 DFM 控件 + Btn_Back。
+    CHECK(fieldCount(page) == dfm.size());
     CHECK(findField(page, "Btn_Bugs") == nullptr);
+    CHECK(findField(page, "Btn_Back") != nullptr);
 
     // 先收集缺项，一次性报出来（逐个 REQUIRE 只能看到第一个）
     std::vector<std::string> missing;

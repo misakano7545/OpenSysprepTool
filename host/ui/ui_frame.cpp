@@ -309,6 +309,7 @@ public:
     int sysprepRunCount = 0;
     int shutdownIntentCount = 0;
     int restartIntentCount = 0;
+    int countdownCancelCount = 0; // 完成页「返回」取消自动重启的次数
 
     long long messageCount = 0; // 处理过的消息数，供冒烟测试确认消息循环真的在跑
 
@@ -2064,6 +2065,51 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
             " 行）"
         );
     }
+    else if (action == "cancelCountdown")
+    {
+        // 完成页的「返回(&B)」：图纸的倒计时文案写着「如需取消请点“返回”」，
+        // 所以这个按钮必须真的能取消自动重启，否则文案就是空头支票。
+        if (doneTimer != 0)
+        {
+            ::KillTimer(m_hWnd, kDoneTimer);
+            doneTimer = 0;
+        }
+        doneCountdown = 0;
+        ++countdownCancelCount;
+
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）已取消自动重启的倒计时");
+            return;
+        }
+
+        // 文案别再显示「N 秒后重启」—— 已经取消了，那句话现在是假的
+        if (Page* done = findPage(pages, "done"))
+        {
+            for (Group& group : done->groups)
+            {
+                for (Field& field : group.fields)
+                {
+                    if (field.id == "Lab_Countdown")
+                    {
+                        field.value = "已取消自动重启。修正配置后可以重新部署。";
+                        field.visible = true;
+                        const int flat = indexOfField(*done, field.id);
+                        if (flat >= 0)
+                        {
+                            if (HWND control = panel->controlAt(flat))
+                            {
+                                ::SetWindowTextW(control, toWide(field.value).c_str());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 回到「部署过程」：用户点返回就是为了改配置再试一次
+        showPage("deploy");
+        setStatus("已取消自动重启，可以修改配置后重新部署");
+    }
     else if (action == "afterShutdown")
     {
         // 完成页的「关机(&T)」——图纸上就是立刻关机，不是只记个意图
@@ -2424,6 +2470,12 @@ void MainFrame::enterDonePage(bool success, const std::string& error)
     deploySucceeded = success;
     deployError = error;
 
+    // 只有用户真的选了「重启」才起倒计时。
+    // 原来是无条件 success → 10 秒，于是「封装后处理」选了「停留在当前界面」
+    // 或「关机」的用户，部署成功后照样被重启 —— 那是把他的选择当没写。
+    const bool rebootWanted = cfg.sysprep.afterAction == "reboot";
+    const bool countdownNeeded = success && rebootWanted;
+
     // 按结果二选一：成功图/成功文案 或 失败图/失败文案（图纸上它们占同一矩形）
     if (const Page* done = findPage(pages, "done"))
     {
@@ -2461,8 +2513,13 @@ void MainFrame::enterDonePage(bool success, const std::string& error)
                 }
                 else if (field.id == "Lab_Countdown")
                 {
-                    // 失败时不显示「N 秒后重启」—— 重试还是排查由用户决定
-                    field.visible = success;
+                    // 三条都满足才配显示「N 秒后重启」：成功、用户选了重启、正在倒计时。
+                    // 失败时它是假的，用户没选重启时它更是假的。
+                    field.visible = countdownNeeded;
+                    if (countdownNeeded)
+                    {
+                        field.value = "程序将在10秒后重启计算机，如需取消请点“返回”。";
+                    }
                 }
                 else if (field.id == "Pro_End")
                 {
@@ -2474,14 +2531,15 @@ void MainFrame::enterDonePage(bool success, const std::string& error)
 
     showPage("done");
 
-    // 倒计时：成功了才起；秒数取图纸文案里的 10 秒
+    // 倒计时：秒数取图纸文案里的 10 秒。上面已经把可见性定好了，
+    // 这里只负责起/停定时器（顺序不能反：showPage 会重建控件）。
     if (doneTimer != 0)
     {
         ::KillTimer(m_hWnd, kDoneTimer);
         doneTimer = 0;
     }
-    doneCountdown = success ? 10 : 0;
-    if (success)
+    doneCountdown = countdownNeeded ? 10 : 0;
+    if (doneCountdown > 0)
     {
         doneTimer = ::SetTimer(m_hWnd, kDoneTimer, 1000, nullptr);
     }
@@ -3978,6 +4036,72 @@ SmokeResult runSmokeTest(bool visible)
             err2 != nullptr && !err2->visible && ok2 != nullptr && ok2->visible,
             "成功时错误文案隐藏、成功图显示"
         );
+
+        // 完成页的「返回」必须存在：图纸倒计时文案写着「如需取消请点“返回”」，
+        // 没有这个按钮，文案就是空头支票。
+        {
+            const Page* backPage = findPage(context.frame.pages, "done");
+            const Field* backField = backPage == nullptr ? nullptr : findField(*backPage, "Btn_Back");
+            context.record(
+                backField != nullptr && backField->visible,
+                "完成页有「返回」按钮（图纸文案指向它）",
+                backField == nullptr ? "(缺 Btn_Back)" : backField->label
+            );
+
+            // 进度条不得压在按钮上：图纸里 Pro_End(254..262) 与
+            // 关机/重启(242..269) 是叠着的，我们把它默认隐藏
+            const Field* endBar = backPage == nullptr ? nullptr : findField(*backPage, "Pro_End");
+            context.record(
+                endBar != nullptr && !endBar->visible,
+                "完成页的进度条不显示，避免压在关机/重启按钮底下",
+                endBar == nullptr ? "(缺 Pro_End)" : "visible=1"
+            );
+        }
+
+        // 倒计时只在用户选了「重启」时出现，且「返回」能取消它。
+        // 原来是无条件 success → 10 秒后重启，把用户选的「停留在当前界面」
+        // 或「关机」当没写。
+        {
+            context.frame.cfg.sysprep.afterAction = "stay";
+            context.frame.enterDonePage(true, std::string());
+            pumpMessages(2);
+            const Page* stayPage = findPage(context.frame.pages, "done");
+            const Field* stayCountdown =
+                stayPage == nullptr ? nullptr : findField(*stayPage, "Lab_Countdown");
+            context.record(
+                stayCountdown != nullptr && !stayCountdown->visible && context.frame.doneCountdown == 0,
+                "选「停留在当前界面」时不起重启倒计时",
+                "countdown=" + std::to_string(context.frame.doneCountdown)
+            );
+
+            context.frame.cfg.sysprep.afterAction = "reboot";
+            context.frame.enterDonePage(true, std::string());
+            pumpMessages(2);
+            const Page* rebootPage = findPage(context.frame.pages, "done");
+            const Field* rebootCountdown =
+                rebootPage == nullptr ? nullptr : findField(*rebootPage, "Lab_Countdown");
+            context.record(
+                rebootCountdown != nullptr && rebootCountdown->visible && context.frame.doneCountdown == 10,
+                "选「重启」时起 10 秒倒计时",
+                "countdown=" + std::to_string(context.frame.doneCountdown)
+            );
+
+            // 点「返回」：倒计时必须停、计数 +1（dryRun 下不真的切页）
+            const int beforeCancel = context.frame.countdownCancelCount;
+            if (HWND backButton = context.frame.panel->controlAt(indexOfField(*rebootPage, "Btn_Back"));
+                backButton != nullptr)
+            {
+                ::SendMessageW(backButton, BM_CLICK, 0, 0);
+                pumpMessages(2);
+            }
+            context.record(
+                context.frame.countdownCancelCount == beforeCancel + 1 && context.frame.doneCountdown == 0,
+                "点「返回」取消了自动重启倒计时",
+                "cancel=" + std::to_string(context.frame.countdownCancelCount) +
+                    " countdown=" + std::to_string(context.frame.doneCountdown)
+            );
+            context.frame.cfg.sysprep.afterAction.clear();
+        }
     }
 
     // 退出无崩溃：销毁窗口并确认进程能继续
