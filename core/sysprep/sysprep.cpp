@@ -406,6 +406,17 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedC
             );
         }
         report.checks = checkup.checks;
+
+        // SC 在同一位置会弹「此系统已经被成功封装，确定继续封装？」再让人决定。
+        // 本工具非交互，所以把这句话变成警告：不阻断，但必须让调用方看见。
+        if (checkup.sysprep.sysprepPending || checkup.sysprep.oobeInProgress)
+        {
+            report.warnings.push_back(
+                "此系统已经被成功封装（ImageState=" + checkup.sysprep.imageState +
+                "，OOBEInProgress=" + (checkup.sysprep.oobeInProgress ? "1" : "0") +
+                "），再次封装大概率失败；SC 在这里会提示「此系统已经被成功封装，确定继续封装？」"
+            );
+        }
     }
 
     report.steps.push_back("1. 前置检查      sysprep.exe 存在、目标系统具备 SHA-2 签名支持");
@@ -739,6 +750,24 @@ std::vector<Step> sequence()
         {13, "clearJunkFiles", "正在清理系统临时文件", "ClearJunkfiles", "done",
             ""},
     };
+}
+
+std::string runResultJson(const RunResult& result)
+{
+    using nlohmann::json;
+    json root;
+    root["attempted"] = result.attempted;
+    root["blocked"] = result.blocked;
+    root["ok"] = result.ok;
+    root["exitCode"] = result.exitCode;
+    root["commandLine"] = result.commandLine;
+    root["error"] = result.error;
+    root["successTag"] = result.successTag;
+    root["successTagExists"] = result.successTagExists;
+    root["setuperrLog"] = result.setuperrLog;
+    root["setuperrTail"] = result.setuperrTail;
+    root["notes"] = result.notes;
+    return root.dump(2) + "\n";
 }
 
 std::string sequenceReport()

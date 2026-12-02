@@ -234,6 +234,8 @@ void printUsage()
     std::printf("  ospt --sysprep --execute [--force] [--after quit|reboot|shutdown]\n");
     std::printf("                                                    真的执行封装并核对 Sysprep_succeeded.tag\n");
     std::printf("  ospt --sysprep --sequence                          打印对标 SC 的 13 步工序与缺口\n");
+    std::printf("  ospt --sysprep --execute [--no-generalize] [--mirror <目录>]\n");
+    std::printf("                                                    结果镜像到宿主可读目录（共享文件夹）\n");
     std::printf("  ospt --prepare <cfg.json> [--dry-run|--execute] [--report <json>] [--journal <json>]\n");
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");
     std::printf("  ospt --rollback <journal.json> [--dry-run|--execute]  回滚封装前设置\n");
@@ -907,6 +909,8 @@ int runSysprep(int argc, char** argv)
 {
     osp::sysprep::Options options;
     std::string reportPath;
+    std::string mirrorPath;
+    std::string notifyUrl;
     bool dryRun = false;
     bool execute = false;
     bool force = false;
@@ -964,6 +968,29 @@ int runSysprep(int argc, char** argv)
         {
             force = true;
         }
+        else if (arg == "--no-generalize")
+        {
+            // SC 的「通用(G)」复选框就是这一项：勾上 = /generalize
+            options.generalize = false;
+        }
+        else if (arg == "--mirror")
+        {
+            // 封装一旦成功，客户机就再也登不进去了（guest ops 失效），
+            // 所以结果要能写到宿主可直接读到的地方：VMware 共享文件夹。
+            mirrorPath = value("--mirror");
+        }
+        else if (arg == "--notify")
+        {
+            // 共享文件夹在部分 guest 上不可写，再给一条 TCP 通道：
+            // 把结果 POST 到指定 URL（宿主上起个监听即可）。
+            notifyUrl = value("--notify");
+        }
+        else if (arg == "--audit")
+        {
+            // /audit 而不是 /oobe：进审核模式，Administrator 仍可登录，
+            // 便于封装后回到 guest 里核对 Sysprep_succeeded.tag 与 setuperr.log。
+            options.oobe = false;
+        }
         else
         {
             std::printf("unknown option: %s\n\n", argv[i]);
@@ -998,8 +1025,33 @@ int runSysprep(int argc, char** argv)
         }
     }
 
+    // 镜像写出：dry-run 也写，这样可以在真正封装前先证明通道可用
+    // （封装成功后客户机无法登录，共享文件夹是唯一能带出证据的路）
+    const auto writeMirror = [&mirrorPath](const std::string& text) {
+        if (mirrorPath.empty())
+        {
+            return;
+        }
+        std::string dir = mirrorPath;
+        while (dir.size() > 1 && (dir.back() == '\\' || dir.back() == '/'))
+        {
+            dir.pop_back();
+        }
+        const std::string path = dir + "\\ospt_sysprep_result.json";
+        std::string writeError;
+        if (!writeTextFile(path, text, writeError))
+        {
+            std::printf("镜像失败（%s）：%s\n", path.c_str(), writeError.c_str());
+        }
+        else
+        {
+            std::printf("结果已镜像到 %s\n", path.c_str());
+        }
+    };
+
     if (dryRun)
     {
+        writeMirror(osp::sysprep::toJson(report));
         std::printf("RESULT: DRY-RUN OK  （命令行 %zu 个参数）\n", report.parameters.size());
         return 0;
     }
@@ -1051,6 +1103,51 @@ int runSysprep(int argc, char** argv)
         }
     }
     std::printf("RESULT: %s\n", outcome.ok ? "OK" : "FAILED");
+
+    // 没有 shell 的 guest 里 stdout 抓不到，所以结果也要能落盘
+    if (!reportPath.empty())
+    {
+        std::string writeError;
+        const std::string path = reportPath + ".run.json";
+        if (!writeTextFile(path, osp::sysprep::runResultJson(outcome), writeError))
+        {
+            std::printf("%s\n", writeError.c_str());
+        }
+    }
+
+    // 镜像到宿主能读到的地方（通常是 VMware 共享文件夹）。
+    // sysprep 成功后客户机无法再登录，这是唯一能带出的证据通道。
+    writeMirror(osp::sysprep::runResultJson(outcome));
+
+    // TCP 通道：封装成功后就地 POST 出去，宿主侧起个监听即可收到。
+    // 用系统自带 curl.exe，避免自己实现 HTTP。
+    if (!notifyUrl.empty())
+    {
+        // 载荷先落盘：curl 用 --data-binary @file 读，避免命令行转义问题
+        std::string payloadPath = reportPath.empty() ? std::string("C:\\Windows\\Temp\\ospt_notify.json")
+                                                     : reportPath + ".notify.json";
+        std::string writeError;
+        if (!writeTextFile(payloadPath, osp::sysprep::runResultJson(outcome), writeError))
+        {
+            std::printf("notify 载荷写盘失败：%s\n", writeError.c_str());
+        }
+        else
+        {
+            const std::string curl =
+                "C:\\Windows\\System32\\curl.exe -s -m 20 -X POST -H \"Content-Type: application/json\""
+                " --data-binary @\"" + payloadPath + "\" \"" + notifyUrl + "\"";
+            std::uint32_t code = 0;
+            std::string runError;
+            if (!osp::dism::runCommand(curl, code, runError))
+            {
+                std::printf("notify 失败：%s\n", runError.c_str());
+            }
+            else
+            {
+                std::printf("notify 已发送（curl 退出码 %u）\n", code);
+            }
+        }
+    }
     return outcome.ok ? 0 : 1;
 }
 

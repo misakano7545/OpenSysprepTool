@@ -135,4 +135,7 @@ std::vector<Step> sequence();
 
 std::string sequenceReport();
 
+// 执行结果的 JSON 形式。--report 时写盘，便于在没有 shell 的 guest 里取证。
+std::string runResultJson(const RunResult& result);
+
 } // namespace osp::sysprep
