@@ -9,9 +9,10 @@
 // 控件消息再写回 Field，最后由 applyTo() 落到 core/config 的模型上。
 // 冒烟测试与窗口层放在同一个 TU：它需要直接按控件 ID 驱动它们。
 //
-// 按钮的安全性：本文件里所有按钮只改计数器或配置，不调用 ExitWindowsEx、
-// 不启动 sysprep、不执行 dism —— 冒烟测试会点一遍全部按钮，绝不能让机器真的
-// 重启或开始封装。
+// 按钮的安全性：本文件里所有按钮都不调用 ExitWindowsEx、不启动 sysprep、
+// 不执行 dism —— 冒烟测试会点一遍全部按钮，绝不能让机器真的重启或开始封装。
+// 例外只有「开始部署」（真的拉起同目录的 osptd.exe）与「关机 / 重启」，
+// 两者在冒烟（powerActionsDryRun）下都只记意图、不执行。
 
 #include "deploy_runner.hpp"
 #include "popups.hpp"
@@ -34,6 +35,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -43,6 +46,7 @@
 #include "core/runplan.hpp"
 #include "core/win7.hpp"
 #include "core/sysinfo.hpp"
+#include "core/sysprep.hpp"
 #include "core/deploy_progress.hpp"
 
 // WTL 要求全局有一个应用模块对象
@@ -334,6 +338,11 @@ public:
     void handleAction(const std::string& action, const std::string& controlId);
     void refreshStatus();
 
+    // 计划任务页：当前选中的行号；没有选中返回 npos
+    std::size_t selectedTaskRow() const;
+    // 把一段 UTF-8 文本放进剪贴板（「开始封装」给的是可粘贴的命令行）
+    void copyTextToClipboard(const std::string& text) const;
+
     // 运行部署：把当前配置生成运行计划，拉起同目录的 osptd，进度进「运行」页
     bool startDeployment(std::string& error);
     // 切换页面并刷新（tab 与 panel 一起动）
@@ -382,6 +391,10 @@ public:
     MainFrame* owner = nullptr;
     int currentPage = 0;
     std::vector<ControlRef> controls;
+    // 悬停提示：一个 tooltip 挂本页全部控件，文本存放在 deque 里
+    // （TOOLINFO 只记指针，deque 的 push_back 不会让已有元素地址失效）
+    HWND tooltip = nullptr;
+    std::deque<std::wstring> tooltipTexts;
     int offsetY = 0;
     int contentHeight = 0;
     int spinAngle = 0;         // 转圈动画的当前角度，由定时器推进
@@ -675,6 +688,11 @@ public:
         {
             ::KillTimer(m_hWnd, kSpinTimer);
             spinTimer = 0;
+        }
+        if (tooltip != nullptr)
+        {
+            ::DestroyWindow(tooltip);
+            tooltip = nullptr;
         }
         if (uiFont != nullptr)
         {
@@ -1111,6 +1129,94 @@ public:
                 ++index;
             }
         }
+
+        // 控件建完再统一挂悬停提示：提示文本里既有取值全文（值列 184px 装不下
+        // 「Windows 10 Pro for Workstations」这类长值），也有 Field::note——
+        // 那些「为什么这个开关不生效 / 这个按钮到底做什么」的解释原本只存在于
+        // 代码注释和走查文档里，用户在界面上一个字都看不到。
+        refreshTooltips();
+    }
+
+    // ---------------------------------------------------------------- 悬停提示
+
+    // 一句提示：能读的控件给「完整取值」，其余给取值依据（Field::note）
+    static std::wstring tooltipTextFor(const Field& field)
+    {
+        std::string text;
+        if (field.kind == FieldKind::Info && !field.value.empty())
+        {
+            text = field.value;
+            if (!field.note.empty())
+            {
+                text += "\n\n" + field.note;
+            }
+        }
+        else
+        {
+            text = field.note;
+        }
+        return toWide(text);
+    }
+
+    void refreshTooltips()
+    {
+        if (tooltip != nullptr)
+        {
+            ::DestroyWindow(tooltip);
+            tooltip = nullptr;
+        }
+        tooltipTexts.clear();
+        if (controls.empty())
+        {
+            return;
+        }
+
+        tooltip = ::CreateWindowExW(
+            WS_EX_TOPMOST,
+            TOOLTIPS_CLASSW,
+            nullptr,
+            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            m_hWnd,
+            nullptr,
+            ::GetModuleHandleW(nullptr),
+            nullptr
+        );
+        if (tooltip == nullptr)
+        {
+            return;
+        }
+        // 长串要能折行，否则「Windows 10 Pro for Workstations」+ 说明会拉成一条超宽浮条
+        ::SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, 420);
+        ::SendMessageW(tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 700);
+
+        for (const ControlRef& ref : controls)
+        {
+            const Field* field = fieldAt(ref.fieldIndex);
+            if (field == nullptr || ref.handle == nullptr)
+            {
+                continue;
+            }
+            std::wstring text = tooltipTextFor(*field);
+            if (text.empty())
+            {
+                continue;
+            }
+            // deque 承载文本：push_back 不会让已有元素的地址失效（vector 会，
+            // 而 TOOLINFO 只存指针，重新分配就等于让先前注册的提示指向垃圾）
+            tooltipTexts.push_back(std::move(text));
+
+            TOOLINFOW info = {};
+            info.cbSize = sizeof(info);
+            info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            info.hwnd = m_hWnd;
+            info.uId = reinterpret_cast<UINT_PTR>(ref.handle);
+            info.lpszText = tooltipTexts.back().data();
+            ::SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        }
     }
 
     // 一页的扁平字段序号 -> 字段
@@ -1403,6 +1509,58 @@ void MainFrame::rebuildPages()
     }
 }
 
+// ---------------------------------------------------------------- 计划任务：选中行 / 剪贴板
+
+std::size_t MainFrame::selectedTaskRow() const
+{
+    const Page* tasks = findPage(pages, "tasks");
+    if (tasks == nullptr || panel == nullptr)
+    {
+        return static_cast<std::size_t>(-1);
+    }
+    const int flat = indexOfField(*tasks, "Lv_Tasklist");
+    HWND list = panel->controlAt(flat);
+    if (list == nullptr)
+    {
+        return static_cast<std::size_t>(-1);
+    }
+    // 多行被选中时只删最上面那一行：删多行会让用户搞不清到底删了什么
+    const LRESULT row = ::SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_SELECTED);
+    if (row < 0)
+    {
+        return static_cast<std::size_t>(-1);
+    }
+    return static_cast<std::size_t>(row);
+}
+
+void MainFrame::copyTextToClipboard(const std::string& text) const
+{
+    if (text.empty() || !::OpenClipboard(m_hWnd))
+    {
+        return;
+    }
+    ::EmptyClipboard();
+    const std::wstring wide = toWide(text);
+    const std::size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL memory = ::GlobalAlloc(GMEM_MOVEABLE, bytes))
+    {
+        if (void* target = ::GlobalLock(memory))
+        {
+            std::memcpy(target, wide.c_str(), bytes);
+            ::GlobalUnlock(memory);
+            if (::SetClipboardData(CF_UNICODETEXT, memory) != nullptr)
+            {
+                memory = nullptr; // 剪贴板接管所有权
+            }
+        }
+        if (memory != nullptr)
+        {
+            ::GlobalFree(memory);
+        }
+    }
+    ::CloseClipboard();
+}
+
 void MainFrame::handleAction(const std::string& action, const std::string& controlId)
 {
     if (action == "scan")
@@ -1423,8 +1581,48 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
     }
     else if (action == "srsRun")
     {
-        // 只暂存意图：真正执行要由 --inject-drivers --execute 走 M6 的路径
+        // 只暂存意图：真正执行要由 --inject-drivers --execute 走 M6 的路径。
+        // 但「点了什么都不发生」跟坏掉没有区别，所以要把选择结果和下一步当面说清楚。
         ++srsRunCount;
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）已记录驱动注入意图");
+            return;
+        }
+
+        std::string target = "(本机分区)";
+        std::string source;
+        bool manual = false;
+        if (const Page* system = findPage(pages, "system"))
+        {
+            if (const Field* byDiy = findField(*system, "RB_Loaddiy"))
+            {
+                manual = byDiy->checked;
+            }
+            const Field* drive = findField(*system, "Cb_osDrives");
+            if (drive != nullptr && drive->comboIndex >= 0 &&
+                static_cast<std::size_t>(drive->comboIndex) < drive->options.size())
+            {
+                target = drive->options[static_cast<std::size_t>(drive->comboIndex)];
+            }
+            const Field* dir = findField(*system, "Ed_Loaddiy");
+            source = dir == nullptr ? std::string() : dir->value;
+        }
+        if (source.empty())
+        {
+            source = manual ? std::string("(未填写驱动目录)") : std::string("(随盘 SRS 驱动)");
+        }
+
+        std::string text = "这里只记录意图，不会真的往映像里注入驱动。\n\n";
+        text += "当前选择：\n";
+        text += "  驱动来源：" + source + "\n";
+        text += "  目标分区：" + target + "\n\n";
+        text += "真正注入要在命令行里显式执行（需先把目标映像挂到某个盘符）：\n";
+        text += "  ospt --inject-drivers --image <挂载点> --";
+        text += manual ? "driver <驱动目录>" : "srs <驱动目录>";
+        text += " --execute\n";
+        osp::ui::showMessageDialog(m_hWnd, text, osp::ui::MessageKind::Info);
+        setStatus("已记录驱动注入意图（未执行）");
     }
     else if (action == "addTask")
     {
@@ -1469,8 +1667,108 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
     }
     else if (action == "sysprepRun")
     {
-        // 只暂存意图：封装必须由 --sysprep --execute 启动，界面按钮不执行
+        // 本文件顶部的约定：界面按钮不启动 sysprep（冒烟会点一遍全部按钮）。
+        // 但「开始封装」原本只 ++ 计数、界面毫无反应，用户会以为程序坏了。
+        // 这里改成当场跑一遍封装前检查（只读，不启动任何进程），把结果、
+        // 阻塞项和可粘贴的命令行一起交给用户。
         ++sysprepRunCount;
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）封装意图已记录，未执行封装前检查");
+            return;
+        }
+
+        for (const Page& page : pages)
+        {
+            if (page.configPage)
+            {
+                applyTo(page, cfg);
+            }
+        }
+
+        osp::sysprep::Options options;
+        options.afterAction = cfg.sysprep.afterAction.empty() ? "quit" : cfg.sysprep.afterAction;
+        options.generalize = cfg.sysprep.generateNewSid;
+        const osp::sysprep::Report report = osp::sysprep::plan(options);
+
+        std::string text = "封装前检查结果（只检查，不会真的封装）\n\n";
+        text += report.programExists ? "sysprep.exe：" + report.program + "\n"
+                                     : "sysprep.exe：未找到，本机无法封装\n";
+        text += "将要执行的命令：\n  " + report.commandLine + "\n\n";
+
+        if (report.blockers.empty())
+        {
+            text += "阻塞项：无\n";
+        }
+        else
+        {
+            text += "阻塞项（必须先解决，" + std::to_string(report.blockers.size()) + " 项）：\n";
+            for (const std::string& blocker : report.blockers)
+            {
+                text += "  · " + blocker + "\n";
+            }
+        }
+        if (!report.warnings.empty())
+        {
+            text += "提示（" + std::to_string(report.warnings.size()) + " 项）：\n";
+            for (const std::string& warning : report.warnings)
+            {
+                text += "  · " + warning + "\n";
+            }
+        }
+
+        // 真正封装的入口只有命令行这一条，必须把它给成能直接粘贴的形式
+        std::string command = "ospt.exe --sysprep --execute";
+        if (!options.afterAction.empty() && options.afterAction != "quit")
+        {
+            command += " --after " + options.afterAction;
+        }
+        if (!options.generalize)
+        {
+            command += " --no-generalize";
+        }
+        text += "\n要真正开始封装，用管理员命令提示符执行：\n  " + command + "\n";
+        text += "（这条命令已复制到剪贴板）\n";
+        text += "\n注意：封装会重置系统，执行前请先保存所有工作。";
+
+        copyTextToClipboard(command);
+        osp::ui::showMessageDialog(m_hWnd, text, osp::ui::MessageKind::Info);
+        setStatus("封装前检查完成（未执行封装）");
+    }
+    else if (action == "delTask")
+    {
+        // 不设 dryRun 闸：删的只是 cfg.runPlan 里的一行，不动系统 —— 和『添加』同级。
+        // 冒烟必须能验到「删掉的正是选中那一行」，否则这条路径等于没测。
+        const std::size_t row = selectedTaskRow();
+        if (row == static_cast<std::size_t>(-1))
+        {
+            // 冒烟不能弹模态框（会死等用户点击），只走状态栏
+            if (powerActionsDryRun)
+            {
+                setStatus("（冒烟）未选中行，未删除任何任务");
+                return;
+            }
+            osp::ui::showMessageDialog(
+                m_hWnd,
+                "请先在任务列表里点中要删除的那一行。\n\n"
+                "误加的任务不会自己消失——它会在部署时真的执行。",
+                osp::ui::MessageKind::Info
+            );
+            return;
+        }
+        if (row >= cfg.runPlan.size())
+        {
+            setStatus("列表已变化，请重新选择要删除的行");
+            return;
+        }
+        cfg.runPlan.erase(cfg.runPlan.begin() + static_cast<std::ptrdiff_t>(row));
+        configDirty = true;
+        updateTitle();
+        ::PostMessageW(m_hWnd, kMsgRebuildPages, 0, 0);
+        setStatus(
+            "已删除第 " + std::to_string(row + 1) + " 行任务（共 " + std::to_string(cfg.runPlan.size()) +
+            " 行）"
+        );
     }
     else if (action == "afterShutdown")
     {
@@ -1526,6 +1824,12 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
     }
     else if (action == "runDeploy")
     {
+        // 冒烟测试会点一遍全部按钮，这里绝不能真的拉起 osptd
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）未真的启动部署");
+            return;
+        }
         std::string error;
         if (!startDeployment(error))
         {
@@ -2661,6 +2965,19 @@ SmokeResult runSmokeTest(bool visible)
                     " 模型=" + std::to_string(fieldCount(page))
             );
 
+            // 悬停提示必须真的挂上：说明文字只写在 Field::note 里用户看不到。
+            // 判据是 tooltip 上的注册条数，而不是「代码里调过 TTM_ADDTOOL」。
+            {
+                const HWND tip = context.frame.panel->tooltip;
+                const LRESULT registered = tip == nullptr ? 0 : ::SendMessageW(tip, TTM_GETTOOLCOUNT, 0, 0);
+                context.record(
+                    registered > 0,
+                    page.title + " 悬停提示已挂载",
+                    "tooltip=" + std::string(tip == nullptr ? "无" : "有") +
+                        " 条数=" + std::to_string(registered)
+                );
+            }
+
             drivePage(context, context.frame.pages[static_cast<std::size_t>(pageIndex)]);
         }
     }
@@ -2742,6 +3059,83 @@ SmokeResult runSmokeTest(bool visible)
                         "任务列表行数与运行计划一致",
                         "rows=" + std::to_string(list->rows.size()) +
                             " 计划=" + std::to_string(context.frame.cfg.runPlan.size())
+                    );
+                }
+            }
+
+            // 反向：『删除选中』必须真的删掉选中的那一条，且不能删错行。
+            // 这一条是防回归的核心 —— 误加的任务不删掉，部署时会真的执行它的
+            // 善后处理（删除文件 / 删除目录）。
+            {
+                // 注意：上面点『添加』会触发页面重建，tasks 指针早已失效，
+                // 这里必须重新取一次，否则读的是已释放的 Page。
+                const Page* liveTasks = findPage(context.frame.pages, "tasks");
+                const std::size_t rows = context.frame.cfg.runPlan.size();
+                HWND delButton = nullptr;
+                int flat2 = 0;
+                if (liveTasks != nullptr)
+                {
+                    for (const Group& group : liveTasks->groups)
+                    {
+                        for (const Field& field : group.fields)
+                        {
+                            if (field.id == "Btn_DelTask")
+                            {
+                                delButton = context.frame.panel->controlAt(flat2);
+                            }
+                            ++flat2;
+                        }
+                    }
+                }
+                context.record(delButton != nullptr, "找到『删除选中』按钮");
+
+                if (delButton != nullptr && rows >= 1)
+                {
+                    // 没选中任何行时点删除：必须一条都不删（不能默默删第 0 行）
+                    const std::size_t keptRows = context.frame.cfg.runPlan.size();
+                    ::SendMessageW(delButton, BM_CLICK, 0, 0);
+                    pumpMessages(3);
+                    context.record(
+                        context.frame.cfg.runPlan.size() == keptRows,
+                        "未选中行时点『删除选中』不删任何任务",
+                        "rows=" + std::to_string(context.frame.cfg.runPlan.size())
+                    );
+
+                    // 选中最后一行再删：删掉的必须是那一行，不能是别的
+                    const std::string lastTarget = context.frame.cfg.runPlan.back().target;
+                    if (const Page* live = findPage(context.frame.pages, "tasks"); live != nullptr)
+                    {
+                        if (const int listFlat = indexOfField(*live, "Lv_Tasklist"); listFlat >= 0)
+                        {
+                            HWND list = context.frame.panel->controlAt(listFlat);
+                            if (list != nullptr)
+                            {
+                                const int lastItem = static_cast<int>(context.frame.cfg.runPlan.size()) - 1;
+                                LVITEMW sel = {};
+                                sel.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+                                sel.state = LVIS_SELECTED | LVIS_FOCUSED;
+                                ::SendMessageW(
+                                    list,
+                                    LVM_SETITEMSTATE,
+                                    static_cast<WPARAM>(lastItem),
+                                    reinterpret_cast<LPARAM>(&sel)
+                                );
+                                pumpMessages(2);
+                            }
+                        }
+                    }
+                    ::SendMessageW(delButton, BM_CLICK, 0, 0);
+                    pumpMessages(3);
+                    const bool removedOne = context.frame.cfg.runPlan.size() + 1 == keptRows;
+                    // 只剩一行时删完就该是空表；还有剩余时，被删的那一条
+                    // 绝不能还留在表尾（防止手滑删成第 0 行）
+                    const bool removedRight = context.frame.cfg.runPlan.empty() ||
+                        context.frame.cfg.runPlan.back().target != lastTarget;
+                    context.record(
+                        removedOne && removedRight,
+                        "选中最后一行后『删除选中』删掉的正是那一行",
+                        "rows=" + std::to_string(context.frame.cfg.runPlan.size()) +
+                            " 期望=" + std::to_string(keptRows - 1)
                     );
                 }
             }

@@ -837,6 +837,30 @@ Page tasksPage(const config::Config& cfg)
     // 位置全部来自 DFM（tools/gen_ui_coords.py 生成）；字段缺坐标时该函数
     // 会返回 false，页面退回自动排列，绝不把控件堆到 (0,0)
     applyDfmCoords(page);
+
+    // 「添加」之后无法撤销是这个页面最大的坑：误点一下，那一行的善后处理
+    // （删除文件 / 删除目录）会在部署时真的执行，而界面上原本没有删除入口，
+    // 只能去手改 cfg.json。补一个与「添加」同排的「删除选中」——
+    // 坐标取 Gb_Tasklist 里 y=267 那行右半边的空位（图纸此处没有控件），
+    // 所以在函数里补，不进坐标表（那张表逐条来自 DFM）。
+    for (Group& group : page.groups)
+    {
+        if (group.id != "Gb_Tasklist")
+        {
+            continue;
+        }
+        Field remove = makeButton(
+            "Btn_DelTask",
+            "删除选中",
+            "delTask",
+            "先在任务列表里点中一行，再点这里；误加的任务不删掉会在部署时真的执行"
+        );
+        remove.x = 662;
+        remove.y = 267;
+        remove.width = 106;
+        remove.height = 26;
+        group.fields.push_back(std::move(remove));
+    }
     return page;
 }
 
@@ -946,6 +970,43 @@ Page deployPage(const config::Config& cfg)
     // 位置全部来自 DFM（tools/gen_ui_coords.py 生成）；字段缺坐标时该函数
     // 会返回 false，页面退回自动排列，绝不把控件堆到 (0,0)
     applyDfmCoords(page);
+
+    // 图纸里这块是 Gb_DeployModular（36,199 725x162），模型一直没有建它，
+    // 于是页面下半截整片空白，而「开始部署」只存在于「工具」菜单里 ——
+    // 普通用户翻遍七个页签也找不到启动部署的入口。这里把分组和按钮一起补上，
+    // 坐标取图纸原值，按钮放在组内左上（图纸此组内无控件，位置由本函数定）。
+    Group start;
+    start.id = "Gb_DeployModular";
+    start.caption = "部署";
+    start.x = 36;
+    start.y = 199;
+    start.width = 725;
+    start.height = 110;
+    {
+        Field launch = makeButton(
+            "Btn_DeployRun",
+            "开始部署",
+            "runDeploy",
+            "按当前配置生成运行计划并拉起 osptd.exe，任务进度显示在「运行」页"
+        );
+        launch.x = 24;
+        launch.y = 30;
+        launch.width = 140;
+        launch.height = 36;
+        start.fields.push_back(std::move(launch));
+
+        Field tip;
+        tip.id = "Lab_DeployTip";
+        tip.label = "";
+        tip.kind = FieldKind::Info;
+        tip.value = "按当前配置生成运行计划并启动部署，进度与结果在「运行」「完成」页";
+        tip.x = 180;
+        tip.y = 38;
+        tip.width = 500;
+        tip.height = 22;
+        start.fields.push_back(std::move(tip));
+    }
+    page.groups.push_back(std::move(start));
     return page;
 }
 
@@ -1931,6 +1992,7 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
             "Ed_RunPath",
             "Ed_CmdLine",
             "Btn_Add",
+            "Btn_DelTask",
         };
     }
     if (pageId == "deploy")
@@ -1948,6 +2010,8 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
             "Btn_DisableVmrun",
             "Cb_Tampering",
             "Cb_Admin",
+            "Btn_DeployRun",
+            "Lab_DeployTip",
         };
     }
     if (pageId == "sysprep")
