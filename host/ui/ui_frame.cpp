@@ -527,6 +527,10 @@ public:
     // （TOOLINFO 只记指针，deque 的 push_back 不会让已有元素地址失效）
     HWND tooltip = nullptr;
     std::deque<std::wstring> tooltipTexts;
+    // 联动同步的重入保护：refreshText 里的 SetWindowTextW 会让 EDIT 向父窗口
+    // 发 EN_CHANGE，那条通知又回到 OnCommand 触发第二次同步，两边互相覆盖，
+    // 最后下拉被清成 -1。同步期间置位，OnCommand 见到就跳过同步。
+    bool syncingLinked = false;
     int offsetY = 0;
     int contentHeight = 0;
     int spinAngle = 0;         // 转圈动画的当前角度，由定时器推进
@@ -999,7 +1003,124 @@ public:
         {
             owner->markDirty();
         }
+
+        // 联动字段：改一个，另一个要跟着变。
+        // 部署分辨率是三控件表达同一件事（下拉 + 宽 + 高），原来只写进模型、
+        // 界面上的另外两个不动，用户看到的和实际存的不一致 —— 这是最容易
+        // 让人以为「改了没生效」的那种毛病。
+        if (!syncingLinked)
+        {
+            syncLinkedFields(index);
+        }
         return 0;
+    }
+
+    // 把「同一件事被拆成多个控件」的那几组同步一下。
+    // 只在当前页里找，找不到就什么都不做（页面没有这对控件时不报错）。
+    void syncLinkedFields(int changedIndex)
+    {
+        Field* changed = fieldAt(changedIndex);
+        if (changed == nullptr)
+        {
+            return;
+        }
+        // 这次同步里所有 SetWindowTextW 引发的 EN_CHANGE 都不再触发二次同步
+        syncingLinked = true;
+        struct Guard
+        {
+            bool& flag;
+            ~Guard()
+            {
+                flag = false;
+            }
+        } guard{syncingLinked};
+
+        const auto refreshText = [this](const std::string& id, const std::string& text) {
+            for (ControlRef& ref : controls)
+            {
+                Field* target = fieldAt(ref.fieldIndex);
+                if (target != nullptr && target->id == id)
+                {
+                    target->value = text;
+                    if (ref.handle != nullptr)
+                    {
+                        ::SetWindowTextW(ref.handle, toWide(text).c_str());
+                    }
+                    return;
+                }
+            }
+        };
+
+        if (changed->id == "Cb_DeployResolution")
+        {
+            int width = 0;
+            int height = 0;
+            splitResolution(changed->value, width, height);
+            if (width > 0 && height > 0)
+            {
+                refreshText("Ed_DeployResolution_Width", std::to_string(width));
+                refreshText("Ed_DeployResolution_Height", std::to_string(height));
+            }
+            return;
+        }
+
+        if (changed->id == "Ed_DeployResolution_Width" || changed->id == "Ed_DeployResolution_Height")
+        {
+            int width = 0;
+            int height = 0;
+            Field* widthField = nullptr;
+            Field* heightField = nullptr;
+            for (ControlRef& ref : controls)
+            {
+                Field* target = fieldAt(ref.fieldIndex);
+                if (target == nullptr)
+                {
+                    continue;
+                }
+                if (target->id == "Ed_DeployResolution_Width")
+                {
+                    widthField = target;
+                }
+                else if (target->id == "Ed_DeployResolution_Height")
+                {
+                    heightField = target;
+                }
+            }
+            width = widthField == nullptr ? 0 : toInt(widthField->value, 0);
+            height = heightField == nullptr ? 0 : toInt(heightField->value, 0);
+            if (width <= 0 || height <= 0)
+            {
+                return; // 用户正打到一半，别拿半截数字去改下拉
+            }
+
+            // 下拉里有这一项就选中它；没有就把下拉清空（表示「自定义」）
+            const std::string combo = joinResolution(width, height);
+            for (ControlRef& ref : controls)
+            {
+                Field* target = fieldAt(ref.fieldIndex);
+                if (target == nullptr || target->id != "Cb_DeployResolution")
+                {
+                    continue;
+                }
+                int found = -1;
+                for (std::size_t i = 0; i < target->options.size(); ++i)
+                {
+                    if (target->options[i] == combo)
+                    {
+                        found = static_cast<int>(i);
+                        break;
+                    }
+                }
+                target->comboIndex = found;
+                target->value = found >= 0 ? combo : std::string();
+                if (ref.handle != nullptr)
+                {
+                    ::SendMessageW(ref.handle, CB_SETCURSEL, static_cast<WPARAM>(found), 0);
+                }
+                break;
+            }
+            return;
+        }
     }
 
     // 用当前页面重建全部子控件
@@ -3348,6 +3469,98 @@ SmokeResult runSmokeTest(bool visible)
             }
 
             drivePage(context, context.frame.pages[static_cast<std::size_t>(pageIndex)]);
+        }
+    }
+
+    // 部署过程页：分辨率是「下拉 + 宽 + 高」三控件表达同一件事，必须联动。
+    // 这条防的正是用户会踩的那个坑 —— 改了下拉，宽高框不动，
+    // 用户以为改了、存下去的却是旧值。
+    if (panelHandle != nullptr)
+    {
+        const int deployIndex = 3; // pages 顺序：system/target/tasks/deploy/sysprep/run/done
+        if (HWND button = context.frame.navButtonHandle(deployIndex); button != nullptr)
+        {
+            ::SendMessageW(button, BM_CLICK, 0, 0);
+        }
+        pumpMessages(3);
+
+        const Page* deploy = findPage(context.frame.pages, "deploy");
+        context.record(
+            deploy != nullptr && context.frame.panel->currentPage == deployIndex, "切到部署过程页"
+        );
+
+        const auto handleOf = [&context](const char* id) -> HWND {
+            const Page* page = findPage(context.frame.pages, "deploy");
+            if (page == nullptr)
+            {
+                return nullptr;
+            }
+            const int flat = indexOfField(*page, id);
+            return flat < 0 ? nullptr : context.frame.panel->controlAt(flat);
+        };
+        const auto textOf = [&context](const char* id) -> std::string {
+            const Page* page = findPage(context.frame.pages, "deploy");
+            if (page == nullptr)
+            {
+                return std::string();
+            }
+            const Field* field = findField(*page, id);
+            return field == nullptr ? std::string() : field->value;
+        };
+
+        HWND combo = handleOf("Cb_DeployResolution");
+        HWND widthEdit = handleOf("Ed_DeployResolution_Width");
+        HWND heightEdit = handleOf("Ed_DeployResolution_Height");
+        context.record(
+            combo != nullptr && widthEdit != nullptr && heightEdit != nullptr, "部署分辨率三个控件都在"
+        );
+
+        if (combo != nullptr && widthEdit != nullptr && heightEdit != nullptr)
+        {
+            // 1) 选一个非首项的分辨率，宽高框必须跟着变
+            const LRESULT count = ::SendMessageW(combo, CB_GETCOUNT, 0, 0);
+            const LRESULT target = count > 2 ? 2 : count - 1;
+            ::SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(target), 0);
+            const int comboFlat =
+                indexOfField(*findPage(context.frame.pages, "deploy"), "Cb_DeployResolution");
+            notifyCommand(context.frame.panel->m_hWnd, kIdcFieldBase + comboFlat, CBN_SELCHANGE, combo);
+            pumpMessages(2);
+
+            int expectX = 0;
+            int expectY = 0;
+            osp::ui::splitResolution(textOf("Cb_DeployResolution"), expectX, expectY);
+            context.record(
+                expectX > 0 && expectY > 0 && osp::ui::toInt(windowText(widthEdit), 0) == expectX &&
+                    osp::ui::toInt(windowText(heightEdit), 0) == expectY,
+                "改分辨率下拉后，宽/高输入框跟着更新",
+                "combo=" + textOf("Cb_DeployResolution") + " 宽框=" + windowText(widthEdit) +
+                    " 高框=" + windowText(heightEdit)
+            );
+
+            // 2) 反过来：改宽高，下拉必须选中对应项（或清空表示自定义）
+            ::SetWindowTextW(widthEdit, L"1280");
+            ::SetWindowTextW(heightEdit, L"800");
+            notifyCommand(
+                context.frame.panel->m_hWnd,
+                kIdcFieldBase +
+                    indexOfField(*findPage(context.frame.pages, "deploy"), "Ed_DeployResolution_Width"),
+                EN_CHANGE,
+                widthEdit
+            );
+            notifyCommand(
+                context.frame.panel->m_hWnd,
+                kIdcFieldBase +
+                    indexOfField(*findPage(context.frame.pages, "deploy"), "Ed_DeployResolution_Height"),
+                EN_CHANGE,
+                heightEdit
+            );
+            pumpMessages(2);
+            const std::string comboAfter = textOf("Cb_DeployResolution");
+            context.record(
+                comboAfter == "1280*800",
+                "改宽/高输入框后，下拉同步成对应分辨率",
+                "combo=" + (comboAfter.empty() ? std::string("(自定义)") : comboAfter)
+            );
         }
     }
 

@@ -733,3 +733,68 @@ TEST_CASE("母盘系统页：封装支持一栏按 ImageState 分档")
     report.sysprep.available = false;
     CHECK(textOf(report) == "不支持（无 sysprep）");
 }
+
+// 分辨率字符串两种分隔符都要认。
+// 踩过的坑：下拉的 Items.Strings 用 '*'，而解析只认 'x' ——
+// 用户在「目标系统」页选分辨率，存进配置的还是旧值；
+// 「部署过程」页的下拉更是一建出来就落在「不设置」上。
+TEST_CASE("分辨率字符串：拆分与拼接对两种分隔符都成立")
+{
+    int x = 0;
+    int y = 0;
+
+    osp::ui::splitResolution("1024*768", x, y);
+    CHECK(x == 1024);
+    CHECK(y == 768);
+
+    x = 0;
+    y = 0;
+    osp::ui::splitResolution("1920x1080", x, y);
+    CHECK(x == 1920);
+    CHECK(y == 1080);
+
+    // 解析不出来时保持入参不变，不能把用户的旧值抹成 0
+    x = 800;
+    y = 600;
+    osp::ui::splitResolution("不设置", x, y);
+    CHECK(x == 800);
+    CHECK(y == 600);
+
+    x = 800;
+    y = 600;
+    osp::ui::splitResolution("x768", x, y);
+    CHECK(x == 800); // 缺宽度的串不认
+    CHECK(y == 600);
+
+    CHECK(osp::ui::joinResolution(1024, 768) == "1024*768");
+    CHECK(osp::ui::joinResolution(1920, 1200) == "1920*1200");
+
+    // 拼出来的一定要能拆回去
+    int backX = 0;
+    int backY = 0;
+    osp::ui::splitResolution(osp::ui::joinResolution(1366, 768), backX, backY);
+    CHECK(backX == 1366);
+    CHECK(backY == 768);
+}
+
+// 部署页的分辨率下拉，选项写法必须与 joinResolution 一致，
+// 否则页面一建出来就选不中当前配置。
+TEST_CASE("部署页分辨率下拉的选项与拼接写法一致")
+{
+    const osp::config::Config cfg;
+    const std::vector<osp::ui::Page> pages = osp::ui::pagesFromConfig(cfg, fixedReport());
+    const osp::ui::Page* deploy = osp::ui::findPage(pages, "deploy");
+    REQUIRE(deploy != nullptr);
+
+    const osp::ui::Field* combo = fieldOf(*deploy, "Cb_DeployResolution");
+    REQUIRE(combo != nullptr);
+    // 第 0 项是我们加的「不设置」，其余逐条来自 DFM
+    REQUIRE(combo->options.size() == 12);
+    CHECK(combo->options[0] == "不设置");
+    for (std::size_t i = 1; i < combo->options.size(); ++i)
+    {
+        CHECK(combo->options[i].find('*') != std::string::npos);
+        CHECK(combo->options[i].find('x') == std::string::npos);
+        CHECK(combo->optionIds[i] == combo->options[i]);
+    }
+}

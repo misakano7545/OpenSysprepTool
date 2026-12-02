@@ -181,21 +181,6 @@ Field makeList(
     return field;
 }
 
-int toInt(const std::string& text, int fallback)
-{
-    if (text.empty())
-    {
-        return fallback;
-    }
-    char* end = nullptr;
-    const long value = std::strtol(text.c_str(), &end, 10);
-    if (end == text.c_str())
-    {
-        return fallback;
-    }
-    return static_cast<int>(value);
-}
-
 std::string toLowerAscii(const std::string& text)
 {
     std::string out = text;
@@ -235,41 +220,24 @@ std::string composeOsName(const std::string& productName, const std::string& edi
 }
 
 // "1024x768" 这类组合串拆成宽高
-void splitResolution(const std::string& text, int& x, int& y)
-{
-    const std::size_t pos = text.find('x');
-    if (pos == std::string::npos)
-    {
-        return;
-    }
-    x = toInt(text.substr(0, pos), x);
-    y = toInt(text.substr(pos + 1), y);
-}
-
-std::string joinResolution(int x, int y)
-{
-    // 与 DFM 的 Items.Strings 保持一致用 '*'：界面下拉的选中项要靠它反查，
-    // 用 'x' 拼出来的串永远匹配不上图里的条目。
-    char buffer[48] = {};
-    std::snprintf(buffer, sizeof(buffer), "%d*%d", x, y);
-    return std::string(buffer);
-}
-
 // DFM 里 Cb_Resolution 的 Items.Strings（图纸原文，11 条）
 const std::vector<std::string>& dfmResolutions()
 {
+    // 分隔符必须是 '*'：这份表要拿去和 joinResolution 拼出来的串反查，
+    // 也要和「目标系统」页 Cb_Resolution 的 optionIds 用同一套写法。
+    // 之前这里写成 'x'，导致部署页下拉永远落在「不设置」上。
     static const std::vector<std::string> values = {
-        "800x600",
-        "1024x768",
-        "1280x800",
-        "1280x1024",
-        "1360x768",
-        "1366x768",
-        "1440x900",
-        "1600x900",
-        "1680x1050",
-        "1920x1080",
-        "1920x1200",
+        "800*600",
+        "1024*768",
+        "1280*800",
+        "1280*1024",
+        "1360*768",
+        "1366*768",
+        "1440*900",
+        "1600*900",
+        "1680*1050",
+        "1920*1080",
+        "1920*1200",
     };
     return values;
 }
@@ -356,6 +324,54 @@ std::string runEnvironment()
 }
 
 } // namespace
+
+// ---------------------------------------------------------------- 分辨率字符串 / 数值解析
+// 从匿名 namespace 提出来：页面层做联动同步时要按 id 直接调，
+// 单测也能直接验「1024*768 拆得对、拼得回」。
+int toInt(const std::string& text, int fallback)
+{
+    if (text.empty())
+    {
+        return fallback;
+    }
+    char* end = nullptr;
+    const long value = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str())
+    {
+        return fallback;
+    }
+    return static_cast<int>(value);
+}
+
+void splitResolution(const std::string& text, int& x, int& y)
+{
+    // 两种分隔符都要认：DFM 下拉的 Items.Strings 用 '*'（"1024*768"），
+    // 配置文件与命令行里人手写惯用 'x'（"1024x768"）。
+    // 只认一种的后果是实测过的：早先写死 'x'，"1024*768" 直接解析失败 ——
+    // 用户在下拉里选了分辨率，存进配置的还是旧值。
+    std::size_t pos = text.find('*');
+    if (pos == std::string::npos)
+    {
+        pos = text.find('x');
+    }
+    if (pos == std::string::npos || pos == 0 || pos + 1 >= text.size())
+    {
+        return;
+    }
+    x = toInt(text.substr(0, pos), x);
+    y = toInt(text.substr(pos + 1), y);
+}
+
+std::string joinResolution(int x, int y)
+{
+    // 与 DFM 的 Items.Strings 保持一致用 '*'：界面下拉的选中项要靠它反查，
+    // 用 'x' 拼出来的串永远匹配不上图里的条目。
+    // dfmResolutions() 里那张表必须与这里同一种写法 —— 早先那里是 'x'，
+    // 于是部署页的分辨率下拉一建出来就落在「不设置」上。
+    char buffer[48] = {};
+    std::snprintf(buffer, sizeof(buffer), "%d*%d", x, y);
+    return std::string(buffer);
+}
 
 const char* fieldKindId(FieldKind kind)
 {

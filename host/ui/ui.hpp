@@ -182,6 +182,15 @@ std::size_t editableFieldCount(const Page& page);
 
 std::string toJson(const std::vector<Page>& pages);
 
+// ---------------------------------------------------------------- 分辨率字符串
+
+// "1024*768" / "1024x768" 这类组合串拆成宽高。拆不出来时保持入参不变。
+void splitResolution(const std::string& text, int& x, int& y);
+// 拼回 DFM 下拉里的写法（用 '*'，与图纸 Items.Strings 一致）
+std::string joinResolution(int x, int y);
+// 宽松解析非负整数，失败返回 fallback（"12abc" → 12，"abc" → fallback）
+int toInt(const std::string& text, int fallback);
+
 // ---------------------------------------------------------------- 走查名单
 
 // 某页按图纸应当出现的控件名（缺项 = 走查失败）
