@@ -33,3 +33,4 @@ review.md
 evidence.txt
 conclusion.txt
 pr.diff
+*.log
