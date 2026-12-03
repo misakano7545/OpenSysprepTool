@@ -35,6 +35,9 @@ WCM = "http://schemas.microsoft.com/WMIConfig/2002/State"
 # 以下顺序逐条对应 ADK Unattend.chm 中各页面的 Child Elements 列表。
 SHELL_SETUP_SPECIALIZE_ORDER = [
     "ComputerName",
+    # CopyProfile 在 ADK 的 Child Elements 列表里按字母序排在 ComputerName 之后。
+    # 我们恒写 true（与 SC 实测产物一致），所以这里必须登记，否则会被判成越序元素。
+    "CopyProfile",
     "ProductKey",
     "RegisteredOrganization",
     "RegisteredOwner",
