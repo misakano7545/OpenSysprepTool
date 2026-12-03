@@ -90,6 +90,17 @@ for _name in (
 ):
     DEVIATIONS[("system", _name)] = "值列 109px 装不下实际取值，全部被省略号截断"
 
+# 模型层整块隐藏的分组框（不是坐标表里 visible=false，而是页面函数里
+# group.visible = false）。它们不参与「页面级可见控件互不重叠」的比对：
+# 页面上根本不显示，重叠只是「把它那块空间让给了隔壁」。
+# 必须与 host/ui/ui_pages.cpp 里的实际隐藏一一对应。
+HIDDEN_GROUPS: set[tuple[str, str]] = {
+    # SC 的「功能大全」放的是 Usm_PE / 驱动总裁 / 软件魔盒三件套 + 「更多...」，
+    # 全是它自家产品推广入口，本项目一个都不提供，整块隐藏（空框会被读成没做完）。
+    # 它原来占的右栏下半段让给了加高后的「系统信息」。
+    ("system", "Gb_Tools"),
+}
+
 
 def deviation_key(row: dict) -> tuple[str, str]:
     return (row["page"], row["field"] or row["group"])
@@ -305,20 +316,16 @@ def verify_sheet(layout: dict, sheet: str, page: str, rows: list[dict], skipped:
     check(f"{page}: 组内控件的相对坐标 == 绝对坐标 − 分组框原点", not rel_bad, "; ".join(rel_bad[:5]))
 
     # ---------------------------------------------------------------- 2. 可见性可复算
-    # 已声明偏离的控件不参与本项比对：DEVIATIONS 表就是「有意与 DFM 不同」的清单，
-    # 坐标项已经按它放行，可见性不能反而卡住（Gb_Tools「功能大全」就是被我们藏掉的，
-    # 那一栏放的是 SC 自家的 Usm_PE / 驱动总裁 / 软件魔盒，本项目一个都不提供）。
     vis_bad: list[str] = []
     for row in page_rows_out:
-        name = row["field"] or row["group"]
-        if (page, name) in DEVIATIONS:
-            continue
-        entry = dfm.get(name)
+        entry = dfm.get(row["field"] or row["group"])
         if entry is None:
             continue
         dfm_visible = entry.get("visible") is not False
         if dfm_visible != row["visible"]:
-            vis_bad.append(f"{name} DFM={dfm_visible} 表={row['visible']}")
+            vis_bad.append(
+                f"{row['field'] or row['group']} DFM={dfm_visible} 表={row['visible']}"
+            )
     check(f"{page}: Visible=False 的控件在表里也是 false", not vis_bad, "; ".join(vis_bad[:5]))
 
     # ---------------------------------------------------------------- 4. 版面自洽
@@ -371,6 +378,10 @@ def verify_sheet(layout: dict, sheet: str, page: str, rows: list[dict], skipped:
 
     # 4b. 页面级控件（分组框之间）互不重叠 —— 那次「五块 572x352 面板全显示」
     #     就是这个形状：同一矩形上叠 5 个面板。
+    #
+    # HIDDEN_GROUPS 里的分组框不参与本项：它们在模型层被整块隐藏（不是靠坐标表
+    # 的可见性列），页面上并不显示，重叠只是「我们把它占用的那块空间挪给了隔壁」。
+    # 这个集合必须与 ui_pages.cpp 里实际的 group.visible = false 一一对应。
     tops = [
         {
             "id": row["group"],
@@ -380,7 +391,7 @@ def verify_sheet(layout: dict, sheet: str, page: str, rows: list[dict], skipped:
             "h": row["h"],
         }
         for row in page_rows_out
-        if not row["field"] and row["visible"]
+        if not row["field"] and row["visible"] and (page, row["group"]) not in HIDDEN_GROUPS
     ]
     top_stacked: list[str] = []
     for i in range(len(tops)):

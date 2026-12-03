@@ -45,7 +45,7 @@ inline constexpr DfmCoord kDfmCoords[] = {
     {"system", "Gb_SRS", "Cb_osDrives", 346, 206, 62, 26, true},
     {"system", "Gb_SRS", "Ed_Loaddiy", 261, 158, 278, 26, true},
     {"system", "Gb_Osbasicinfo", "", 518, 9, 274, 352, true},
-    {"system", "Gb_Tools", "", 518, 274, 274, 104, false},
+    {"system", "Gb_Tools", "", 518, 274, 274, 104, true},
     {"system", "Gb_Osallinfo", "", 16, 9, 486, 352, true},
     {"system", "Pan_Line1", "", 508, 34, 1, 318, true},
     {"system", "Gb_ScanOutList", "", 16, 9, 572, 352, false},

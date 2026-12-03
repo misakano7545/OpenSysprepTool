@@ -741,6 +741,21 @@ Page systemPage(const sysinfo::CheckupReport& report)
     // 会返回 false，页面退回自动排列，绝不把控件堆到 (0,0)
     applyDfmCoords(page);
 
+    // Gb_Tools「功能大全」在 SC 里放的是 Usm_PE / 驱动总裁 / 软件魔盒三件套 + 「更多...」，
+    // 全是它自家的产品推广入口，本项目一个都不提供。整块隐藏而不是画个空框 ——
+    // 空分组框会被读成「这里本该有东西，功能没做完」。
+    //
+    // 隐藏写在模型层、不写进坐标表：那张表是 DFM 的逐条转写，
+    // 可见性列必须忠实于图纸，否则「Visible=False 的控件在表里也是 false」
+    // 这条闸门就失去了意义（负例测试也会失效）。
+    for (Group& group : page.groups)
+    {
+        if (group.id == "Gb_Tools")
+        {
+            group.visible = false;
+        }
+    }
+
     // 图纸的标签列只有 57px，9pt 宋体下「系统名称:」实测 60px，会被省略成「系统…」。
     // 把标签往左吃掉分组框的 22px 内边距（x 22→6，宽 57→74），值列一个像素都不动。
     for (Group& group : page.groups)
