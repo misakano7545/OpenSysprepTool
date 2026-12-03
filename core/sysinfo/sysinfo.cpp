@@ -952,6 +952,71 @@ std::string setupPhaseText(SetupPhase phase)
     }
 }
 
+// 封装态本身也是体检项。
+//
+// 之前这几行只写进 SysprepInfo::note，体检表里一条都不出 —— 结果 --prepare / --sysprep
+// 会拦下 UNDEPLOYABLE 的镜像（blockers 里有），体检却显示「没有阻塞项」，
+// 两条路径对同一台机器给出互相矛盾的结论。verify_prepare.py 的
+// 「阻塞项与体检 critical 项一致」就是专门盯这个一致性的闸，在 UNDEPLOYABLE 的
+// 虚拟机上直接红了。
+//
+// 分档与 core/sysprep 的 appendSetupStateChecks 一一对应：
+//   undeployable -> critical（sysprep 一定失败，必须拦）
+//   pendingOobe  -> warning（能跑但大概率白跑一轮重启）
+//   auditMode    -> info（正常起点，说明一下即可，不吓人）
+Check setupStateCheck(const SysprepInfo& info)
+{
+    // 标题带着 ImageState 推断出的档位，是运行期拼出来的字符串，
+    // makeCheck 的 title 形参是 const char*，所以这里直接填结构体。
+    Check state;
+    state.id = "setup-state";
+    state.severity = "info";
+    state.title = "封装态：" + setupPhaseText(classifyImageState(info.imageState, info.oobeInProgress));
+    state.detected = false;
+    state.evidence = "ImageState=" + info.imageState;
+    if (!info.imageState.empty())
+    {
+        state.evidence += "，OOBEInProgress=" + std::string(info.oobeInProgress ? "1" : "0");
+    }
+
+    if (info.phase == "undeployable")
+    {
+        state.severity = "critical";
+        state.title = "镜像状态不可部署";
+        state.detected = true;
+        state.message =
+            "ImageState=" + info.imageState + "：sysprep 的通用化次数已耗尽或上次未走完，此时封装一定失败";
+        state.resolution = "先按 docs 里的做法用 DISM 修复映像（或换回封装前的快照），再重新体检";
+    }
+    else if (info.sysprepPending)
+    {
+        state.severity = "warning";
+        state.title = "已 generalize，等待进入 OOBE";
+        state.detected = true;
+        state.message = "ImageState=" + info.imageState +
+            "：系统已经封装过一次，正在等待重启进入 OOBE，再次封装大概率失败";
+        state.resolution = "让系统走完 OOBE，或换回封装前的快照再封装";
+    }
+    else if (info.auditMode)
+    {
+        state.title = "审核模式（OEM 预装态）";
+        state.detected = true;
+        state.message = "ImageState=" + info.imageState +
+            "：由 Ctrl+Shift+F3 或 sysprep /audit 进入，sysprep 界面常驻桌面属正常现象";
+        state.resolution = "不需要处理 —— 这是封装的标准起点";
+    }
+    else if (!info.available)
+    {
+        state.severity = "critical";
+        state.title = "找不到 sysprep.exe";
+        state.detected = true;
+        state.message = "本机没有 " + info.exePath + "，无法封装";
+        state.resolution = "确认系统是完整的 Windows 安装，或用 DISM 修复映像";
+    }
+
+    return state;
+}
+
 // ---------------------------------------------------------------- 体检项（M10）
 
 // 这些检查来自 docs/开源参考调研.md §2.1：SysprepPreparator 把检查做成
@@ -1524,6 +1589,7 @@ void fillChecks(CheckupReport& report, const StartupScan& serviceScan, const Sta
     checkBrowserPlugins(report.checks);
     checkStartupCoverage(report.checks, serviceScan, taskScan);
     checkTweaks(report.checks);
+    report.checks.push_back(setupStateCheck(report.sysprep));
 }
 
 } // namespace

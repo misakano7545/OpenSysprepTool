@@ -183,6 +183,15 @@ CheckupReport collect();
 // 不再各写一套判断。
 std::vector<const Check*> blockingChecks(const CheckupReport& report);
 
+// 封装态这一条体检项（id "setup-state"）。
+//
+// 单独导出是为了能单测：出错的那种情形（镜像 UNDEPLOYABLE）在测试机上造不出来，
+// 只能拿构造出来的 SysprepInfo 走一遍。
+//
+// 分档必须与 core/sysprep 的 appendSetupStateChecks 一致，否则
+// 「--prepare 拦下了、体检却说没事」—— verify_prepare.py 有专门一条闸盯这个。
+Check setupStateCheck(const SysprepInfo& info);
+
 // 序列化为 JSON 文本（2 空格缩进）。
 std::string toJson(const CheckupReport& report);
 

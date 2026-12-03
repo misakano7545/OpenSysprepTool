@@ -15,7 +15,8 @@ namespace {
 Palette gPalette = {
     /*pageBg*/ RGB(0xFF, 0xFF, 0xFF),
     /*groupBorder*/ RGB(0xD5, 0xDF, 0xE5),
-    /*groupTitle*/ RGB(0x1A, 0x1A, 0x1A),
+    /*groupTitle*/ RGB(0x59, 0x59, 0x59),
+    /*groupRule*/ RGB(0x56, 0xA8, 0xD0),
     /*text*/ RGB(0x1F, 0x1F, 0x1F),
     /*textDim*/ RGB(0x6E, 0x7A, 0x89),
     /*textOnAccent*/ RGB(0xFF, 0xFF, 0xFF),
@@ -31,9 +32,10 @@ Palette gPalette = {
     /*captionText*/ RGB(0x00, 0x00, 0x00),
     /*captionGlyph*/ RGB(0x53, 0x56, 0x6A),
     /*captionClose*/ RGB(0xBA, 0x4A, 0x33),
-    /*navHover*/ RGB(0xF3, 0xF7, 0xFC),
-    /*navActiveBg*/ RGB(0xE8, 0xEF, 0xF8),
-    /*navGlyph*/ RGB(0x3C, 0x6E, 0x9F),
+    /*navHover*/ RGB(0x39, 0x9C, 0xFF),
+    /*navActiveBg*/ RGB(0x4A, 0xA6, 0xFF),
+    /*navGlyph*/ RGB(0xFF, 0xFF, 0xFF),
+    /*topBand*/ RGB(0x1A, 0x8E, 0xFF),
     /*success*/ RGB(0x2E, 0xA0, 0x43),
     /*danger*/ RGB(0xC0, 0x3A, 0x2B),
 };
@@ -41,6 +43,7 @@ Palette gPalette = {
 HFONT gUiFont = nullptr;
 HFONT gBoldFont = nullptr;
 HFONT gNavFont = nullptr;
+HFONT gHeadingFont = nullptr;
 
 // 9pt 在 96dpi 下是 12px 高；按屏幕 DPI 折算，125%/150% 缩放才不会糊
 int pointToPixels(int point, int dpi)
@@ -180,6 +183,66 @@ LRESULT CALLBACK hoverProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
 
 } // namespace
 
+namespace {
+
+// 过渡带逐行实测值（nav0_win.png，窗口 y=101..129）。29 行，一字不差照抄，
+// 换成线性插值会在起点附近差 3~5 个色阶，肉眼看得出「那道过渡不对劲」。
+constexpr unsigned char kFadeRows[29][3] = {
+    {202, 228, 254}, {202, 228, 254}, {203, 229, 254}, {205, 230, 254}, {206, 231, 254}, {208, 231, 254},
+    {210, 233, 254}, {212, 233, 254}, {214, 235, 254}, {216, 235, 255}, {218, 236, 254}, {220, 237, 254},
+    {223, 239, 254}, {225, 240, 254}, {227, 242, 255}, {229, 243, 255}, {232, 244, 254}, {234, 245, 254},
+    {237, 246, 255}, {239, 247, 255}, {241, 248, 255}, {243, 249, 253}, {246, 250, 255}, {247, 251, 255},
+    {249, 252, 255}, {251, 253, 255}, {252, 253, 255}, {254, 254, 255}, {254, 255, 255},
+};
+
+} // namespace
+
+COLORREF pageBackgroundAt(int windowY)
+{
+    if (windowY < kBandHeight)
+    {
+        return gPalette.topBand;
+    }
+    const int index = windowY - kBandHeight;
+    if (index >= 0 && index < static_cast<int>(sizeof(kFadeRows) / sizeof(kFadeRows[0])))
+    {
+        return RGB(kFadeRows[index][0], kFadeRows[index][1], kFadeRows[index][2]);
+    }
+    return gPalette.pageBg;
+}
+
+int windowYOf(HWND control)
+{
+    if (control == nullptr)
+    {
+        return 0;
+    }
+    RECT rect = {};
+    ::GetWindowRect(control, &rect);
+    const HWND root = ::GetAncestor(control, GA_ROOT);
+    POINT point = {rect.left, rect.top};
+    if (root != nullptr)
+    {
+        ::ScreenToClient(root, &point);
+    }
+    return point.y;
+}
+
+void fillPageBackground(HDC dc, const RECT& box, int windowY)
+{
+    // box 用的是控件自己的客户区坐标（top 一般是 0），windowY 是这块客户区
+    // 左上角在整窗里的位置。所以逐行取色时算的是 windowY + (y - box.top)，
+    // 不是 windowY + y —— 后者对已经处在窗口坐标里的矩形（比如外壳自己那块）
+    // 会把偏移加两遍，表现是过渡带整段被跳过、露出一条白。
+    for (int y = box.top; y < box.bottom; ++y)
+    {
+        const HBRUSH brush = ::CreateSolidBrush(pageBackgroundAt(windowY + (y - box.top)));
+        RECT row = {box.left, y, box.right, y + 1};
+        ::FillRect(dc, &row, brush);
+        ::DeleteObject(brush);
+    }
+}
+
 const Palette& palette()
 {
     return gPalette;
@@ -189,8 +252,11 @@ HFONT uiFont()
 {
     if (gUiFont == nullptr)
     {
+        // SC 是 Delphi 程序，皮肤字体是宋体 9pt。实测「系统名称:」墨迹宽 49px，
+        // 微软雅黑 9pt 下同样的字是 57px+（超出 57px 的标签框，直接被省略号吃掉），
+        // 换回宋体后宽度与 SC 一致。顺序里保留雅黑作后备，怕的是真机上没有宋体。
         static const wchar_t* const faces[] = {
-            L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI", L"SimSun"
+            L"SimSun", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI"
         };
         gUiFont = makeFont(9, FW_NORMAL, faces, 4);
     }
@@ -201,8 +267,11 @@ HFONT boldFont()
 {
     if (gBoldFont == nullptr)
     {
+        // SC 是 Delphi 程序，皮肤字体是宋体 9pt。实测「系统名称:」墨迹宽 49px，
+        // 微软雅黑 9pt 下同样的字是 57px+（超出 57px 的标签框，直接被省略号吃掉），
+        // 换回宋体后宽度与 SC 一致。顺序里保留雅黑作后备，怕的是真机上没有宋体。
         static const wchar_t* const faces[] = {
-            L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI", L"SimSun"
+            L"SimSun", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI"
         };
         gBoldFont = makeFont(9, FW_SEMIBOLD, faces, 4);
     }
@@ -213,16 +282,39 @@ HFONT navFont()
 {
     if (gNavFont == nullptr)
     {
+        // SC 是 Delphi 程序，皮肤字体是宋体 9pt。实测「系统名称:」墨迹宽 49px，
+        // 微软雅黑 9pt 下同样的字是 57px+（超出 57px 的标签框，直接被省略号吃掉），
+        // 换回宋体后宽度与 SC 一致。顺序里保留雅黑作后备，怕的是真机上没有宋体。
         static const wchar_t* const faces[] = {
-            L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI", L"SimSun"
+            L"SimSun", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI"
         };
         gNavFont = makeFont(10, FW_NORMAL, faces, 4);
     }
     return gNavFont;
 }
 
+HFONT headingFont()
+{
+    if (gHeadingFont == nullptr)
+    {
+        // SC 是 Delphi 程序，皮肤字体是宋体 9pt。实测「系统名称:」墨迹宽 49px，
+        // 微软雅黑 9pt 下同样的字是 57px+（超出 57px 的标签框，直接被省略号吃掉），
+        // 换回宋体后宽度与 SC 一致。顺序里保留雅黑作后备，怕的是真机上没有宋体。
+        static const wchar_t* const faces[] = {
+            L"SimSun", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI"
+        };
+        gHeadingFont = makeFont(20, FW_NORMAL, faces, 4);
+    }
+    return gHeadingFont;
+}
+
 void releaseFonts()
 {
+    if (gHeadingFont != nullptr)
+    {
+        ::DeleteObject(gHeadingFont);
+        gHeadingFont = nullptr;
+    }
     if (gUiFont != nullptr)
     {
         ::DeleteObject(gUiFont);
@@ -279,7 +371,9 @@ void fillRoundGradient(
     }
 }
 
-void drawText(HDC dc, const RECT& box, const std::wstring& text, HFONT font, COLORREF color, int align)
+void drawText(
+    HDC dc, const RECT& box, const std::wstring& text, HFONT font, COLORREF color, int align, bool vertCenter
+)
 {
     if (text.empty())
     {
@@ -289,7 +383,7 @@ void drawText(HDC dc, const RECT& box, const std::wstring& text, HFONT font, COL
     const COLORREF oldColor = ::SetTextColor(dc, color);
     HGDIOBJ oldFont = ::SelectObject(dc, font);
 
-    UINT flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+    UINT flags = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | (vertCenter ? DT_VCENTER : DT_TOP);
     if (align == 1)
     {
         flags |= DT_RIGHT;
@@ -320,53 +414,71 @@ void drawLine(HDC dc, int x1, int y1, int x2, int y2, COLORREF color)
     ::DeleteObject(pen);
 }
 
-void paintLabel(HDC dc, const RECT& box, const std::wstring& text, int align, COLORREF color)
+void paintLabel(
+    HDC dc, const RECT& box, const std::wstring& text, int align, COLORREF color, HFONT font, int topInset
+)
 {
-    drawText(dc, box, text, uiFont(), color, align);
+    // SC 的标签是「从框顶往下数第 2 行起」的顶对齐，不是垂直居中：
+    // 实测 21px 高的标签字形落在框顶 +2..+13，居中会落在 +5..+16，整页文字都低 3px。
+    RECT area = box;
+    area.top += topInset;
+    // font 为 nullptr 时必须自己兜底用 uiFont()：SelectObject(nullptr) 只是返回旧字体，
+    // DC 上留着的还是 WM_SETFONT 设进去的那一支，字号/字体全不受这边控制。
+    drawText(dc, area, text, font != nullptr ? font : uiFont(), color, align, false);
 }
 
-void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption)
+void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption, COLORREF background)
 {
-    if (box.right <= box.left || box.bottom <= box.top)
+    if (box.right <= box.left || box.bottom <= box.top || caption.empty())
     {
         return;
     }
-    // 参考图是标准 fieldset：1px 浅灰边线，标题压在**上边线上**，
-    // 标题背后那一段线被擦掉。所以边框从 top + 9 起画（标题字高的一半），
-    // 标题文字垂直居中于 top..top+18 —— 两者自然对在同一条线上。
+    // SC 实测（nav0_win.png 逐像素）：分组框**没有边框**，也不填底色。
+    // 左上角一行灰标题 (89,89,89)，字高 12px、从框顶 +1 起；
+    // 标题右边隔 3px 起一条 1px 细线，位于框顶 +6，起点色 (86,168,208)，
+    // 沿 x 方向线性淡出，到框的右边缘时已经完全看不出。
     //
-    // 早先的写法把标题画在 box.top - 8（控件上边界之外），负坐标被裁掉，
-    // 表现是「标题只剩半截」；这里整块都在客户区内，不会再裁。
-    const int lineAt = box.top + 9;
-    const int titleHeight = 18;
-    const int pad = 10;
-    const int titleLeft = box.left + pad;
+    // 早前那版按「标准 fieldset」画了闭合圆角边框 + 压线标题，与 SC 差得很远：
+    // 多出一整圈灰边，标题位置也高出 9px。
+    HGDIOBJ oldFont = ::SelectObject(dc, uiFont());
+    SIZE size = {};
+    ::GetTextExtentPoint32W(dc, caption.c_str(), static_cast<int>(caption.size()), &size);
+    ::SelectObject(dc, oldFont);
+    const int titleWidth = size.cx;
 
-    int titleWidth = 0;
-    if (!caption.empty())
+    const int lineY = box.top + 6;
+    const int lineStart = box.left + titleWidth + 3;
+    const int lineEnd = box.right;
+    if (lineEnd > lineStart)
     {
-        HGDIOBJ oldFont = ::SelectObject(dc, uiFont());
-        SIZE size = {};
-        ::GetTextExtentPoint32W(dc, caption.c_str(), static_cast<int>(caption.size()), &size);
-        ::SelectObject(dc, oldFont);
-        titleWidth = size.cx;
+        const int ruleR = GetRValue(gPalette.groupRule);
+        const int ruleG = GetGValue(gPalette.groupRule);
+        const int ruleB = GetBValue(gPalette.groupRule);
+        const int bgR = GetRValue(background);
+        const int bgG = GetGValue(background);
+        const int bgB = GetBValue(background);
+        const int span = lineEnd - lineStart;
+        for (int x = lineStart; x < lineEnd; ++x)
+        {
+            // t: 0 = 纯细线色，256 = 纯背景色（淡出到看不见）
+            const int t = (x - lineStart) * 256 / span;
+            const COLORREF color =
+                RGB(ruleR + (bgR - ruleR) * t / 256,
+                    ruleG + (bgG - ruleG) * t / 256,
+                    ruleB + (bgB - ruleB) * t / 256);
+            // 必须画 1x1 的实心块：drawLine 底层是 MoveToEx + LineTo，
+            // 起点终点相同的时候 GDI 一根线都不画，整条细线就此凭空消失
+            // （第一版就是这么写废的，截图里只剩渐变底色）。
+            RECT pixel = {x, lineY, x + 1, lineY + 1};
+            const HBRUSH brush = ::CreateSolidBrush(color);
+            ::FillRect(dc, &pixel, brush);
+            ::DeleteObject(brush);
+        }
     }
 
-    // 1) 边框（圆角 3px，填充页面底色）
-    const RECT frame = {box.left, lineAt, box.right, box.bottom};
-    fillRoundRect(dc, frame, 3, gPalette.pageBg, gPalette.groupBorder);
-
-    // 2) 擦掉标题背后那一段上边线，做出「边框被标题断开」
-    if (titleWidth > 0)
-    {
-        RECT gap = {titleLeft - 3, lineAt - 1, titleLeft + titleWidth + 4, lineAt + 1};
-        HBRUSH background = ::CreateSolidBrush(gPalette.pageBg);
-        ::FillRect(dc, &gap, background);
-        ::DeleteObject(background);
-    }
-
-    // 3) 标题：参考图是常规字重、近黑，不是彩色粗体
-    RECT titleBox = {titleLeft, box.top, box.right - pad, box.top + titleHeight};
+    // 标题墨迹实测占框顶 +2..+13（SC 的 GDI 行是 118..129，框顶 116）。
+    // 文字框取 +0..+14，9pt 字在 14px 行高里垂直居中后正好落在 +2..+13。
+    RECT titleBox = {box.left, box.top, box.left + titleWidth + 4, box.top + 14};
     drawText(dc, titleBox, caption, uiFont(), gPalette.groupTitle, 0);
 }
 
@@ -386,10 +498,18 @@ void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed
 
     if (primary)
     {
-        top = pressed ? RGB(0x00, 0x62, 0xAD) : RGB(0x0A, 0x84, 0xE0);
-        bottom = pressed ? RGB(0x00, 0x54, 0x96) : gPalette.accent;
-        border = pressed ? gPalette.accentDown : RGB(0x00, 0x6A, 0xBE);
-        textColor = gPalette.textOnAccent;
+        // SC 主按钮实测（nav0_win.png 的「封装体检」）：纯色 (27,142,255)、
+        // 左右两端是半径 = 半高的胶囊圆角、没有描边、白字常规字重。
+        // 之前按参考图做的「竖向渐变 + 深色描边 + 3px 圆角」是另一种观感。
+        const int capsule = (box.bottom - box.top) / 2;
+        fillRoundRect(dc, box, capsule, pressed ? RGB(0x14, 0x78, 0xDC) : RGB(0x1B, 0x8E, 0xFF), CLR_INVALID);
+        RECT caption = box;
+        if (pressed)
+        {
+            ::OffsetRect(&caption, 0, 1);
+        }
+        drawText(dc, caption, text, uiFont(), gPalette.textOnAccent, 2);
+        return;
     }
     else if (pressed)
     {
@@ -493,70 +613,173 @@ void paintProgress(HDC dc, const RECT& box, int percent)
     }
 }
 
+// SC 选中态实测：不是平涂一块亮蓝，而是从块顶到块底逐渐加亮的竖向渐变。
+// 数值来自 nav0_win.png 逐行采样（块 100x78 位于 y=23）：
+//   y=23..49 与顶栏底色 (26,142,255) 完全相同 —— 上半截根本看不出边界；
+//   y=50 起开始发亮，往后加速，y=100 到 (85,169,250)。
+// 只按线性插值画会有 1~2 级误差，这里用实测关键点分段线性，误差压在 2 以内。
+static COLORREF navActiveColorAt(int offset, int height)
+{
+    struct Stop
+    {
+        int y;
+        int r;
+        int g;
+        int b;
+    };
+    static const Stop kStops[] = {
+        {0, 26, 142, 255},
+        {27, 26, 142, 255},
+        {37, 32, 142, 249},
+        {47, 45, 147, 247},
+        {57, 60, 155, 248},
+        {67, 74, 163, 249},
+        {77, 85, 169, 250},
+    };
+    constexpr int kDesignHeight = 78;
+    int y = height > 0 ? offset * kDesignHeight / height : offset;
+    if (y <= kStops[0].y)
+    {
+        return RGB(kStops[0].r, kStops[0].g, kStops[0].b);
+    }
+    for (std::size_t i = 1; i < sizeof(kStops) / sizeof(kStops[0]); ++i)
+    {
+        if (y > kStops[i].y)
+        {
+            continue;
+        }
+        const Stop& a = kStops[i - 1];
+        const Stop& b = kStops[i];
+        const int span = b.y - a.y;
+        const int t = span > 0 ? (y - a.y) * 256 / span : 256;
+        const int r = a.r + (b.r - a.r) * t / 256;
+        const int g = a.g + (b.g - a.g) * t / 256;
+        const int bl = a.b + (b.b - a.b) * t / 256;
+        return RGB(r, g, bl);
+    }
+    const Stop& last = kStops[sizeof(kStops) / sizeof(kStops[0]) - 1];
+    return RGB(last.r, last.g, last.b);
+}
+
 void paintNavItem(HDC dc, const RECT& box, const std::wstring& text, int glyph, bool active, bool hot)
 {
     if (box.right <= box.left || box.bottom <= box.top)
     {
         return;
     }
-    // 参考图左侧功能列的行样式：白底、图标在左、文字在右、无边框。
-    // 选中项是一块浅色底（参考图里也是浅底，不是蓝底反白），
-    // 悬停项比选中项更淡一格，鼠标移上去才有反馈。
-    const COLORREF fill = active ? gPalette.navActiveBg : (hot ? gPalette.navHover : gPalette.pageBg);
-    if (fill != gPalette.pageBg)
+    // SC 的导航项是 100x78 的大块：图标在上、文字在下，白线描 + 白字压在蓝底上。
+    // 选中态是「逐渐加亮的竖向渐变」，见 navActiveColorAt；悬停态没有实拍样本，
+    // 沿用一块比底色略亮的平涂，并在 docs/SC行为对照.md 里标注为未实测。
+    if (active)
     {
-        fillRoundRect(dc, box, 2, fill, CLR_INVALID);
+        const int height = box.bottom - box.top;
+        for (int y = box.top; y < box.bottom; ++y)
+        {
+            const COLORREF color = navActiveColorAt(y - box.top, height);
+            const HBRUSH brush = ::CreateSolidBrush(color);
+            RECT row = {box.left, y, box.right, y + 1};
+            ::FillRect(dc, &row, brush);
+            ::DeleteObject(brush);
+        }
+    }
+    else if (hot)
+    {
+        fillRoundRect(dc, box, 0, gPalette.navHover, CLR_INVALID);
     }
 
-    // 图标：16x16 的线描图形，按编号挑一种最简单几何，不使用 SC 的位图
-    const int size = 16;
-    const int iconLeft = box.left + 12;
-    const int iconTop = (box.top + box.bottom) / 2 - size / 2;
-    const int cx = iconLeft + size / 2;
-    const COLORREF glyphColor = active ? gPalette.accentDown : gPalette.navGlyph;
+    // 图标尺寸按按钮高度分档：导航 100x78 里画 24px、居中偏上；
+    // 顶栏那四枚 32x26 里只能画 14px、垂直居中。
+    const bool isWindowButton = glyph >= 5;
+    // 导航图标实测 27px 高、从块顶 +16 起（nav0_win.png：白色像素 y=39..65，块顶 23）
+    const int size = isWindowButton ? 14 : 27;
+    const int cx = (box.left + box.right) / 2;
+    const int iconTop = isWindowButton ? (box.top + box.bottom) / 2 - size / 2 : box.top + 16;
+    const COLORREF glyphColor = gPalette.navGlyph;
 
-    HPEN pen = ::CreatePen(PS_SOLID, 1, glyphColor);
+    // 小图标的线宽必须跟着缩：14px 图形上用 2px 笔，三个笔画就糊成一团。
+    HPEN pen = ::CreatePen(PS_SOLID, isWindowButton ? 1 : 2, glyphColor);
     HGDIOBJ oldPen = ::SelectObject(dc, pen);
     HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
 
-    switch (glyph % 5)
+    // 字形编号：0..4 = 五个导航项；5..8 = 顶栏右侧 用户/菜单/最小化/关闭。
+    // 早先对窗口按钮传 i+5 却在这里取 %5，四个按钮就共用导航那批图形，
+    // 右上角于是出现四个「Windows 徽标」。这里改成完整 switch，不取模。
+    switch (glyph)
     {
-    case 0: // 显示器
-        ::Rectangle(dc, iconLeft, iconTop + 1, iconLeft + size - 1, iconTop + size * 2 / 3);
-        ::MoveToEx(dc, cx - 3, iconTop + size - 2, nullptr);
-        ::LineTo(dc, cx + 3, iconTop + size - 2);
-        ::MoveToEx(dc, cx, iconTop + size * 2 / 3, nullptr);
-        ::LineTo(dc, cx, iconTop + size - 2);
+    case 0: // 四格 Windows 徽标（SC 的「当前系统」）
+        ::Rectangle(dc, cx - size / 2, iconTop, cx - 2, iconTop + size / 2 - 2);
+        ::Rectangle(dc, cx + 2, iconTop, cx + size / 2, iconTop + size / 2 - 2);
+        ::Rectangle(dc, cx - size / 2, iconTop + size / 2 + 2, cx - 2, iconTop + size);
+        ::Rectangle(dc, cx + 2, iconTop + size / 2 + 2, cx + size / 2, iconTop + size);
         break;
-    case 1: // 两枚叠放的盘片
-        ::Rectangle(dc, iconLeft, iconTop, iconLeft + size * 3 / 4, iconTop + size * 3 / 4);
-        ::Rectangle(dc, iconLeft + size / 4, iconTop + size / 4, iconLeft + size, iconTop + size);
+    case 1: // 显示器（SC 的「目标系统」）
+        ::Rectangle(dc, cx - size / 2, iconTop + 2, cx + size / 2, iconTop + size * 3 / 4);
+        ::MoveToEx(dc, cx - 6, iconTop + size, nullptr);
+        ::LineTo(dc, cx + 6, iconTop + size);
+        ::MoveToEx(dc, cx, iconTop + size * 3 / 4, nullptr);
+        ::LineTo(dc, cx, iconTop + size);
         break;
-    case 2: // 清单
+    case 2: // 时钟（SC 的「计划任务」）
+        ::Ellipse(dc, cx - size / 2, iconTop, cx + size / 2, iconTop + size);
+        ::MoveToEx(dc, cx, iconTop + 5, nullptr);
+        ::LineTo(dc, cx, iconTop + size / 2);
+        ::LineTo(dc, cx + 6, iconTop + size / 2 + 4);
+        break;
+    case 3: // 四宫格（SC 的「部署过程」）
+        ::Rectangle(dc, cx - size / 2, iconTop, cx - 2, iconTop + size / 2 - 2);
+        ::Rectangle(dc, cx + 2, iconTop, cx + size / 2, iconTop + size / 2 - 2);
+        ::Rectangle(dc, cx - size / 2, iconTop + size / 2 + 2, cx - 2, iconTop + size);
+        ::Rectangle(dc, cx + 2, iconTop + size / 2 + 2, cx + size / 2, iconTop + size);
+        break;
+    case 4: // 归档箱（SC 的「系统封装」）
+        ::Rectangle(dc, cx - size / 2, iconTop + 4, cx + size / 2, iconTop + size);
+        ::MoveToEx(dc, cx - size / 2, iconTop + 4, nullptr);
+        ::LineTo(dc, cx - size / 4, iconTop);
+        ::LineTo(dc, cx + size / 4, iconTop);
+        ::LineTo(dc, cx + size / 2, iconTop + 4);
+        ::MoveToEx(dc, cx - size / 2, iconTop + size / 2 + 2, nullptr);
+        ::LineTo(dc, cx + size / 2, iconTop + size / 2 + 2);
+        break;
+    case 5: // 顶栏：用户（头 + 肩）
+        ::Ellipse(dc, cx - 4, iconTop + 1, cx + 4, iconTop + 9);
+        ::MoveToEx(dc, cx - 7, iconTop + size, nullptr);
+        ::LineTo(dc, cx - 6, iconTop + 10);
+        ::LineTo(dc, cx + 6, iconTop + 10);
+        ::LineTo(dc, cx + 7, iconTop + size);
+        break;
+    case 6: // 顶栏：菜单（三横线）
         for (int i = 0; i < 3; ++i)
         {
-            const int y = iconTop + 2 + i * 5;
-            ::MoveToEx(dc, iconLeft, y, nullptr);
-            ::LineTo(dc, iconLeft + size, y);
+            const int y = iconTop + 3 + i * 4;
+            ::MoveToEx(dc, cx - 7, y, nullptr);
+            ::LineTo(dc, cx + 7, y);
         }
         break;
-    case 3: // 向下箭头（部署）
-        ::MoveToEx(dc, cx, iconTop, nullptr);
-        ::LineTo(dc, cx, iconTop + size - 3);
-        ::MoveToEx(dc, cx - 5, iconTop + size - 8, nullptr);
-        ::LineTo(dc, cx, iconTop + size - 3);
-        ::LineTo(dc, cx + 5, iconTop + size - 8);
+    case 7: // 顶栏：最小化（一条横线）
+        ::MoveToEx(dc, cx - 6, iconTop + size / 2, nullptr);
+        ::LineTo(dc, cx + 6, iconTop + size / 2);
         break;
-    default: // 圆环（封装）
-        ::Ellipse(dc, iconLeft + 1, iconTop + 1, iconLeft + size - 1, iconTop + size - 1);
+    case 8: // 顶栏：关闭（叉）
+        ::MoveToEx(dc, cx - 5, iconTop + 2, nullptr);
+        ::LineTo(dc, cx + 5, iconTop + size - 2);
+        ::MoveToEx(dc, cx + 5, iconTop + 2, nullptr);
+        ::LineTo(dc, cx - 5, iconTop + size - 2);
+        break;
+    default:
         break;
     }
     ::SelectObject(dc, oldBrush);
     ::SelectObject(dc, oldPen);
     ::DeleteObject(pen);
 
-    RECT textBox = {iconLeft + size + 8, box.top, box.right - 6, box.bottom};
-    drawText(dc, textBox, text, uiFont(), active ? gPalette.accentDown : gPalette.text, 0);
+    // 文字：居中在图标下方。实测字形落在块顶 +55..+67（块 y=23..100，字 y=78..90），
+    // 所以文字框取 +53 起、15px 高，垂直居中后字形正好压在那一段上。
+    // 顶栏右侧四枚是纯图标按钮，caption 本来就是空的，不画字。
+    if (!text.empty())
+    {
+        RECT textBox = {box.left + 2, box.top + 53, box.right - 2, box.top + 68};
+        drawText(dc, textBox, text, uiFont(), gPalette.navGlyph, 2);
+    }
 }
 
 RECT captionButtonRect(const RECT& box, int index)
@@ -730,6 +953,10 @@ struct PaintState
     int param = 0;
     bool hot = false;
     bool navActive = false;
+    // 这个控件要用别的字体/上边距（SC 的「立即体检…」是 20pt 大字、
+    // 且文字自框顶 +5 起；普通 9pt 标签是 +2）。nullptr = 用 uiFont()。
+    HFONT font = nullptr;
+    int topInset = 2;
 };
 
 std::wstring windowTextOf(HWND hwnd)
@@ -745,6 +972,25 @@ std::wstring windowTextOf(HWND hwnd)
     return text;
 }
 
+namespace {
+
+// 控件左上角在**整窗客户区**里的 y。分组框要知道自己压在过渡带的哪一行，
+// 才能把标题右侧那条细线淡出到正确的背景色上。
+int windowYOfControl(HWND hwnd)
+{
+    RECT rect = {};
+    ::GetWindowRect(hwnd, &rect);
+    const HWND root = ::GetAncestor(hwnd, GA_ROOT);
+    POINT point = {rect.left, rect.top};
+    if (root != nullptr)
+    {
+        ::ScreenToClient(root, &point);
+    }
+    return point.y;
+}
+
+} // namespace
+
 void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
 {
     RECT box = {};
@@ -754,11 +1000,20 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
         return;
     }
 
-    // 控件底色：侧栏与内容区都是白底（参考图就是这样），统一铺白。
-    // 不铺的话自绘圆角外面会露出父窗口没刷干净的一块。
-    HBRUSH background = ::CreateSolidBrush(gPalette.pageBg);
-    ::FillRect(dc, &box, background);
-    ::DeleteObject(background);
+    // 控件底色：导航项坐在顶栏的蓝底上，其余控件坐在页面上。
+    // 不铺的话自绘控件外面会露出父窗口没刷干净的一块（白块或蓝块）。
+    // 注意页面最上面 23 行是那条淡蓝过渡带（见 pageBackgroundAt），
+    // 直接刷白会在分组框标题那一条上戳出一排白块。
+    if (state.role == PaintRole::NavButton)
+    {
+        HBRUSH background = ::CreateSolidBrush(gPalette.topBand);
+        ::FillRect(dc, &box, background);
+        ::DeleteObject(background);
+    }
+    else
+    {
+        fillPageBackground(dc, box, windowYOf(hwnd));
+    }
 
     const std::wstring text = windowTextOf(hwnd);
     const bool hot = state.hot;
@@ -766,10 +1021,10 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
     switch (state.role)
     {
     case PaintRole::Label:
-        paintLabel(dc, box, text, state.param, gPalette.text);
+        paintLabel(dc, box, text, state.param, gPalette.text, state.font, state.topInset);
         break;
     case PaintRole::GroupBox:
-        paintGroupBox(dc, box, text);
+        paintGroupBox(dc, box, text, pageBackgroundAt(windowYOf(hwnd) + 6));
         break;
     case PaintRole::Button:
     case PaintRole::PrimaryButton: {
@@ -817,7 +1072,7 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
     case PaintRole::Status:
         // 底栏状态用次要色：与旁边四个按钮同色同字体时，它会被读成第五个按钮
         // （截图评审时就是这么被指出来的）。
-        paintLabel(dc, box, text, 0, gPalette.textDim);
+        paintLabel(dc, box, text, 0, gPalette.textDim, nullptr, 2);
         break;
     }
 }
@@ -887,6 +1142,23 @@ LRESULT CALLBACK paintProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
 }
 
 } // namespace
+
+void setLabelStyle(HWND control, HFONT font, int topInset)
+{
+    if (control == nullptr)
+    {
+        return;
+    }
+    DWORD_PTR data = 0;
+    if (!::GetWindowSubclass(control, paintProc, kPaintSubclassId, &data) || data == 0)
+    {
+        return;
+    }
+    auto* state = reinterpret_cast<PaintState*>(data);
+    state->font = font;
+    state->topInset = topInset;
+    ::InvalidateRect(control, nullptr, TRUE);
+}
 
 void attachPaint(HWND control, PaintRole role, int param)
 {

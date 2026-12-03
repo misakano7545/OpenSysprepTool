@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  ospt.exe 的清单片段（由 /MANIFESTINPUT 交给链接器合并）。
+
+  为什么不用 /MANIFESTDEPENDENCY 那串转义字符串：
+  在 Ninja 生成器下，CMake 把 `/MANIFESTDEPENDENCY:"type='win32' ..."` 里的内层引号
+  原样交给了 link.exe，于是 link 生成出
+      <assemblyIdentity "type='win32' name='Microsoft.Windows.Common-Controls' .../>
+  这一行 —— type 属性名被吃掉、前面多一个引号，XML 非法。Windows 加载时直接报
+  「应用程序的并行配置不正确」，进程连 main 都进不去（事件日志 SideBySide 事件 59，
+  「清单第 11 行出现错误，无效的 Xml 语法」）。用 XML 文件就没这个问题。
+
+  这条依赖的作用：没有它 InitCommonControlsEx 只加载 comctl32 v5，
+  按钮、复选框、页签全是 Win95 立体灰，整个界面看着粗糙。
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+          type="win32"
+          name="Microsoft.Windows.Common-Controls"
+          version="6.0.0.0"
+          processorArchitecture="*"
+          publicKeyToken="6595b64144ccf1df"
+          language="*" />
+    </dependentAssembly>
+  </dependency>
+</assembly>

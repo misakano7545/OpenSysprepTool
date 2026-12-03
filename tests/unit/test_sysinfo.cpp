@@ -175,8 +175,11 @@ TEST_CASE("sysinfo: pending file rename is info, never blocking")
         }
         if (check.severity == "critical")
         {
-            // critical 项只能是这两条
-            CHECK((check.id == "pendingServicing" || check.id == "bitlocker"));
+            // critical 项只可能是这三条：
+            //   pendingServicing / bitlocker —— 会让 generalize 直接失败的机器状态
+            //   setup-state     —— 镜像本身不可部署（UNDEPLOYABLE）或找不到 sysprep.exe，
+            //                      与 core/sysprep 的 blockers 一一对应，见 checkSetupState
+            CHECK((check.id == "pendingServicing" || check.id == "bitlocker" || check.id == "setup-state"));
         }
     }
     CHECK(osp::sysinfo::blockingChecks(report).empty());
@@ -254,6 +257,78 @@ TEST_CASE("sysinfo: only *_RESEAL_TO_OOBE counts as pending deployment")
     CHECK(classifyImageState("IMAGE_STATE_UNDEPLOYABLE", false) == SetupPhase::Undeployable);
     CHECK(classifyImageState("", true) == SetupPhase::Unknown);
     CHECK(classifyImageState("IMAGE_STATE_WHATEVER_NEW", false) == SetupPhase::Unknown);
+}
+
+// ---- 封装态这条体检项：必须与 core/sysprep 的 blockers 同步 ----
+//
+// 实机踩到的坑：虚拟机上 ImageState=IMAGE_STATE_UNDEPLOYABLE，
+// --prepare 把「镜像状态不可部署」列进 blockers（对），
+// --checkup 却一条 critical 都不出（错）。两条路径对同一台机器给出矛盾结论，
+// verify_prepare.py 的「阻塞项与体检 critical 项一致」直接红。
+TEST_CASE("sysinfo: setup-state check mirrors the sysprep blockers")
+{
+    using osp::sysinfo::setupStateCheck;
+    using osp::sysinfo::SysprepInfo;
+
+    SUBCASE("UNDEPLOYABLE 是阻塞项，不是提示")
+    {
+        SysprepInfo info;
+        info.available = true;
+        info.imageState = "IMAGE_STATE_UNDEPLOYABLE";
+        info.phase = "undeployable";
+        const osp::sysinfo::Check check = setupStateCheck(info);
+        CHECK(check.id == "setup-state");
+        CHECK(check.detected);
+        CHECK(check.severity == "critical");
+        CHECK(check.title.find("不可部署") != std::string::npos);
+        // 原始取值要能追到，不能只剩一句中文
+        CHECK(check.evidence.find("IMAGE_STATE_UNDEPLOYABLE") != std::string::npos);
+    }
+
+    SUBCASE("已 generalize 等 OOBE 是提示，不是阻塞")
+    {
+        SysprepInfo info;
+        info.available = true;
+        info.imageState = "IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE";
+        info.phase = "pendingOobe";
+        info.sysprepPending = true;
+        const osp::sysinfo::Check check = setupStateCheck(info);
+        CHECK(check.detected);
+        CHECK(check.severity == "warning");
+    }
+
+    SUBCASE("审核模式只作说明，不吓人")
+    {
+        SysprepInfo info;
+        info.available = true;
+        info.imageState = "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT";
+        info.phase = "auditMode";
+        info.auditMode = true;
+        const osp::sysinfo::Check check = setupStateCheck(info);
+        CHECK(check.detected);
+        CHECK(check.severity == "info");
+        CHECK(check.title.find("审核模式") != std::string::npos);
+    }
+
+    SUBCASE("正常完成态不出条目")
+    {
+        SysprepInfo info;
+        info.available = true;
+        info.imageState = "IMAGE_STATE_COMPLETE";
+        info.phase = "complete";
+        CHECK_FALSE(setupStateCheck(info).detected);
+    }
+
+    SUBCASE("没有 sysprep.exe 本身就是阻塞")
+    {
+        SysprepInfo info;
+        info.available = false;
+        info.exePath = "C:\\Windows\\System32\\Sysprep\\sysprep.exe";
+        info.phase = "unknown";
+        const osp::sysinfo::Check check = setupStateCheck(info);
+        CHECK(check.detected);
+        CHECK(check.severity == "critical");
+    }
 }
 
 TEST_CASE("sysinfo: setup phase ids are stable for JSON consumers")

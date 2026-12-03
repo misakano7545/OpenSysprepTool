@@ -143,7 +143,9 @@ struct Page
 // 该页有若干**随时间变动的显示值**（系统分区已用容量、已用比例），
 // 所以渲染结果天生不确定。要逐字比较渲染结果（测试、快照）就必须注入一份固定的报告。
 Page systemPage();
-Page systemPage(const sysinfo::CheckupReport& report);
+// showResults：SC 进页面时只显示图标、两行说明和「封装体检」按钮，结果区是空的；
+// 点过体检才把命中项铺出来。默认 false 就是这个初始形态。
+Page systemPage(const sysinfo::CheckupReport& report, bool showResults = false);
 
 // 运行页 / 完成页（运行期页面，整页按 DFM 绝对坐标摆放）。
 // 单独导出是为了让 test_ui_layout 能拿 docs/sc_layout/TSCMF.json 逐控件比对 ——

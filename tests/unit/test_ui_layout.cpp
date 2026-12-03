@@ -24,18 +24,24 @@ using json = nlohmann::json;
 
 std::filesystem::path layoutFixture()
 {
-    // 测试的工作目录是 build/tests/unit，仓库根在其上三级
-    const std::filesystem::path candidates[] = {
-        std::filesystem::current_path() / "docs" / "sc_layout" / "TSCMF.json",
-        std::filesystem::current_path() / ".." / ".." / ".." / "docs" / "sc_layout" / "TSCMF.json",
-        std::filesystem::current_path() / ".." / ".." / "docs" / "sc_layout" / "TSCMF.json",
-    };
-    for (const auto& candidate : candidates)
+    // 顺着当前目录往上找 docs/sc_layout/TSCMF.json。
+    // 不能写死「上三级」：MSBuild 生成器下 ctest 的工作目录是 build/tests/unit（上三级），
+    // 而 Ninja 这种单配置生成器下是 build（上一级）—— 写死层级必然有一种布局找不到，
+    // guest 里换 Ninja 构建时就是这么红的（两份 DFM 用例直接 FATAL）。
+    const std::filesystem::path relative = std::filesystem::path("docs") / "sc_layout" / "TSCMF.json";
+    std::filesystem::path base = std::filesystem::current_path();
+    for (int level = 0; level < 8; ++level)
     {
+        const std::filesystem::path candidate = base / relative;
         if (std::filesystem::exists(candidate))
         {
             return candidate;
         }
+        if (!base.has_parent_path() || base.parent_path() == base)
+        {
+            break;
+        }
+        base = base.parent_path();
     }
     return std::filesystem::path();
 }

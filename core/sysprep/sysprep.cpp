@@ -318,11 +318,16 @@ void appendSetupStateChecks(const sysinfo::SysprepInfo& info, Report& report)
 {
     if (info.phase == "undeployable")
     {
-        // 阻塞而不是提示：UNDEPLOYABLE 的系统上 sysprep 一定失败，
-        // 「提示一下然后照跑」等于让用户白等一轮重启。
-        report.blockers.push_back(
+        // 这里**不再**往 blockers 里塞一条：体检那边已经有一条 id="setup-state"
+        // 的 critical 项（core/sysinfo 的 setupStateCheck），plan() 会把它翻译成
+        // 阻塞项。两边都塞会让同一件事在 blockers 里出现两遍 —— 实测就是这么发现的
+        // （verify_prepare.py 报「阻塞项与体检 critical 项」条数不等）。
+        //
+        // 判定仍然要保留：UNDEPLOYABLE 上 sysprep 一定失败，绝不能落到只给提示的分支。
+        // 唯一的后果是这个函数单独调用时不再产阻塞项，所以下面补一句解释性提示。
+        report.warnings.push_back(
             "镜像状态不可部署（ImageState=" + info.imageState +
-            "）：sysprep 的通用化次数已耗尽或上次未走完，需先用 DISM 修复映像"
+            "）：sysprep 一定失败，阻塞项由体检的 setup-state 项给出"
         );
         return;
     }

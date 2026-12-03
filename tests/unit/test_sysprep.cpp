@@ -394,10 +394,12 @@ TEST_CASE("sysprep: UNDEPLOYABLE 是阻塞项，不是提示")
 
     osp::sysprep::Report report;
     osp::sysprep::appendSetupStateChecks(info, report);
-    CHECK(report.blockers.size() == 1);
-    CHECK(!report.warnings.empty() == false); // 阻塞项足够，不再重复提示
-    CHECK(report.blockers[0].find("不可部署") != std::string::npos);
-    CHECK(report.blockers[0].find("UNDEPLOYABLE") != std::string::npos);
+    // 阻塞项由体检的 setup-state critical 项产出（core/sysinfo 的 setupStateCheck），
+    // 这里只补一句说明 —— 两处都放会让 plan() 的 blockers 出现重复条目。
+    CHECK(report.blockers.empty());
+    REQUIRE(report.warnings.size() == 1);
+    CHECK(report.warnings[0].find("不可部署") != std::string::npos);
+    CHECK(report.warnings[0].find("UNDEPLOYABLE") != std::string::npos);
 }
 
 TEST_CASE("sysprep: 审核模式给提示但不拦，待 OOBE 也只给提示")

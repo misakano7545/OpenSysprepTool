@@ -68,38 +68,23 @@ SKIP_HEAD_RE = re.compile(r"^//\s*([a-z]+)\s*页 DFM 里另有以下控件未进
 # 有依据的版面改进 —— 但每一处偏离都必须在这里写明原因，否则照样判红。
 # 键是 (页, 控件名或分组框名)；值写为什么偏离。
 DEVIATIONS: dict[tuple[str, str], str] = {
-    # 值列只有 109px，实测 "Windows 10 Enterprise" 与 "106.7 GB / 150.0 GB" 都被
-    # 截成省略号；标签列 57px 连「系统名称:」都放不下（显示成「系统…」）。
-    # 右栏 192→274、左栏 572→486、标签 57→74、值列 109→184。
-    ("system", "Gb_Osbasicinfo"): "右栏加宽以容纳取值，见下",
-    ("system", "Gb_Tools"): "「功能大全」那一栏是 SC 自家的 Usm_PE / 驱动总裁 / 软件魔盒，本项目一个都不提供，整块隐藏",
-    ("system", "Gb_Osallinfo"): "让出宽度给右栏",
-    ("system", "Pan_Line1"): "跟着左栏右缘移动",
-    ("system", "Btn_ScanTip1"): "左栏收窄后不得溢出",
-    ("system", "Btn_ScanTip2"): "同上",
-    ("system", "Btn_Scan"): "左栏收窄后按钮在原 x 上偏右，居中到 486 宽的新栏",
+    # 目前为空：所有坐标都回到 docs/sc_layout/TSCMF.json 的 DFM 原值。
+    #
+    # 早前这一栏里有 25 条「右栏加宽、标签列 57→74、值列 109→184」之类的偏离，
+    # 起因是 109px 的值列装不下 "Windows 10 Enterprise"、57px 的标签列装不下
+    # 「系统名称:」，当时靠加宽版面解决了。后来在虚拟机里逐像素比对才发现根因
+    # 不是宽度而是字体：SC 是 Delphi 程序，皮肤字体是宋体 9pt，
+    # 同样五个字在微软雅黑下 57px+（出省略号），在宋体下只有 49px（正好装得下）。
+    # 换回宋体后版面得以完全照 DFM 还原，这一栏自然清空。
+    #
+    # 闸门的价值不变：以后任何一处坐标偏离都必须在这里写明原因，否则判红。
 }
-for _name in (
-    "Lab_Osname", "Lab_Osntver", "Lab_OsBit", "Lab_Osdrives", "Lab_OsUser",
-    "Lab_RunEnviron", "Lab_Osusesize", "Lab_OsRelativesize", "Lab_SysprepSupport",
-):
-    DEVIATIONS[("system", _name)] = "标签列 57px 装不下「系统名称:」这类 5 字标签"
-for _name in (
-    "Lab_Osnamev", "Lab_Osntverv", "Lab_OsBitv", "Lab_Osdrivesv", "Lab_OsUserv",
-    "Lab_RunEnvironv", "Lab_Osusesizev", "Lab_OsRelativesizev", "Lab_SysprepSupportv",
-):
-    DEVIATIONS[("system", _name)] = "值列 109px 装不下实际取值，全部被省略号截断"
+
 
 # 模型层整块隐藏的分组框（不是坐标表里 visible=false，而是页面函数里
-# group.visible = false）。它们不参与「页面级可见控件互不重叠」的比对：
-# 页面上根本不显示，重叠只是「把它那块空间让给了隔壁」。
+# group.visible = false）。它们不参与「页面级可见控件互不重叠」的比对。
 # 必须与 host/ui/ui_pages.cpp 里的实际隐藏一一对应。
-HIDDEN_GROUPS: set[tuple[str, str]] = {
-    # SC 的「功能大全」放的是 Usm_PE / 驱动总裁 / 软件魔盒三件套 + 「更多...」，
-    # 全是它自家产品推广入口，本项目一个都不提供，整块隐藏（空框会被读成没做完）。
-    # 它原来占的右栏下半段让给了加高后的「系统信息」。
-    ("system", "Gb_Tools"),
-}
+HIDDEN_GROUPS: set[tuple[str, str]] = set()
 
 
 def deviation_key(row: dict) -> tuple[str, str]:

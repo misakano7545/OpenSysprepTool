@@ -86,7 +86,7 @@ TEST_CASE("交付的页签清单与 DFM 的页对象一一对应")
 
     const std::vector<std::string> ids = {"system", "target", "tasks", "deploy", "sysprep", "run", "done"};
     const std::vector<std::string> titles = {
-        "母盘系统", "目标系统", "计划任务", "部署过程", "封装过程", "运行", "完成"
+        "当前系统", "目标系统", "计划任务", "部署过程", "系统封装", "运行", "完成"
     };
     const std::vector<std::string> sheets = {
         "MlSkinTabSheet1",
@@ -443,10 +443,12 @@ TEST_CASE("注入固定报告后，渲染结果逐字可复现（母盘系统页
     CHECK(osp::ui::toJson(std::vector<osp::ui::Page>{a}) == osp::ui::toJson(std::vector<osp::ui::Page>{b}));
     CHECK(osp::ui::toJson(std::vector<osp::ui::Page>{a}) == osp::ui::toJson(std::vector<osp::ui::Page>{b}));
 
-    // 固定报告里的值确实被渲染出来了，不是「都空着所以相等」
+    // 固定报告里的值确实被渲染出来了，不是「都空着所以相等」。
+    // 容量两列照 SC 实测：使用容量 / 相对容量 各一格，都以「x.xx GB」结尾，
+    // 不再是早前那版「100.0 GB / 200.0 GB、50.0%」的一格写法。
     const std::string json = osp::ui::toJson(osp::ui::pagesFromConfig(cfg, fixedReport()));
-    CHECK(json.find("100.0 GB / 200.0 GB") != std::string::npos);
-    CHECK(json.find("50.0%") != std::string::npos);
+    CHECK(json.find("100.00 GB") != std::string::npos);
+    CHECK(json.find("Lab_OsRelativesizev") != std::string::npos);
 }
 
 TEST_CASE("工作组与加入域互斥：选工作组会清掉域信息")
@@ -701,37 +703,49 @@ TEST_CASE("系统名称不会把版本名重复拼两遍")
 
 // 虚拟机实测暴露的界面缺陷：镜像 UNDEPLOYABLE 时「封装支持」显示成了「支持」。
 // 这一行是用户决定"能不能按开始封装"的唯一依据，错一个字就是白跑一轮 sysprep。
+// 文案照 SC 实测：这一格只有「支持此系统」/「不支持此系统」两种，原因走悬停提示。
 TEST_CASE("母盘系统页：封装支持一栏按 ImageState 分档")
 {
-    const auto textOf = [](const osp::sysinfo::CheckupReport& report) -> std::string {
+    const auto fieldOfSupport = [](const osp::ui::Page& page) -> const osp::ui::Field* {
+        return fieldOf(page, "Lab_SysprepSupportv");
+    };
+    const auto textOf = [&](const osp::sysinfo::CheckupReport& report) -> std::string {
         const osp::ui::Page page = osp::ui::systemPage(report);
-        const osp::ui::Field* field = fieldOf(page, "Lab_SysprepSupportv");
+        const osp::ui::Field* field = fieldOfSupport(page);
         return field == nullptr ? std::string("(缺控件)") : field->value;
+    };
+    const auto noteOf = [&](const osp::sysinfo::CheckupReport& report) -> std::string {
+        const osp::ui::Page page = osp::ui::systemPage(report);
+        const osp::ui::Field* field = fieldOfSupport(page);
+        return field == nullptr ? std::string("(缺控件)") : field->note;
     };
 
     osp::sysinfo::CheckupReport report = fixedReport();
-    CHECK(textOf(report) == "支持"); // 普通系统、无 Alert
+    CHECK(textOf(report) == "支持此系统"); // 普通系统、无 Alert
 
     report.sysprep.phase = "auditMode";
     report.sysprep.auditMode = true;
     report.sysprep.imageState = "IMAGE_STATE_SPECIALIZE_RESEAL_TO_AUDIT";
-    CHECK(textOf(report) == "支持（审核模式）");
+    CHECK(textOf(report) == "支持此系统");
+    // 原因不能丢：提示里要能读到 ImageState 原文
+    CHECK(noteOf(report).find("RESEAL_TO_AUDIT") != std::string::npos);
 
     report.sysprep.phase = "pendingOobe";
     report.sysprep.auditMode = false;
     report.sysprep.sysprepPending = true;
-    CHECK(textOf(report).find("不支持") == 0);
+    CHECK(textOf(report) == "不支持此系统");
+    CHECK(noteOf(report).find("OOBE") != std::string::npos);
 
-    // 这一条就是 guest 上抓到的那个 bug：UNDEPLOYABLE 不能落到「支持」
+    // 这一条就是 guest 上抓到的那个 bug：UNDEPLOYABLE 不能落到「支持此系统」
     report.sysprep.phase = "undeployable";
     report.sysprep.sysprepPending = false;
     report.sysprep.imageState = "IMAGE_STATE_UNDEPLOYABLE";
-    const std::string undeployable = textOf(report);
-    CHECK(undeployable.find("不支持") == 0);
-    CHECK(undeployable == "不支持（镜像不可部署）");
+    CHECK(textOf(report) == "不支持此系统");
+    CHECK(noteOf(report).find("UNDEPLOYABLE") != std::string::npos);
 
     report.sysprep.available = false;
-    CHECK(textOf(report) == "不支持（无 sysprep）");
+    CHECK(textOf(report) == "不支持此系统");
+    CHECK(noteOf(report).find("sysprep.exe") != std::string::npos);
 }
 
 // 分辨率字符串两种分隔符都要认。

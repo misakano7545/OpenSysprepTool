@@ -41,7 +41,14 @@ target_link_options(ospt PRIVATE
   "/MANIFESTUAC:level='asInvoker' uiAccess='false'"
   # 没有这条依赖，InitCommonControlsEx 只会加载 comctl32 v5 —— 按钮、复选框、
   # 页签全是 Win95 的立体灰样式，整个界面看着就"粗糙"。加 v6 才有视觉样式。
-  "/MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\""
+  #
+  # 这里必须用清单**文件**，不能用 /MANIFESTDEPENDENCY 那串转义字符串：
+  # 在 Ninja 生成器下内层引号会被原样交给 link.exe，生成出
+  #   <assemblyIdentity "type='win32' name='Microsoft.Windows.Common-Controls' .../>
+  # 这种非法 XML（type 属性名被吃掉、前面多一个引号）。进程加载时直接报
+  # 「应用程序的并行配置不正确」，连 main 都进不去 —— guest 实测踩过，
+  # 事件日志里是 SideBySide 事件 59「清单第 11 行出现错误，无效的 Xml 语法」。
+  "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/ospt.manifest"
 )
 
 target_link_libraries(ospt PRIVATE osp::core comctl32 comdlg32 shell32 uxtheme)

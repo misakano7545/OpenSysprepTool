@@ -32,8 +32,9 @@ namespace osp::ui::skin {
 struct Palette
 {
     COLORREF pageBg;      // 页面/侧栏/底栏底色（白）
-    COLORREF groupBorder; // 分组框边线
-    COLORREF groupTitle;  // 分组框标题（近黑）
+    COLORREF groupBorder; // 分组框边线（SC 实测不用，留着给别的容器）
+    COLORREF groupTitle;  // 分组框标题（实测 (89,89,89) 灰）
+    COLORREF groupRule;   // 分组框标题右侧那条细线的起色
     COLORREF text;        // 正文
     COLORREF textDim;     // 次要说明
     COLORREF textOnAccent;
@@ -49,14 +50,36 @@ struct Palette
     COLORREF captionText;   // 顶栏标题
     COLORREF captionGlyph;  // 顶栏按钮字形
     COLORREF captionClose;  // 关闭钮底
-    COLORREF navHover;      // 功能项悬停底
-    COLORREF navActiveBg;   // 功能项选中底
-    COLORREF navGlyph;      // 功能项图标
+    COLORREF navHover;      // 导航项悬停底
+    COLORREF navActiveBg;   // 导航项选中底
+    COLORREF navGlyph;      // 导航项图标
+    COLORREF topBand;       // 顶栏底色
     COLORREF success;
     COLORREF danger;
 };
 
 const Palette& palette();
+
+// ---------------------------------------------------------------- 外壳背景
+//
+// 整窗背景分三段，全部来自 nav0_win.png 逐像素测量：
+//   0..100    顶栏平涂蓝 (26,142,255)
+//   101..129  由 (202,228,254) 渐白到纯白的过渡带
+//   130 起    纯白
+// 页签内容区从 107 起，也就是说过渡带压在内容区上沿 23 行 —— 所以内容区容器
+// 与分组框都不能直接刷白，得按行取这里的颜色，否则那条淡蓝过渡会被打成白块。
+constexpr int kBandHeight = 101;
+constexpr int kFadeBottom = 130;
+
+// 窗口内坐标 y 处的背景色（含过渡带）
+COLORREF pageBackgroundAt(int windowY);
+
+// 用上面的背景刷一块客户区：box 是控件自己的客户区，windowY 是它左上角在窗口里的 y
+void fillPageBackground(HDC dc, const RECT& box, int windowY);
+
+// 控件左上角在**整窗客户区**里的 y。分组框要知道自己压在过渡带的哪一行，
+// 才能把标题右侧那条细线淡出到正确的背景色上。
+int windowYOf(HWND control);
 
 // ---------------------------------------------------------------- 字体
 
@@ -64,6 +87,8 @@ const Palette& palette();
 HFONT uiFont();   // 9pt 正文
 HFONT boldFont(); // 9pt 粗体（分组标题、选中项）
 HFONT navFont();  // 10pt（导航按钮）
+// 20pt：SC 的「立即体检，检测系统封装环境」用的就是这一档（实测字形高 26px）
+HFONT headingFont();
 void releaseFonts();
 
 // ---------------------------------------------------------------- 绘制原语
@@ -77,7 +102,16 @@ void fillRoundGradient(
 );
 
 // 单行文字，超宽用省略号。align: 0 左 / 1 右 / 2 居中。
-void drawText(HDC dc, const RECT& box, const std::wstring& text, HFONT font, COLORREF color, int align);
+// vertCenter=false 时按顶对齐画（SC 的标签都是顶对齐，见 paintLabel）。
+void drawText(
+    HDC dc,
+    const RECT& box,
+    const std::wstring& text,
+    HFONT font,
+    COLORREF color,
+    int align,
+    bool vertCenter = true
+);
 
 // 横线 / 竖线
 void drawLine(HDC dc, int x1, int y1, int x2, int y2, COLORREF color);
@@ -85,10 +119,19 @@ void drawLine(HDC dc, int x1, int y1, int x2, int y2, COLORREF color);
 // ---------------------------------------------------------------- 控件画法
 
 // 只读标签（DFM 的 Lab_*）。align 同上。
-void paintLabel(HDC dc, const RECT& box, const std::wstring& text, int align, COLORREF color);
+void paintLabel(
+    HDC dc,
+    const RECT& box,
+    const std::wstring& text,
+    int align,
+    COLORREF color,
+    HFONT font = nullptr,
+    int topInset = 2
+);
 
-// 分组框：圆角边框 + 左上角标题压在边框上
-void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption);
+// 分组框：SC 实测不是闭合边框，而是「左上角标题 + 标题右侧一条渐隐的细线」。
+// background 是这条细线所在行的背景色，细线由它线性淡出到看不见。
+void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption, COLORREF background);
 
 // 命令按钮。primary = 主色按钮（开始部署 / 开始封装）
 void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed, bool focused, bool primary);
@@ -148,6 +191,10 @@ enum class PaintRole
 };
 
 void attachPaint(HWND control, PaintRole role, int param = 0);
+
+// 换字号 / 上边距（必须在 attachPaint 之后调）。SC 的「立即体检…」是 20pt 大字
+// 且文字自框顶 +5 起；普通标签是 9pt、+2。
+void setLabelStyle(HWND control, HFONT font, int topInset);
 
 // 导航按钮的「当前选中」由调用方维护：SC 用 5 个独立按钮而不是页签控件，
 // 选中态没有地方存，只能显式告诉绘制层。

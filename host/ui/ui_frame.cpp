@@ -62,42 +62,48 @@ namespace {
 constexpr int kIdcTab = 1000; // 已废弃：外壳改为 5 个自绘导航按钮，保留常量供旧代码引用
 constexpr int kIdcPagePanel = 1001;
 constexpr int kIdcStatus = 1002;
-constexpr int kIdcNavBase = 1200; // 导航按钮：base + 序号（0..4）
-constexpr int kIdcBarHelp = 1300; // 底栏：帮助
-constexpr int kIdcBarMenu = 1301; // 底栏：菜单（文件 / 工具）
-constexpr int kIdcBarHome = 1302; // 底栏：首页
-constexpr int kIdcBarNext = 1303; // 底栏：下一步
+constexpr int kIdcNavBase = 1200;    // 导航按钮：base + 序号（0..4）
+constexpr int kIdcWinBtnBase = 1310; // 顶栏右侧四枚窗口按钮：base + 序号（0..3）
 
 // ---------------------------------------------------------------- 外壳几何
 //
-// 形态严格照参考图（Easy Sysprep v4.3）：自绘蓝渐变顶栏（右端三枚窗口按钮）
-// + 左侧功能列 + 右侧白色内容区 + 底部一条操作栏（左「帮助」、右「首页/下一步」）。
+// 严格照 SC 实测（不是估计）：2026-12-03 在虚拟机里用 EnumChildWindows 遍历
+// Scpt.exe 的活体窗口，拿到主窗体 TScmf 的完整子控件矩形，据此逐条还原：
 //
-// 左侧不放「第1阶段/第2阶段」那种两级树 —— 用户明确要求平铺功能，
-// 详细内容全在右侧，所以这一列就是 5 个一级功能项。
+//   TScmf                          800x540（无系统标题栏，整窗自绘）
+//   TMlSkinButton  32x26 @ y=0      x=669 / 702 / 735 / 768   ← 用户 / 菜单 / 最小化 / 关闭
+//   TMlSkinButton 100x78 @ y=23     x=16 / 122 / 228 / 334 / 440 ← 五个页面导航
+//   TMlSkinPageControl 800x398 @ y=107              ← 页面容器
+//   TMlSkinLabel 482x16 @ 36,516   「版本:3.0.0.178 [Windows 10 x64 桌面环境]」
+//   TMlSkinLabel 268x16 @ 524,516  「Copyright © ...」
+//   TMlSkinPanel 14x14  @ 16,517                    ← 版本行前的状态小图标
 //
-// 页面内容仍按 SC 的 DFM 设计空间（800x398）1:1 摆放，所以内容区固定 800 宽：
-// 整窗 = 侧栏 180 + 边距 10 + 内容 800 + 边距 10 = 1000。
+// 这几条是硬约束：挪一个像素就不再是 1:1。之前那版「左侧功能列 + 底栏四按钮」
+// 是照另一张参考图（Easy Sysprep）做的，与 SC 无关，已整体回退。
 constexpr int kNavCount = 5;
-constexpr int kSidebarWidth = 180; // 左侧功能列宽度
-constexpr int kNavItemX = 10;
-constexpr int kNavItemTop = 12;
-constexpr int kNavItemWidth = 160; // kSidebarWidth - 左右各 10
-constexpr int kNavItemHeight = 28;
-constexpr int kNavItemGap = 2;
-constexpr int kContentMargin = 10;
-constexpr int kPageDesignWidth = 800;  // SC 的 Page_mf.Width
-constexpr int kPageDesignHeight = 398; // SC 的 Page_mf.Height
-constexpr int kBottomBarHeight = 56;
-constexpr int kBarButtonWidth = 80;
-constexpr int kBarButtonHeight = 26;
-constexpr int kBarButtonGap = 12;
-constexpr int kBarMenuWidth = 64;
+constexpr int kNavX[kNavCount] = {16, 122, 228, 334, 440};
+constexpr int kNavTop = 23;
+constexpr int kNavWidth = 100;
+constexpr int kNavHeight = 78;
+constexpr int kTopBandHeight = 107;    // 顶栏（蓝底 + 导航）占到 y=106
+constexpr int kPageDesignWidth = 800;  // PageControl 宽
+constexpr int kPageDesignHeight = 398; // PageControl 高
+constexpr int kFooterRuleY = 506;      // 页脚上沿那条 1px 分隔线
+constexpr int kFooterTop = 516;        // 版本 / 版权行的上沿
 
-// 主窗口客户区：侧栏 180 + 内容 800 + 两侧边距 20 = 1000；
-// 高度 = 上边距 10 + 页面 402 + 底栏 56 + 下边距 10。
-constexpr int kMainWindowWidth = kSidebarWidth + kContentMargin + kPageDesignWidth + kContentMargin;
-constexpr int kMainWindowHeight = kContentMargin + 402 + kBottomBarHeight + kContentMargin;
+// 顶栏右侧四枚窗口按钮：SC 是 32x26、贴右缘、y=0，没有最大化
+constexpr int kWinBtnCount = 4;
+constexpr int kWinBtnX[kWinBtnCount] = {669, 702, 735, 768};
+constexpr int kWinBtnTop = 0;
+constexpr int kWinBtnWidth = 32;
+constexpr int kWinBtnHeight = 26;
+
+constexpr int kMainWindowWidth = 800;
+constexpr int kMainWindowHeight = 540;
+
+// 分组框标题带高度：组内控件的 DFM Top 相对分组框**客户区**，
+// 而客户区从这条带子下沿才开始。实测值 15（SC 的 TMlSkinGroupBox）。
+constexpr int kGroupCaptionBand = 15;
 constexpr int kIdcGroupBase = 1500; // 分组框
 constexpr int kIdcFieldBase = 2000; // 字段控件：base + 页内扁平序号
 constexpr int kIdcLabelBase = 6000; // 字段标签：base + 页内扁平序号
@@ -289,25 +295,26 @@ class MainFrame : public CWindowImpl<MainFrame>
 public:
     DECLARE_WND_CLASS(L"OSPTMainFrame")
 
-    // 外壳：SC 用 5 个 100x78 大按钮而不是页签控件（DFM: Btn_sys/Btn_Targetsys/
-    // Btn_Task/Btn_deploy/Btn_prep）。页签控件已移除 —— 自绘外壳与页签条是两种外观，
+    // 外壳：SC 用 5 个 100x78 大按钮而不是页签控件（实测 Btn_sys 等在
+    // x=16/122/228/334/440、y=23）。页签控件已移除 —— 自绘外壳与页签条是两种外观，
     // 留着它只会在版面里多出一条 SC 没有的东西。
     CButton navButton[kNavCount];
     int currentNav = 0;
-    // 底栏左段的两半：当前页名与状态消息，合成一条显示
+    // 页脚左段的两半：当前页名与状态消息，合成一条显示
     std::string currentPageTitle;
     std::string statusText;
-    // 底栏：左「帮助 / 菜单」，右「首页 / 下一步」—— 参考图的三个按钮 + 一个菜单入口
-    CButton barHelp;
-    CButton barMenu;
-    CButton barHome;
-    CButton barNext;
+
+    // 顶栏右侧四枚窗口按钮（实测 32x26 @ y=0, x=669/702/735/768）：
+    // 用户 / 菜单 / 最小化 / 关闭。SC 没有最大化钮 —— 窗口是固定尺寸的对话框。
+    CButton winButton[kWinBtnCount];
 
     PagePanel* panel = nullptr; // 由 OnCreate 创建，随窗口销毁
-    // 状态条：左段消息、右段当前页。用 STATIC 而不是 STATUSCLASSNAME ——
+    // 页脚左侧那行（版本 / 状态）。用 STATIC 而不是 STATUSCLASSNAME ——
     // 后者不响应 WM_PRINT，离屏截图（--ui-shot）里会整条消失。
     CStatic statusLeft;
     CStatic statusLine;
+    // 页脚右侧版权行（实测 524,516 268x16）
+    CStatic footerCopyright;
 
     // 应用状态：页面表由配置模型构建，按钮动作可能改配置并重建页面
     config::Config cfg;
@@ -415,37 +422,42 @@ public:
         return reinterpret_cast<LRESULT>(pageBrush);
     }
 
-    // 外壳背景：侧栏、内容区、底栏全都是白底（参考图如此）。
-    // 只画两条 1px 分隔线：侧栏右缘、底栏上沿。参考图里侧栏右缘是一条淡蓝线，
-    // 底栏上沿是浅灰线。
+    // 外壳背景，逐条照 SC 实测：整窗白底；顶栏 0..106 是蓝底横带；
+    // 页脚从 y=516 起。三条边界都不加边框线 —— SC 那里靠色块分界，没有描边。
     static void paintShell(HDC dc, const RECT& client)
     {
         const skin::Palette& p = skin::palette();
-        const int barTop = client.bottom - kBottomBarHeight;
 
-        HBRUSH background = ::CreateSolidBrush(p.pageBg);
-        ::FillRect(dc, &client, background);
-        ::DeleteObject(background);
+        // 底色分三段，全部照 nav0_win.png 逐像素实测：
+        //   0..100    顶栏平涂蓝 (26,142,255)，不是渐变
+        //   101..129  由 (202,228,254) 一行行渐白到纯白（29 行实测表，见 skin.cpp）
+        //   130 起    纯白
+        // 这三段一起铺到底，页面容器与分组框再按行取同一份颜色，
+        // 否则那条淡蓝过渡会被打成一块生硬的白。
+        RECT white = {client.left, skin::kFadeBottom, client.right, client.bottom};
+        HBRUSH pageBrush = ::CreateSolidBrush(p.pageBg);
+        ::FillRect(dc, &white, pageBrush);
+        ::DeleteObject(pageBrush);
 
-        // 侧栏底部两行小字：版本 + 许可证。原先这两行在页脚，
-        // 挪到这里既填住了侧栏下半段的空白，也不占内容区的高度。
-        {
-            RECT versionBox = {kNavItemX, barTop - 44, kSidebarWidth - kNavItemX, barTop - 26};
-            skin::drawText(
-                dc, versionBox, std::wstring(L"v") + toWide(versionString()), skin::uiFont(), p.textDim, 0
-            );
-            RECT licBox = {kNavItemX, barTop - 26, kSidebarWidth - kNavItemX, barTop - 8};
-            skin::drawText(dc, licBox, L"GPL-3.0 · 与 SC 无关", skin::uiFont(), p.textDim, 0);
-        }
+        RECT fade = {client.left, skin::kBandHeight, client.right, skin::kFadeBottom};
+        skin::fillPageBackground(dc, fade, skin::kBandHeight);
 
-        HBRUSH divider = ::CreateSolidBrush(RGB(0xDC, 0xE6, 0xF5));
-        RECT sidebarEdge = {kSidebarWidth - 1, client.top, kSidebarWidth, barTop};
-        ::FillRect(dc, &sidebarEdge, divider);
-        HBRUSH barLine = ::CreateSolidBrush(RGB(0xD5, 0xDC, 0xE9));
-        RECT barEdge = {client.left, barTop, client.right, barTop + 1};
-        ::FillRect(dc, &barEdge, barLine);
-        ::DeleteObject(barLine);
-        ::DeleteObject(divider);
+        RECT band = {client.left, client.top, client.right, skin::kBandHeight};
+        HBRUSH bandBrush = ::CreateSolidBrush(p.topBand);
+        ::FillRect(dc, &band, bandBrush);
+        ::DeleteObject(bandBrush);
+
+        // 页脚上沿那条 1px 分隔线：实测 y=506 通宽、色 (227,227,227)
+        skin::drawLine(dc, client.left, kFooterRuleY, client.right - 1, kFooterRuleY, RGB(0xE3, 0xE3, 0xE3));
+
+        // 顶栏右下角的产品署名（SC 那里是「SC封装工具 / sysprep ceo tool」）。
+        // 可用宽度只有第 5 个导航项右缘 (540) 到第一枚窗口按钮左缘 (669) 之间的
+        // 129px；「OpenSysprepTool」在 9pt 粗体下约 105px，放得下但右对齐会贴边，
+        // 所以两侧各留 4px。
+        RECT brand = {544, 6, kWinBtnX[0] - 4, 28};
+        skin::drawText(dc, brand, L"OpenSysprepTool", skin::uiFont(), RGB(0xFF, 0xFF, 0xFF), 1);
+        RECT subBrand = {544, 28, kWinBtnX[0] - 4, 44};
+        skin::drawText(dc, subBrand, L"sysprep tool", skin::uiFont(), RGB(0xD6, 0xE9, 0xFF), 1);
     }
 
     // 离屏截图用（--ui-shot）：同上，只填背景，子控件由 DefWindowProc 遍历
@@ -524,7 +536,7 @@ public:
     // 自绘顶栏：整窗坐标下的顶栏矩形（高度取真实非客户区上沿到客户区上沿）
     RECT captionBand() const;
     void paintCaptionOverWindow();
-    // 底栏「菜单」按钮弹出的下拉（文件 / 工具）
+    // 顶栏「菜单」按钮（右上角四枚里的第二枚）弹出的下拉（文件 / 工具）
     void showShellMenu();
     void goToNextPage();
     void goToFirstPage();
@@ -642,8 +654,9 @@ public:
         }
         RECT client = {};
         ::GetClientRect(m_hWnd, &client);
-        static HBRUSH pageBrush = ::CreateSolidBrush(skin::palette().pageBg);
-        ::FillRect(reinterpret_cast<HDC>(wParam), &client, pageBrush);
+        // 页面容器顶在 y=107，正好压在 101..129 那条淡蓝过渡带上；
+        // 整块刷白会在分组框标题那一条上留一道白边。按行取窗口背景色即可。
+        skin::fillPageBackground(reinterpret_cast<HDC>(wParam), client, skin::windowYOf(m_hWnd));
         return 1;
     }
 
@@ -727,42 +740,49 @@ public:
 
         if (id == "Pic_Scan")
         {
-            // 图纸 84x66 的示意图：一张纸 + 放大镜。SC 的位图不搬，自己画。
-            const int paperW = size * 2 / 5;
-            const int paperH = size / 2;
-            const int px = left + size / 12;
-            const int py = top + (height - paperH) / 2;
-            HPEN edge = ::CreatePen(PS_SOLID, 2, RGB(0x5A, 0x6B, 0x7D));
-            HGDIOBJ oldPen = ::SelectObject(dc, edge);
-            HBRUSH paper = ::CreateSolidBrush(RGB(0xFA, 0xFB, 0xFC));
-            HGDIOBJ oldBrush = ::SelectObject(dc, paper);
-            ::Rectangle(dc, px, py, px + paperW, py + paperH);
-            for (int i = 1; i <= 3; ++i)
-            {
-                const int y = py + paperH * i / 4;
-                ::MoveToEx(dc, px + 4, y, nullptr);
-                ::LineTo(dc, px + paperW - 4, y);
-            }
+            // SC 体检区的示意图，逐像素量出来的（nav0_win.png，DFM 框 84x66）：
+            //   显示器外框 设计坐标 (1,1)-(82,52)，圆角 2
+            //   屏内再一圈 (4,3)-(79,49)
+            //   颈部       (36,53)-(47,58)
+            //   底座       (28,59)-(55,63)
+            //   屏内闪电   轮廓多边形，跨 (17,12)-(67,40)
+            //   线色       (103,103,103)，描边不成块
+            //
+            // 全部在 84x66 的设计空间里画，再等比缩放到实际框 ——
+            // 之前用 min(宽,高) 取方形，把 84x66 的版挤成 66x66，形状整个变形。
+            const double sx = static_cast<double>(width) / 84.0;
+            const double sy = static_cast<double>(height) / 66.0;
+            const auto dx = [&](double v) {
+                return area.left + static_cast<int>(v * sx + 0.5);
+            };
+            const auto dy = [&](double v) {
+                return area.top + static_cast<int>(v * sy + 0.5);
+            };
+
+            const int penWidth = (std::max)(1, static_cast<int>(sx + 0.5));
+            HPEN pen = ::CreatePen(PS_SOLID, penWidth, RGB(0x67, 0x67, 0x67));
+            HGDIOBJ oldPen = ::SelectObject(dc, pen);
+            HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+
+            const int radius = (std::max)(2, static_cast<int>(4 * sx + 0.5));
+            ::RoundRect(dc, dx(1), dy(1), dx(82), dy(52), radius, radius);
+            ::RoundRect(dc, dx(4), dy(3), dx(79), dy(49), radius, radius);
+            ::RoundRect(dc, dx(36), dy(53), dx(47), dy(58), radius / 2, radius / 2);
+            ::RoundRect(dc, dx(28), dy(59), dx(55), dy(63), radius, radius);
+
+            POINT bolt[6] = {
+                {dx(67), dy(12)},
+                {dx(34), dy(30)},
+                {dx(45), dy(30)},
+                {dx(17), dy(40)},
+                {dx(50), dy(22)},
+                {dx(39), dy(22)},
+            };
+            ::Polygon(dc, bolt, 6);
+
             ::SelectObject(dc, oldBrush);
-            ::DeleteObject(paper);
-
-            // 放大镜压在纸的右下角
-            const int r = size / 6;
-            const int cx = px + paperW - r / 3;
-            const int cy = py + paperH - r / 3;
-            HBRUSH lens = ::CreateSolidBrush(RGB(0xE3, 0xF0, 0xFB));
-            ::SelectObject(dc, lens);
-            HPEN ring = ::CreatePen(PS_SOLID, (std::max)(2, size / 22), RGB(0x2F, 0x6F, 0xD0));
-            ::SelectObject(dc, ring);
-            ::Ellipse(dc, cx - r, cy - r, cx + r, cy + r);
-            ::MoveToEx(dc, cx + r * 3 / 4, cy + r * 3 / 4, nullptr);
-            ::LineTo(dc, cx + r * 3 / 2, cy + r * 3 / 2);
-
             ::SelectObject(dc, oldPen);
-            ::SelectObject(dc, oldBrush);
-            ::DeleteObject(edge);
-            ::DeleteObject(lens);
-            ::DeleteObject(ring);
+            ::DeleteObject(pen);
             return TRUE;
         }
 
@@ -805,10 +825,12 @@ public:
     // 子控件交给 DefWindowProc 的 PRF_CHILDREN 去画（不要自己再遍历，会画两遍）。
     LRESULT OnPrintClient(UINT, WPARAM wParam, LPARAM, BOOL&)
     {
+        // 离屏截图（--ui-shot）走 WM_PRINTCLIENT，不进 WM_ERASEBKGND。
+        // 这里原先用一块静态白刷子铺满，于是页面最上面那 23 行（正压在
+        // 顶栏的淡蓝过渡带上）被刷成白的 —— 截图里看就是蓝白之间一道硬边。
         RECT client = {};
         ::GetClientRect(m_hWnd, &client);
-        static HBRUSH panelBrush = ::CreateSolidBrush(skin::palette().pageBg);
-        ::FillRect(reinterpret_cast<HDC>(wParam), &client, panelBrush);
+        skin::fillPageBackground(reinterpret_cast<HDC>(wParam), client, skin::windowYOf(m_hWnd));
         return 0;
     }
 
@@ -1296,6 +1318,14 @@ public:
                     if (field.placed())
                     {
                         skin::attachPaint(value.m_hWnd, skin::PaintRole::Label, field.align);
+                        // SC 的「立即体检，检测系统封装环境」是 20pt 大字，
+                        // 实测字形高 26px、自框顶 +5 起；其余标签都是 9pt / +2。
+                        if (field.id == "Btn_ScanTip1")
+                        {
+                            // 20pt 字在 DT_TOP 下字形还会自框顶再下探 5px，
+                            // 所以这里上边距取 0，最终字形落在框顶 +5（实测 199）
+                            skin::setLabelStyle(value.m_hWnd, skin::headingFont(), 0);
+                        }
                     }
                     break;
                 }
@@ -1385,9 +1415,12 @@ public:
                         controlId
                     );
                     handle = button.m_hWnd;
-                    // 两个「真正开始干活」的按钮用主色，其余用普通底：
-                    // 用户一眼要能分出「这是一步操作」还是「这是个开关」
-                    const bool primary = field.id == "Btn_DeployRun" || field.id == "Btn_Syspreprun";
+                    // 「真正开始干活」的按钮用主色，其余用普通底：
+                    // 用户一眼要能分出「这是一步操作」还是「这是个开关」。
+                    // Btn_Scan 也在这个名单里 —— SC 的「封装体检」实测就是蓝色胶囊
+                    // （nav0_win.png 里那块填充是纯色 (27,142,255)、圆角等于半高）。
+                    const bool primary =
+                        field.id == "Btn_DeployRun" || field.id == "Btn_Syspreprun" || field.id == "Btn_Scan";
                     skin::attachPaint(
                         handle, primary ? skin::PaintRole::PrimaryButton : skin::PaintRole::Button
                     );
@@ -1714,11 +1747,17 @@ public:
                     HWND control = controlAt(index);
                     if (control != nullptr && field.placed())
                     {
+                        // 组内控件的 DFM Top 是相对分组框**客户区**的，而客户区从
+                        // 标题带下沿才开始 —— 不补这一段，整组控件会比 SC 高 15px。
+                        // 这个 15 是实测出来的：SC 里 Gb_Osbasicinfo 顶在 y=9、
+                        // 第一行标签 DFM Top=10，而运行时 GetWindowRect 给出 y=34，
+                        // 9 + 15 + 10 = 34。逐行验证 9 行全部吻合（含 24px 那一档）。
+                        const int bandOffset = group.placed() ? kGroupCaptionBand : 0;
                         ::SetWindowPos(
                             control,
                             nullptr,
                             originX + static_cast<int>(field.x * scale),
-                            originY + static_cast<int>(field.y * scale),
+                            originY + bandOffset + static_cast<int>(field.y * scale),
                             (std::max)(1, static_cast<int>(field.width * scale)),
                             (std::max)(1, static_cast<int>(field.height * scale)),
                             SWP_NOZORDER | SWP_NOACTIVATE
@@ -1960,7 +1999,8 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
         ++scanCount;
         if (Page* page = findPage(pages, "system"))
         {
-            *page = systemPage();
+            // 体检结果只在点过体检之后才铺出来（SC 的行为：进页面时结果区是空的）
+            *page = systemPage(osp::sysinfo::collect(), true);
         }
         if (panel != nullptr && panel->currentPage == 0)
         {
@@ -2701,31 +2741,23 @@ LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
     panel->owner = this;
     panel->Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_VSCROLL, 0, kIdcPagePanel);
 
-    // 底栏按钮：帮助 / 菜单 / 首页 / 下一步。参考图就是「帮助」在最左、
-    // 「首页」「下一步」在最右，中间空着；空出来的中段用来显示状态文本。
+    // 顶栏右侧四枚窗口按钮（实测 32x26 @ y=0, x=669/702/735/768）：
+    // 用户 / 菜单 / 最小化 / 关闭。按 SC 的排布，没有最大化 —— 它是固定尺寸对话框。
     {
-        const struct
+        const wchar_t* captions[kWinBtnCount] = {L"", L"", L"", L""};
+        for (int i = 0; i < kWinBtnCount; ++i)
         {
-            CButton* button;
-            const wchar_t* caption;
-            UINT id;
-        } barItems[] = {
-            {&barHelp, L"帮助", kIdcBarHelp},
-            {&barMenu, L"菜单", kIdcBarMenu},
-            {&barHome, L"首页", kIdcBarHome},
-            {&barNext, L"下一步", kIdcBarNext},
-        };
-        for (const auto& item : barItems)
-        {
-            item.button->Create(
+            winButton[i].Create(
                 m_hWnd,
                 rcDefault,
-                item.caption,
+                captions[i],
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 0,
-                item.id
+                static_cast<UINT>(kIdcWinBtnBase + i)
             );
-            skin::attachPaint(item.button->m_hWnd, skin::PaintRole::Button, 0);
+            skin::attachPaint(
+                winButton[i].m_hWnd, skin::PaintRole::NavButton, i + 5
+            ); // 5..8 = 用户/菜单/最小化/关闭
         }
     }
 
@@ -2733,15 +2765,20 @@ LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
     statusLeft.Create(
         m_hWnd, rcDefault, L"就绪", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, 0, kIdcStatus + 1
     );
+    footerCopyright.Create(
+        m_hWnd, rcDefault, L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_ENDELLIPSIS, 0, kIdcStatus + 4
+    );
     {
-        // 全窗同一字体：页脚与状态栏也要套，否则它们还是系统默认的宋体
+        // 全窗同一字体：页脚也要套，否则它们还是系统默认的宋体
         const HFONT font = reinterpret_cast<HFONT>(::SendMessageW(panel->m_hWnd, WM_GETFONT, 0, 0));
         if (font != nullptr)
         {
             ::SendMessageW(statusLeft.m_hWnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            ::SendMessageW(footerCopyright.m_hWnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
         }
     }
     skin::attachPaint(statusLeft.m_hWnd, skin::PaintRole::Status, 0);
+    skin::attachPaint(footerCopyright.m_hWnd, skin::PaintRole::Status, 1);
 
     // 菜单：只用系统标准菜单，配置的打开 / 另存为 / 退出，加一个与「封装体检」同源的立即体检
     if (HMENU menu = ::CreateMenu())
@@ -2765,10 +2802,16 @@ LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
         ::AppendMenuW(toolMenu, MF_STRING, kIdcMenuTmffunOem, L"高级设置：OEM(&M)...");
         ::AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(toolMenu), L"工具(&T)");
 
-        // 不挂菜单条：参考图没有菜单条，多一条会把整窗外壳撑高、也不再像。
-        // 全部功能一个不少地挂到底栏「菜单」按钮弹出的下拉里。
+        // 不挂菜单条：SC 的主窗体没有菜单条，它把所有功能收在顶栏右侧那个
+        // 「菜单」按钮（实测 x=702）弹出的下拉里。我们照同一位置放同一个入口。
         mainMenu.Attach(menu); // 交给窗口持有，随窗口一起销毁
     }
+
+    // 页脚：左「版本:... [环境]」、右「版权」。坐标照 SC 实测
+    // （482x16 @ 36,516 与 268x16 @ 524,516）。
+    setStatus("就绪");
+    // 268px 是 SC 版权行的实测宽度，容得下就这一行；不写 SC 的 SysCeo.com。
+    footerCopyright.SetWindowTextW(toWide(std::string("Copyright © OpenSysprepTool   GPL-3.0")).c_str());
 
     applyUiFontToShell();
     layoutShell();
@@ -2839,28 +2882,34 @@ LRESULT MainFrame::OnNcActivate(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
 
 LRESULT MainFrame::OnNcHitTest(UINT, WPARAM, LPARAM lParam, BOOL& handled)
 {
+    // 窗口是无边框自绘（与 SC 一致：800x540 全客户区，没有系统标题栏），
+    // 拖动只能自己给热区：顶栏那条蓝带当标题栏，落在按钮上就不给 HTCAPTION，
+    // 否则按下就变拖动、按钮永远点不着。
     POINT screenPoint = {static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
     RECT window = {};
     ::GetWindowRect(m_hWnd, &window);
-    POINT local = {screenPoint.x - window.left, screenPoint.y - window.top};
-    const RECT band = captionBand();
+    const int localX = screenPoint.x - window.left;
+    const int localY = screenPoint.y - window.top;
 
-    // 顶栏这一条里：三枚按钮各回自己的热区码，其余当标题栏拖。
-    // 顶栏以外一律交回系统，否则四边拉伸会失效。
-    if (local.y >= 0 && local.y < band.bottom && local.x > 4 && local.x < band.right - 4)
+    if (localY < kTopBandHeight)
     {
-        const int index = skin::captionButtonIndex(band, local);
-        if (index == 0)
+        for (int i = 0; i < kNavCount; ++i)
         {
-            return HTMINBUTTON;
+            if (localX >= kNavX[i] && localX < kNavX[i] + kNavWidth && localY >= kNavTop &&
+                localY < kNavTop + kNavHeight)
+            {
+                handled = FALSE;
+                return 0;
+            }
         }
-        if (index == 1)
+        for (int i = 0; i < kWinBtnCount; ++i)
         {
-            return HTMAXBUTTON;
-        }
-        if (index == 2)
-        {
-            return HTCLOSE;
+            if (localX >= kWinBtnX[i] && localX < kWinBtnX[i] + kWinBtnWidth && localY >= kWinBtnTop &&
+                localY < kWinBtnTop + kWinBtnHeight)
+            {
+                handled = FALSE;
+                return 0;
+            }
         }
         return HTCAPTION;
     }
@@ -2875,9 +2924,9 @@ void MainFrame::showShellMenu()
         return;
     }
     RECT box = {};
-    ::GetWindowRect(barMenu.m_hWnd, &box);
-    // 往上弹：底栏贴着窗口下沿，往下弹会跑出屏幕
-    const UINT flags = TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON;
+    ::GetWindowRect(winButton[1].m_hWnd, &box);
+    // 按钮在顶栏，下拉必然往下弹（往上会跑出屏幕）
+    const UINT flags = TPM_LEFTALIGN | TPM_RIGHTBUTTON;
     ::TrackPopupMenu(mainMenu.m_hMenu, flags, box.left, box.top, 0, m_hWnd, nullptr);
 }
 
@@ -2929,15 +2978,14 @@ void MainFrame::showHelp()
         : std::string("未知");
     std::string text = std::string("OpenSysprepTool ") + versionString() + "\n\n";
     text += "当前页：" + page + "\n\n";
-    text += "左侧一列是全部功能，点哪一项右边就显示哪一页的详细设置。\n\n";
+    text += "顶部一列是全部功能，点哪一项下面就显示哪一页的详细设置。\n\n";
     text += "推荐顺序：\n";
-    text += "  1. 母盘系统 —— 先做封装体检，看清镜像状态与阻塞项\n";
+    text += "  1. 当前系统 —— 先做封装体检，看清镜像状态与阻塞项\n";
     text += "  2. 目标系统 —— 指定要部署到的分区与分辨率\n";
     text += "  3. 计划任务 —— 封装 / 部署前后的自动动作\n";
-    text += "  4. 封装过程 —— 逐项开关，高风险项默认关闭\n";
+    text += "  4. 系统封装 —— 逐项开关，高风险项默认关闭\n";
     text += "  5. 部署过程 —— 先把配置铺到目标分区，再看进度\n\n";
-    text += "底栏：首页回到第一个功能；下一步去下一个；菜单里有打开 / 另存为配置、\n";
-    text += "立即封装体检、运行部署、高级设置。\n";
+    text += "右上角：菜单里有打开 / 另存为配置、立即封装体检、运行部署、高级设置。\n";
     text += "每一项都有悬停提示，写的是该开关到底改什么。\n";
     osp::ui::showMessageDialog(m_hWnd, text, osp::ui::MessageKind::Info);
 }
@@ -2969,24 +3017,49 @@ void MainFrame::setStatus(const std::string& text)
 // 底栏左段 = 「当前页 · 状态」。只有一页名或只有一句话都读不出「我在哪、在干什么」，
 // 拼在一起才是一句完整的话；分段显示过一次，右侧单独一个页名挤在按钮旁，
 // 看着像第三个按钮，所以合成一条。
+// 页脚版本行方括号里的那段，照 SC 的写法「Windows 10 x64 桌面环境」。
+// 这里只做便宜的判断：WinPE 看 MiniNT 键，位数看进程/系统，环境看 WOW64。
+static std::string environmentSummary()
+{
+    std::string arch = "x64";
+    SYSTEM_INFO info = {};
+    ::GetNativeSystemInfo(&info);
+    if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL)
+    {
+        arch = "x86";
+    }
+
+    HKEY key = nullptr;
+    const bool winPe = RegOpenKeyExW(
+                           HKEY_LOCAL_MACHINE,
+                           L"SYSTEM\\CurrentControlSet\\Control\\MiniNT",
+                           0,
+                           KEY_READ | KEY_WOW64_64KEY,
+                           &key
+                       ) == ERROR_SUCCESS;
+    if (winPe)
+    {
+        RegCloseKey(key);
+        return "WinPE " + arch;
+    }
+
+    return "Windows " + arch + " 桌面环境";
+}
+
 void MainFrame::refreshStatusLabel()
 {
     if (statusLeft.m_hWnd == nullptr)
     {
         return;
     }
-    std::string line;
-    if (!currentPageTitle.empty())
+    // SC 的页脚左段是「版本:3.0.0.178 [Windows 10 x64 桌面环境]」，恒定显示；
+    // 它没有状态消息这一栏。我们保留状态能力，但按 SC 的语义排：
+    // 平时就是版本行，只有在真有事发生时（部署中/失败/未保存）才在后面追一句，
+    // 而不是把版本行挤掉 —— 早先把页名顶在第一位，页脚就完全不像 SC 了。
+    std::string line = "版本:" + std::string(versionString()) + " [" + environmentSummary() + "]";
+    if (!statusText.empty() && statusText != "就绪")
     {
-        line = currentPageTitle;
-        if (!statusText.empty())
-        {
-            line += "  ·  " + statusText;
-        }
-    }
-    else
-    {
-        line = statusText;
+        line += "  ·  " + statusText;
     }
     statusLeft.SetWindowTextW(toWide(line).c_str());
 }
@@ -3117,19 +3190,27 @@ LRESULT MainFrame::OnCommand(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
 
     if (HIWORD(wParam) == BN_CLICKED && lParam != 0)
     {
-        switch (id)
+        // 顶栏右侧四枚按钮，顺序照 SC 实测：用户 / 菜单 / 最小化 / 关闭
+        switch (id - kIdcWinBtnBase)
         {
-        case kIdcBarHelp:
-            showHelp();
+        case 0: // 用户：SC 那里是账户入口，我们如实说明「暂未实现」
+            if (!powerActionsDryRun)
+            {
+                osp::ui::showMessageDialog(
+                    m_hWnd,
+                    "账户入口暂未实现。\n\n配置的打开 / 另存为在「菜单」里。",
+                    osp::ui::MessageKind::Info
+                );
+            }
             return 0;
-        case kIdcBarMenu:
+        case 1: // 菜单：文件 / 工具 的下拉
             showShellMenu();
             return 0;
-        case kIdcBarHome:
-            goToFirstPage();
+        case 2: // 最小化
+            ::ShowWindow(m_hWnd, SW_MINIMIZE);
             return 0;
-        case kIdcBarNext:
-            goToNextPage();
+        case 3: // 关闭
+            SendMessageW(WM_CLOSE, 0, 0);
             return 0;
         default:
             break;
@@ -3192,7 +3273,7 @@ void MainFrame::layoutShell()
         return;
     }
 
-    // 左侧功能项：一列 160x28，从 y=12 起，间距 2。
+    // 五个页面导航：100x78 @ y=23，x=16/122/228/334/440（逐条照 SC 实测）
     for (int i = 0; i < kNavCount; ++i)
     {
         if (navButton[i].m_hWnd == nullptr)
@@ -3200,83 +3281,52 @@ void MainFrame::layoutShell()
             continue;
         }
         ::SetWindowPos(
-            navButton[i],
-            nullptr,
-            kNavItemX,
-            kNavItemTop + i * (kNavItemHeight + kNavItemGap),
-            kNavItemWidth,
-            kNavItemHeight,
-            SWP_NOZORDER | SWP_NOACTIVATE
+            navButton[i], nullptr, kNavX[i], kNavTop, kNavWidth, kNavHeight, SWP_NOZORDER | SWP_NOACTIVATE
         );
     }
 
-    // 内容区：从侧栏右缘铺到底栏之上，宽度按设计空间 800 留够。
-    // 页面几何始终 1:1，不随窗口缩放。
-    const int panelLeft = kSidebarWidth + kContentMargin;
-    const int panelTop = kContentMargin;
-    const int panelWidth = width - panelLeft - kContentMargin;
-    const int panelHeight = height - kBottomBarHeight - kContentMargin * 2;
-    if (panel != nullptr && panel->m_hWnd != nullptr && panelWidth > 0 && panelHeight > 0)
+    // 顶栏右侧四枚窗口按钮：32x26 @ y=0，x=669/702/735/768
+    for (int i = 0; i < kWinBtnCount; ++i)
     {
-        ::SetWindowPos(
-            panel->m_hWnd,
-            nullptr,
-            panelLeft,
-            panelTop,
-            panelWidth,
-            panelHeight,
-            SWP_NOZORDER | SWP_NOACTIVATE
-        );
-    }
-
-    // 底栏：左「帮助 / 菜单」，右「首页 / 下一步」，中间留给状态文本。
-    const int barY = height - kBottomBarHeight + (kBottomBarHeight - kBarButtonHeight) / 2;
-    const int helpX = panelLeft;
-    const int menuX = helpX + kBarButtonWidth + 10;
-    const int nextX = width - kContentMargin - kBarButtonWidth;
-    const int homeX = nextX - kBarButtonGap - kBarButtonWidth;
-    const struct
-    {
-        CButton* button;
-        int x;
-        int w;
-    } barItems[] = {
-        {&barHelp, helpX, kBarButtonWidth},
-        {&barMenu, menuX, kBarMenuWidth},
-        {&barHome, homeX, kBarButtonWidth},
-        {&barNext, nextX, kBarButtonWidth},
-    };
-    for (const auto& item : barItems)
-    {
-        if (item.button == nullptr || item.button->m_hWnd == nullptr)
+        if (winButton[i].m_hWnd == nullptr)
         {
             continue;
         }
         ::SetWindowPos(
-            item.button->m_hWnd,
+            winButton[i],
             nullptr,
-            item.x,
-            barY,
-            item.w,
-            kBarButtonHeight,
+            kWinBtnX[i],
+            kWinBtnTop,
+            kWinBtnWidth,
+            kWinBtnHeight,
             SWP_NOZORDER | SWP_NOACTIVATE
         );
     }
 
-    // 状态文本离「菜单」按钮留 28px，再配上次要色，才不会被读成第五个按钮
-    const int statusLeftX = menuX + kBarMenuWidth + 28;
-    const int statusHomeEdge = homeX - kBarButtonGap;
+    // 页面容器：800x398 @ (0,107)。SC 是固定尺寸对话框，这里也不随窗口缩放 ——
+    // 窗口本身不允许改变大小，所以设计空间就是客户区。
+    if (panel != nullptr && panel->m_hWnd != nullptr)
+    {
+        ::SetWindowPos(
+            panel->m_hWnd,
+            nullptr,
+            0,
+            kTopBandHeight,
+            kPageDesignWidth,
+            kPageDesignHeight,
+            SWP_NOZORDER | SWP_NOACTIVATE
+        );
+    }
+
+    // 页脚两行：版本/状态 482x16 @ 36,516；版权 268x16 @ 524,516
     if (statusLeft.m_hWnd != nullptr)
     {
-        const int span = statusHomeEdge - 120 - statusLeftX;
+        ::SetWindowPos(statusLeft.m_hWnd, nullptr, 36, kFooterTop, 482, 16, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (footerCopyright.m_hWnd != nullptr)
+    {
         ::SetWindowPos(
-            statusLeft.m_hWnd,
-            nullptr,
-            statusLeftX,
-            barY,
-            span > 40 ? span : 40,
-            kBarButtonHeight,
-            SWP_NOZORDER | SWP_NOACTIVATE
+            footerCopyright.m_hWnd, nullptr, 524, kFooterTop, 268, 16, SWP_NOZORDER | SWP_NOACTIVATE
         );
     }
 }
@@ -3292,11 +3342,8 @@ void MainFrame::applyUiFontToShell()
         }
     }
     HWND shell[] = {
-        barHelp.m_hWnd,
-        barMenu.m_hWnd,
-        barHome.m_hWnd,
-        barNext.m_hWnd,
         statusLeft.m_hWnd,
+        footerCopyright.m_hWnd,
     };
     for (HWND control : shell)
     {
@@ -3626,8 +3673,15 @@ SmokeResult runSmokeTest(bool visible)
     RECT rect = {0, 0, kMainWindowWidth, kMainWindowHeight};
     // 第三个参数是「有没有菜单条」：菜单已移到顶栏按钮里，这里必须传 FALSE，
     // 否则客户区会凭空多出 20px 菜单高度，底栏被顶出窗口。
-    ::AdjustWindowRectEx(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    HWND handle = context.frame.Create(nullptr, rect, L"OpenSysprepTool 配置", WS_OVERLAPPEDWINDOW, 0);
+    // 无边框：SC 的主窗体 800x540 里全是客户区，标题栏/最小化/关闭都是它自己
+    // 画在客户区里的控件（实测 32x26 @ y=0）。这里照做 —— 加系统标题栏会把
+    // 整窗撑到 816x579，与实测尺寸立刻不符。
+    // 保留 WS_SYSMENU | WS_MINIMIZEBOX 是为了任务栏与 Alt+F4 行为正常。
+    const DWORD shellStyle = WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX;
+    ::AdjustWindowRectEx(&rect, shellStyle, FALSE, 0);
+    HWND handle = context.frame.Create(
+        nullptr, rect, L"OpenSysprepTool 配置", shellStyle | WS_VISIBLE, WS_EX_APPWINDOW
+    );
     if (handle == nullptr)
     {
         context.record(
@@ -3640,32 +3694,34 @@ SmokeResult runSmokeTest(bool visible)
     context.record(true, "创建主窗口");
     pumpMessages(5);
 
-    // 窗口必须带系统标题栏与三个按钮。
-    // 这条是用户直接提的问题：「为什么连最基础的最小化和关闭按钮都没有」——
-    // 实际窗口一直有，但 --ui-shot 只截客户区，证据里被裁掉了。
+    // 窗口形态：SC 的主窗体是 800x540 的无边框对话框 —— 没有系统标题栏，
+    // 最小化/关闭是它自己画在客户区顶栏的 32x26 按钮（实测 x=735 / 768）。
+    // 所以这里不能要求 WS_CAPTION：加了系统标题栏，整窗就变成 816x579，
+    // 与实测尺寸立刻不符。判据改成「无系统标题栏 + 整窗即 800x540」。
     {
         const LONG_PTR style = ::GetWindowLongPtrW(handle, GWL_STYLE);
         const bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
         const bool hasSystem = (style & WS_SYSMENU) != 0;
         const bool hasMin = (style & WS_MINIMIZEBOX) != 0;
-        const bool hasMax = (style & WS_MAXIMIZEBOX) != 0;
         context.record(
-            hasCaption && hasSystem && hasMin && hasMax,
-            "窗口有标题栏 + 最小化 / 最大化 / 关闭按钮",
+            !hasCaption && hasSystem && hasMin,
+            "窗口无系统标题栏（与 SC 一致），保留系统菜单与最小化能力",
             "caption=" + std::string(hasCaption ? "1" : "0") + " sys=" + std::string(hasSystem ? "1" : "0") +
-                " min=" + std::string(hasMin ? "1" : "0") + " max=" + std::string(hasMax ? "1" : "0")
+                " min=" + std::string(hasMin ? "1" : "0")
         );
 
-        // 非客户区高度必须为正：为 0 说明标题栏被吃掉，用户看到的就只剩内容区
         RECT windowBox = {};
         RECT clientBox = {};
         ::GetWindowRect(handle, &windowBox);
         ::GetClientRect(handle, &clientBox);
         const int nonClientHeight = (windowBox.bottom - windowBox.top) - (clientBox.bottom - clientBox.top);
+        const int windowW = windowBox.right - windowBox.left;
+        const int windowH = windowBox.bottom - windowBox.top;
         context.record(
-            nonClientHeight >= 30,
-            "非客户区（标题栏 + 菜单）确实存在",
-            "高度=" + std::to_string(nonClientHeight)
+            nonClientHeight == 0 && windowW == kMainWindowWidth && windowH == kMainWindowHeight,
+            "整窗即客户区，且为 800x540（SC 实测尺寸）",
+            "非客户区=" + std::to_string(nonClientHeight) + " 整窗=" + std::to_string(windowW) + "x" +
+                std::to_string(windowH)
         );
     }
 
@@ -3723,7 +3779,7 @@ SmokeResult runSmokeTest(bool visible)
         ::GetWindowTextW(button, caption, static_cast<int>(std::size(caption)));
         // 图纸逐字：100x78。尺寸漂了说明排版没照 DFM 走
         context.record(
-            width == kNavItemWidth && height == kNavItemHeight && caption[0] != L'\0',
+            width == kNavWidth && height == kNavHeight && caption[0] != L'\0',
             "导航按钮 " + std::to_string(i) + " 尺寸与文案符合图纸",
             "size=" + std::to_string(width) + "x" + std::to_string(height) +
                 " caption=" + fromWide(std::wstring(caption))
@@ -3806,6 +3862,8 @@ SmokeResult runSmokeTest(bool visible)
                     const int groupY = static_cast<int>(group.y * scale);
                     const int originX = group.placed() ? groupX : 0;
                     const int originY = group.placed() ? groupY : 0;
+                    // 组内控件还要再加标题带高度，与 layout() 完全一致
+                    const int bandOffset = group.placed() ? kGroupCaptionBand : 0;
                     for (const auto& field : group.fields)
                     {
                         HWND control = context.frame.panel->controlAt(controlIndex);
@@ -3822,7 +3880,7 @@ SmokeResult runSmokeTest(bool visible)
                             nullptr, context.frame.panel->m_hWnd, reinterpret_cast<LPPOINT>(&controlRect), 2
                         );
                         const int expectedX = originX + static_cast<int>(field.x * scale);
-                        const int expectedY = originY + static_cast<int>(field.y * scale);
+                        const int expectedY = originY + bandOffset + static_cast<int>(field.y * scale);
                         const int expectedW = (std::max)(1, static_cast<int>(field.width * scale));
                         const int expectedH = (std::max)(1, static_cast<int>(field.height * scale));
                         // 位置容差 2px；高度容差放宽到 6px —— 下拉框（COMBOBOX）的实际
@@ -4175,7 +4233,7 @@ SmokeResult runSmokeTest(bool visible)
         const int topCount = menu != nullptr ? static_cast<int>(::GetMenuItemCount(menu)) : 0;
         context.record(
             menu != nullptr && topCount == 2,
-            "底栏『菜单』下拉里是『文件』与『工具』两项",
+            "顶栏『菜单』下拉里是『文件』与『工具』两项",
             "顶层项数=" + std::to_string(topCount)
         );
 
@@ -4197,35 +4255,94 @@ SmokeResult runSmokeTest(bool visible)
             "项数=" + std::to_string(fileCount)
         );
 
-        // 底栏四个按钮：帮助 / 菜单 / 首页 / 下一步
-        const struct
+        // 顶栏右侧四枚按钮：按 SC 的实测矩形逐条核对（32x26 @ y=0，x=669/702/735/768）。
+        // 它们没有文字（纯图标，与 SC 一致），所以判据是几何而不是标题。
+        std::string winDetail;
+        int winFound = 0;
+        for (int i = 0; i < kWinBtnCount; ++i)
         {
-            HWND handle;
-            const char* name;
-        } barButtons[] = {
-            {context.frame.barHelp.m_hWnd, "帮助"},
-            {context.frame.barMenu.m_hWnd, "菜单"},
-            {context.frame.barHome.m_hWnd, "首页"},
-            {context.frame.barNext.m_hWnd, "下一步"},
-        };
-        std::string barDetail;
-        int barFound = 0;
-        for (const auto& button : barButtons)
-        {
-            if (button.handle == nullptr)
+            HWND button = context.frame.winButton[i].m_hWnd;
+            if (button == nullptr)
             {
-                barDetail += std::string(button.name) + "缺失 ";
+                winDetail += "[" + std::to_string(i) + "]缺失 ";
                 continue;
             }
-            ++barFound;
-            wchar_t caption[64] = {};
-            ::GetWindowTextW(button.handle, caption, static_cast<int>(std::size(caption)));
-            if (fromWide(std::wstring(caption)) != button.name)
+            ++winFound;
+            RECT box = {};
+            ::GetWindowRect(button, &box);
+            const int bw = box.right - box.left;
+            const int bh = box.bottom - box.top;
+            POINT origin = {box.left, box.top};
+            ::MapWindowPoints(nullptr, handle, &origin, 1);
+            if (bw != kWinBtnWidth || bh != kWinBtnHeight || origin.x != kWinBtnX[i])
             {
-                barDetail += std::string(button.name) + "文案=" + fromWide(std::wstring(caption)) + " ";
+                winDetail += "[" + std::to_string(i) + "]" + std::to_string(bw) + "x" + std::to_string(bh) +
+                    "@" + std::to_string(origin.x) + " ";
             }
         }
-        context.record(barFound == 4 && barDetail.empty(), "底栏四个按钮就位且文案正确", barDetail);
+        context.record(
+            winFound == kWinBtnCount && winDetail.empty(),
+            "顶栏四枚窗口按钮 32x26 @ 669/702/735/768",
+            winDetail
+        );
+
+        // 五个导航按钮的几何：100x78 @ y=23，x=16/122/228/334/440（SC 实测）
+        std::string navGeomDetail;
+        int navGeomBad = 0;
+        for (int i = 0; i < kNavCount; ++i)
+        {
+            HWND button = context.frame.navButtonHandle(i);
+            if (button == nullptr)
+            {
+                continue;
+            }
+            RECT box = {};
+            ::GetWindowRect(button, &box);
+            POINT origin = {box.left, box.top};
+            ::MapWindowPoints(nullptr, handle, &origin, 1);
+            if ((box.right - box.left) != kNavWidth || (box.bottom - box.top) != kNavHeight ||
+                origin.x != kNavX[i] || origin.y != kNavTop)
+            {
+                ++navGeomBad;
+                navGeomDetail += "[" + std::to_string(i) + "]" + std::to_string(origin.x) + "," +
+                    std::to_string(origin.y) + " " + std::to_string(box.right - box.left) + "x" +
+                    std::to_string(box.bottom - box.top) + " ";
+            }
+        }
+        context.record(navGeomBad == 0, "五个导航按钮 100x78 @ y=23，x 逐条符合 SC 实测", navGeomDetail);
+
+        // 页脚两行：482x16 @ 36,516 与 268x16 @ 524,516
+        {
+            std::string footDetail;
+            const struct
+            {
+                HWND handle;
+                int x;
+                int w;
+                const char* name;
+            } footRows[] = {
+                {context.frame.statusLeft.m_hWnd, 36, 482, "版本行"},
+                {context.frame.footerCopyright.m_hWnd, 524, 268, "版权行"},
+            };
+            for (const auto& row : footRows)
+            {
+                if (row.handle == nullptr)
+                {
+                    footDetail += std::string(row.name) + "缺失 ";
+                    continue;
+                }
+                RECT box = {};
+                ::GetWindowRect(row.handle, &box);
+                POINT origin = {box.left, box.top};
+                ::MapWindowPoints(nullptr, handle, &origin, 1);
+                if (origin.x != row.x || origin.y != kFooterTop || (box.right - box.left) != row.w)
+                {
+                    footDetail += std::string(row.name) + "=" + std::to_string(origin.x) + "," +
+                        std::to_string(origin.y) + " " + std::to_string(box.right - box.left) + " ";
+                }
+            }
+            context.record(footDetail.empty(), "页脚两行几何符合 SC 实测（36,516 与 524,516）", footDetail);
+        }
 
         // 菜单命令走真实 WM_COMMAND（与用户点菜单同一条路径）
         const int scanBefore = context.frame.scanCount;
@@ -4651,8 +4768,14 @@ int capturePagesToFiles(const std::string& prefix, bool fromScreen)
     RECT rect = {0, 0, kMainWindowWidth, kMainWindowHeight};
     // 第三个参数是「有没有菜单条」：菜单已移到顶栏按钮里，这里必须传 FALSE，
     // 否则客户区会凭空多出 20px 菜单高度，底栏被顶出窗口。
-    ::AdjustWindowRectEx(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    if (frame.Create(nullptr, rect, L"OpenSysprepTool 配置", WS_OVERLAPPEDWINDOW) == nullptr)
+    // 无边框：SC 的主窗体 800x540 里全是客户区，标题栏/最小化/关闭都是它自己
+    // 画在客户区里的控件（实测 32x26 @ y=0）。这里照做 —— 加系统标题栏会把
+    // 整窗撑到 816x579，与实测尺寸立刻不符。
+    // 保留 WS_SYSMENU | WS_MINIMIZEBOX 是为了任务栏与 Alt+F4 行为正常。
+    const DWORD shellStyle = WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX;
+    ::AdjustWindowRectEx(&rect, shellStyle, FALSE, 0);
+    if (frame.Create(nullptr, rect, L"OpenSysprepTool 配置", shellStyle | WS_VISIBLE, WS_EX_APPWINDOW) ==
+        nullptr)
     {
         _Module.Term();
         return 4;
@@ -4747,8 +4870,14 @@ int runApplication(const std::string& initialConfigPath)
     RECT rect = {0, 0, kMainWindowWidth, kMainWindowHeight};
     // 第三个参数是「有没有菜单条」：菜单已移到顶栏按钮里，这里必须传 FALSE，
     // 否则客户区会凭空多出 20px 菜单高度，底栏被顶出窗口。
-    ::AdjustWindowRectEx(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    if (frame.Create(nullptr, rect, L"OpenSysprepTool 配置", WS_OVERLAPPEDWINDOW) == nullptr)
+    // 无边框：SC 的主窗体 800x540 里全是客户区，标题栏/最小化/关闭都是它自己
+    // 画在客户区里的控件（实测 32x26 @ y=0）。这里照做 —— 加系统标题栏会把
+    // 整窗撑到 816x579，与实测尺寸立刻不符。
+    // 保留 WS_SYSMENU | WS_MINIMIZEBOX 是为了任务栏与 Alt+F4 行为正常。
+    const DWORD shellStyle = WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX;
+    ::AdjustWindowRectEx(&rect, shellStyle, FALSE, 0);
+    if (frame.Create(nullptr, rect, L"OpenSysprepTool 配置", shellStyle | WS_VISIBLE, WS_EX_APPWINDOW) ==
+        nullptr)
     {
         _Module.Term();
         std::fprintf(stderr, "创建主窗口失败，GetLastError=%lu\n", GetLastError());

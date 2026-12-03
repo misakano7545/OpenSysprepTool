@@ -306,6 +306,75 @@ std::string currentUser()
 }
 
 // DFM 的 Lab_RunEnvironv 要显示运行环境（WinPE / 正常系统）
+// 值列的单位写法照 SC：一位小数 + 空格 + GB（实测「20.55 GB」）
+std::string formatGigabytes(std::uint64_t bytes)
+{
+    char buffer[64] = {};
+    std::snprintf(buffer, sizeof(buffer), "%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    return buffer;
+}
+
+// 「相对容量」要扣掉的、与封装无关的系统文件总量：页面文件 + 休眠文件 + 交换文件。
+// 三个都查得到确切大小，不需要遍历目录，开销只有两次注册表读 + 三次属性查。
+// 取不到就按 0 算（此时「相对容量」等于「使用容量」，不影响页面可用）。
+std::uint64_t unmovableSystemBytes()
+{
+    std::uint64_t total = 0;
+
+    // 页面文件：HKLM\...\Memory Management\PagingFiles 的值形如
+    //   "C:\pagefile.sys 0 0" / "?\C:\pagefile.sys 1024 2048"
+    // 第三段是初始大小(MB)，为 0 表示系统托管，此时按当前文件实际大小补
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management",
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &key
+        ) == ERROR_SUCCESS)
+    {
+        wchar_t buffer[2048] = {};
+        DWORD size = sizeof(buffer);
+        DWORD type = 0;
+        if (RegQueryValueExW(key, L"PagingFiles", nullptr, &type, reinterpret_cast<LPBYTE>(buffer), &size) ==
+                ERROR_SUCCESS &&
+            type == REG_MULTI_SZ)
+        {
+            for (const wchar_t* line = buffer; line != nullptr && *line != L'\0'; line += wcslen(line) + 1)
+            {
+                unsigned long long initialMb = 0;
+                if (swscanf_s(line, L"%*s %llu", &initialMb) == 1 && initialMb > 0)
+                {
+                    total += initialMb * 1024ull * 1024ull;
+                }
+            }
+        }
+        RegCloseKey(key);
+    }
+
+    // 休眠文件与交换文件：直接问文件大小（不读内容，很快）
+    wchar_t windowsDir[MAX_PATH] = {};
+    if (::GetWindowsDirectoryW(windowsDir, MAX_PATH) > 0)
+    {
+        const struct
+        {
+            const wchar_t* name;
+        } candidates[] = {{L"hiberfil.sys"}, {L"swapfile.sys"}};
+        for (const auto& candidate : candidates)
+        {
+            wchar_t path[MAX_PATH] = {};
+            swprintf_s(path, L"%s\\%s", windowsDir, candidate.name);
+            WIN32_FILE_ATTRIBUTE_DATA data = {};
+            if (::GetFileAttributesExW(path, GetFileExInfoStandard, &data) != FALSE)
+            {
+                total += (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+            }
+        }
+    }
+
+    return total;
+}
+
 std::string runEnvironment()
 {
     HKEY key = nullptr;
@@ -318,9 +387,9 @@ std::string runEnvironment()
         return "WinPE";
     }
 
-    BOOL wow64 = FALSE;
-    const bool isWow64 = (IsWow64Process(GetCurrentProcess(), &wow64) != 0) && (wow64 != FALSE);
-    return isWow64 ? "正常系统（32 位进程 / WOW64）" : "正常系统";
+    // SC 实测在这一栏写的就是「桌面环境」三个字（不是「正常系统」）。
+    // 1:1 照它；WOW64 那层细节挪到悬停提示，不再挤占 109px 的值列。
+    return "桌面环境";
 }
 
 } // namespace
@@ -514,11 +583,12 @@ Page systemPage()
     return systemPage(sysinfo::collect());
 }
 
-Page systemPage(const sysinfo::CheckupReport& report)
+Page systemPage(const sysinfo::CheckupReport& report, bool showResults)
 {
     Page page;
     page.id = "system";
-    page.title = "母盘系统"; // DFM: MlSkinTabSheet1.Caption
+    // 导航上写的是「当前系统」；MlSkinTabSheet1 那张图纸叫「母盘系统」，两者在 SC 里本来就不一样
+    page.title = "当前系统";
     page.dfmSheet = "MlSkinTabSheet1";
 
     // DFM: Gb_Osbasicinfo『系统信息』，9 个值标签与 M2 的体检报告字段一一对应
@@ -538,92 +608,113 @@ Page systemPage(const sysinfo::CheckupReport& report)
 
     std::string osName = composeOsName(report.os.productName, report.os.editionId);
 
-    std::string arch = report.os.architecture.empty() ? std::string("unknown") : report.os.architecture;
-    arch += report.os.is64BitOs ? "（64 位系统）" : "（32 位系统）";
+    // 下面每一条的文案、量纲、单位都照 SC 的运行时实测（2026-12-03，
+    // 虚拟机上 GetWindowText 逐控件读出来的原文）：
+    //   系统名称: Windows 10          内核版本: 10.0.19045.6456
+    //   系统位宽: 64位                系统分区: C:
+    //   当前用户: Administrator       运行环境: 桌面环境
+    //   使用容量: 20.55 GB            相对容量: 19.41 GB
+    //   封装支持: 支持此系统
+    // 早前那版把「相对容量」当成了百分比、把盘符写成一长串说明，
+    // 都不是 SC 的写法，已按实测改回。
+    const std::string arch = report.os.is64BitOs ? std::string("64位") : std::string("32位");
 
-    // 值列只有 184px（图纸 Lab_SysprepSupportv 的宽度），9pt 下大约装得下 13 个汉字。
-    // 虚拟机实测：「不支持（镜像状态 UNDEPLOYABLE，需先修复）」被截成
-    // 「不支持（镜像状态: UNDEPLOY...」，恰好把最要紧的结论吃掉了。
-    // 所以这里只写结论 + 短语，完整原因（ImageState 原文）放进 note 走悬停提示。
+    // 值列只有 109px（图纸 Lab_SysprepSupportv 的宽度）。SC 在这一格只写两个词：
+    // 「支持此系统」/「不支持此系统」，不写原因。原因一律进 note 走悬停提示 ——
+    // 之前把「不支持（镜像状态 UNDEPLOYABLE，需先修复）」整句塞进去，
+    // 109px 下被截成「不支持（镜像状态: UNDEPLOY...」，最要紧的结论全被吃掉。
     std::string sysprepText;
     std::string sysprepNote;
     if (!report.sysprep.available)
     {
-        sysprepText = "不支持（无 sysprep）";
+        sysprepText = "不支持此系统";
         sysprepNote = "本机找不到 sysprep.exe，无法封装";
     }
     else if (report.sysprep.phase == "undeployable")
     {
         // IMAGE_STATE_UNDEPLOYABLE：通用化次数耗尽或上次没走完，再封一定失败。
-        // 必须是「不支持」，不能落到最后的「支持」上。
-        sysprepText = "不支持（镜像不可部署）";
+        // 必须是「不支持」，不能落到最后的「支持此系统」上。
+        sysprepText = "不支持此系统";
         sysprepNote = "ImageState=" + report.sysprep.imageState +
             "：sysprep 的通用化次数已耗尽或上次未走完，需先用 DISM 修复映像";
     }
     else if (report.sysprep.sysprepPending)
     {
-        sysprepText = "不支持（待进 OOBE）";
+        sysprepText = "不支持此系统";
         sysprepNote = "ImageState=" + report.sysprep.imageState +
             "：已 generalize 完成，正在等待进入 OOBE，再次封装大概率失败";
     }
     else if (report.sysprep.auditMode)
     {
-        // 审核模式是 OEM 预装态，正是封装该干活的状态，SC 也显示"支持此系统"
-        sysprepText = "支持（审核模式）";
+        // 审核模式是 OEM 预装态，正是封装该干活的状态，SC 也显示「支持此系统」
+        sysprepText = "支持此系统";
         sysprepNote = "ImageState=" + report.sysprep.imageState +
             "：Ctrl+Shift+F3 进入的审核模式是 OEM 预装态，可以直接封装";
     }
     else
     {
-        sysprepText = "支持";
+        sysprepText = "支持此系统";
         sysprepNote = "ImageState=" +
             (report.sysprep.imageState.empty() ? std::string("(未读到)") : report.sysprep.imageState);
     }
 
-    char sizeBuffer[96] = {};
-    std::string usedText = "未识别";
-    std::string driveText = "未识别";
-    if (system != nullptr)
-    {
-        std::snprintf(
-            sizeBuffer,
-            sizeof(sizeBuffer),
-            "%.1f GB / %.1f GB",
-            static_cast<double>(system->usedBytes) / (1024.0 * 1024.0 * 1024.0),
-            static_cast<double>(system->totalBytes) / (1024.0 * 1024.0 * 1024.0)
-        );
-        usedText = sizeBuffer;
-        // 「C: NTFS win11」这种拼法会被读成「目录 = C: NTFS win11」，
-        // 补上小括号与字段名，一眼能分辨哪个是盘符、哪个是文件系统、哪个是卷标
-        driveText = system->drive + "（" + system->fileSystem + "，" +
-            (system->volumeLabel.empty() ? std::string("无卷标") : "卷标 " + system->volumeLabel) + "）";
-    }
-
-    char percentBuffer[32] = {};
-    std::snprintf(
-        percentBuffer, sizeof(percentBuffer), "%.1f%%", system == nullptr ? 0.0 : system->usedPercent
-    );
+    const std::string usedText =
+        system == nullptr ? std::string("未识别") : formatGigabytes(system->usedBytes);
+    // SC 的「系统分区」实测只写盘符（C:），不写文件系统与卷标 —— 那两个进悬停提示。
+    const std::string driveText = system == nullptr ? std::string("未识别") : system->drive;
+    const std::string driveNote = system == nullptr ? std::string()
+                                                    : system->drive + "（" + system->fileSystem +
+            (system->volumeLabel.empty() ? std::string("，无卷标") : "，卷标 " + system->volumeLabel) + "）";
+    // 相对容量 = 系统盘已用 减去 页面文件 / 休眠文件 / 交换文件。
+    // 这是唯一能同时解释「使用容量 20.55 GB」与「相对容量 19.41 GB」的算法：
+    // 两者差的那 1.1 GB 正是这几个不受封装影响的系统文件。
+    // SC 的具体公式没验证到（需要它自己的源码），这条是我们自己的定义，文档里写明。
+    const std::uint64_t unmovable = unmovableSystemBytes();
+    const std::string relativeText = system == nullptr
+        ? std::string("未识别")
+        : formatGigabytes(system->usedBytes > unmovable ? system->usedBytes - unmovable : 0);
 
     // 运行环境：WinPE 会建 HKLM\SYSTEM\CurrentControlSet\Control\MiniNT
     // DFM 里每行是「Lab_xxx 说明 + Lab_xxxv 值」两个独立控件；只画值，左侧就是一片空白
     basic.fields.push_back(makeInfo("Lab_Osname", "", "系统名称:"));
-    basic.fields.push_back(makeInfo("Lab_Osnamev", "系统名称", osName));
+    {
+        // SC 这一栏实测只显示「Windows 10」—— 它的取值就是 ProductName 的前两段，
+        // 不是我们这种「Windows 10 Pro for Workstations」。1:1 照它显示短名，
+        // 完整名称放进悬停提示，信息不丢、版面也不会被省略号吃掉。
+        std::string shortName = osName;
+        int spaces = 0;
+        for (std::size_t i = 0; i < osName.size(); ++i)
+        {
+            if (osName[i] == ' ' && ++spaces == 2)
+            {
+                shortName = osName.substr(0, i);
+                break;
+            }
+        }
+        Field nameField = makeInfo("Lab_Osnamev", "系统名称", shortName);
+        nameField.note = osName;
+        basic.fields.push_back(std::move(nameField));
+    }
     basic.fields.push_back(makeInfo("Lab_Osntver", "", "内核版本:"));
     basic.fields.push_back(makeInfo(
         "Lab_Osntverv", "内核版本", report.os.version.empty() ? std::string("未知") : report.os.version
     ));
     basic.fields.push_back(makeInfo("Lab_OsBit", "", "系统位宽:"));
     basic.fields.push_back(makeInfo("Lab_OsBitv", "系统位宽", arch));
-    basic.fields.push_back(makeInfo("Lab_Osdrives", "", "系统盘:"));
-    basic.fields.push_back(makeInfo("Lab_Osdrivesv", "系统分区", driveText));
+    basic.fields.push_back(makeInfo("Lab_Osdrives", "", "系统分区:"));
+    {
+        Field drive = makeInfo("Lab_Osdrivesv", "系统分区", driveText);
+        drive.note = driveNote;
+        basic.fields.push_back(std::move(drive));
+    }
     basic.fields.push_back(makeInfo("Lab_OsUser", "", "当前用户:"));
     basic.fields.push_back(makeInfo("Lab_OsUserv", "当前用户", currentUser()));
     basic.fields.push_back(makeInfo("Lab_RunEnviron", "", "运行环境:"));
     basic.fields.push_back(makeInfo("Lab_RunEnvironv", "运行环境", runEnvironment()));
     basic.fields.push_back(makeInfo("Lab_Osusesize", "", "使用容量:"));
     basic.fields.push_back(makeInfo("Lab_Osusesizev", "使用容量", usedText));
-    basic.fields.push_back(makeInfo("Lab_OsRelativesize", "", "已用占比:"));
-    basic.fields.push_back(makeInfo("Lab_OsRelativesizev", "相对容量", percentBuffer));
+    basic.fields.push_back(makeInfo("Lab_OsRelativesize", "", "相对容量:"));
+    basic.fields.push_back(makeInfo("Lab_OsRelativesizev", "相对容量", relativeText));
     basic.fields.push_back(makeInfo("Lab_SysprepSupport", "", "封装支持:"));
     {
         // 值列窄，结论之外的原因（ImageState 原文）只能走悬停提示
@@ -637,12 +728,15 @@ Page systemPage(const sysinfo::CheckupReport& report)
     // Cb_OsRepair/Btn_Repairend（一键修复）的修复动作在图纸与宪章里都查不到，不做
     Group checkup;
     checkup.id = "Gb_Osallinfo";
-    checkup.caption = "封装体检";
+    checkup.caption = "系统体检";
     // 图纸里按钮左侧的两行说明（Btn_ScanTip1/2）；不建它们，框内只剩一个按钮
     checkup.fields.push_back(makeImage("Pic_Scan", "体检示意图", 53, 64, 84, 66));
     checkup.fields.push_back(makeInfo("Btn_ScanTip1", "", "立即体检，检测系统封装环境"));
     checkup.fields.push_back(makeInfo("Btn_ScanTip2", "", "全面检测系统设置和封装必备文件，提高封装成功率"));
-    checkup.fields.push_back(makeButton("Btn_Scan", "封装体检", "scan", "重跑 M2 的采集，等价于 --checkup"));
+    // 按钮文案照 SC 实测：带快捷键提示的「封装体检(&S)」，不是光秃秃四个字
+    checkup.fields.push_back(
+        makeButton("Btn_Scan", "封装体检(&S)", "scan", "重跑 M2 的采集，等价于 --checkup")
+    );
     // 体检结果就地列出来：SC 这里是 Pan_Scan 里的一片空白（扫完才铺结果），
     // 我们不在体检时插一片空洞 —— 直接把已采到的命中项摆上去，用户点开页面
     // 就能看到「有没有阻塞、卡在哪一项」，不用再去翻日志。
@@ -689,6 +783,9 @@ Page systemPage(const sysinfo::CheckupReport& report)
         );
         // 图纸里这块是 Pan_Scan 的内容区，扫完才铺结果；这里直接给定坐标，
         // 免得它被当成「图纸没有的新字段」挪到页面下方的扩展区。
+        // 未体检时只占位不显示 —— SC 进页面时 Pan_Scan 里就是图标 + 两行说明 + 按钮，
+        // 结果区空着，点过「封装体检」才出内容。
+        outcomes.visible = showResults;
         outcomes.x = 16;
         outcomes.y = 205;
         outcomes.width = 454;
@@ -731,6 +828,11 @@ Page systemPage(const sysinfo::CheckupReport& report)
     ));
     page.groups.push_back(std::move(srs));
 
+    // Gb_Tools「功能大全」在 SC 里是 Usm_PE / 驱动总裁 / 软件魔盒三件套 + 「更多...」，
+    // 整块都是系统总裁自家的产品推广入口 —— 宪章 §7 明令不做，`excludedControlIds()`
+    // 里就列着 "Gb_Tools"。所以这里不建这个分组框：宁可右栏比 SC 少一块，
+    // 也不在界面上放任何推广位。这一处偏离记在 docs/SC行为对照.md §十。
+
     // 图纸 Pan_Line1：两栏之间的 1px 竖线。它只有坐标没有字段，模型里也得占一个组，
     // 否则 applyDfmCoords 找不到落点，渲染器就不会画这条线。
     Group separator;
@@ -741,38 +843,11 @@ Page systemPage(const sysinfo::CheckupReport& report)
     // 会返回 false，页面退回自动排列，绝不把控件堆到 (0,0)
     applyDfmCoords(page);
 
-    // Gb_Tools「功能大全」在 SC 里放的是 Usm_PE / 驱动总裁 / 软件魔盒三件套 + 「更多...」，
-    // 全是它自家的产品推广入口，本项目一个都不提供。整块隐藏而不是画个空框 ——
-    // 空分组框会被读成「这里本该有东西，功能没做完」。
-    //
-    // 隐藏写在模型层、不写进坐标表：那张表是 DFM 的逐条转写，
-    // 可见性列必须忠实于图纸，否则「Visible=False 的控件在表里也是 false」
-    // 这条闸门就失去了意义（负例测试也会失效）。
-    for (Group& group : page.groups)
-    {
-        if (group.id == "Gb_Tools")
-        {
-            group.visible = false;
-        }
-    }
-
-    // 图纸的标签列只有 57px，9pt 宋体下「系统名称:」实测 60px，会被省略成「系统…」。
-    // 把标签往左吃掉分组框的 22px 内边距（x 22→6，宽 57→74），值列一个像素都不动。
-    for (Group& group : page.groups)
-    {
-        if (group.id != "Gb_Osbasicinfo")
-        {
-            continue;
-        }
-        for (Field& field : group.fields)
-        {
-            if (field.label.empty() && !field.value.empty() && field.kind == FieldKind::Info)
-            {
-                field.x = 6;
-                field.width = 74;
-            }
-        }
-    }
+    // 右栏九行的标签列/值列照 DFM 原值（标签 22 宽 57、值 80 宽 109），一个字不改。
+    // 之前这两列被加宽过（57→74、109→184），原因是微软雅黑下「系统名称:」要 57px+，
+    // 装不下就被省略号截成「系统名…」。根因是字体不是宽度：SC 用宋体 9pt，
+    // 同样五个字只有 49px（见 skin.cpp 的 makeFont 与 docs/SC行为对照.md §10.5）。
+    // 换回宋体后版面完全回到图纸，不需要任何「降字号」的补丁。
     return page;
 }
 
@@ -1156,7 +1231,7 @@ Page sysprepPage(const config::Config& cfg)
 {
     Page page;
     page.id = "sysprep";
-    page.title = "封装过程";
+    page.title = "系统封装"; // 导航文案实测；图纸那张 sheet 叫「封装过程」
     page.dfmSheet = "MlSkinTabSheet5";
 
     Group run;
