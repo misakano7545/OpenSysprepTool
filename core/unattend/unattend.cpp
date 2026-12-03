@@ -238,7 +238,13 @@ struct CommandList
 const std::vector<const char*>& shellSetupSpecializeOrder()
 {
     static const std::vector<const char*> kOrder{
-        "ComputerName", "CopyProfile", "ProductKey", "RegisteredOrganization", "RegisteredOwner"
+        "ComputerName",
+        "CopyProfile",
+        "ProductKey",
+        "RegisteredOrganization",
+        "RegisteredOwner",
+        // TimeZone 在 ADK 的 Child Elements 列表里按字母序排在 RegisteredOwner 之后
+        "TimeZone"
     };
     return kOrder;
 }
@@ -419,6 +425,15 @@ GenResult generate(const osp::config::Config& cfg)
         if (!cfg.systemInfo.registeredName.empty())
         {
             addTextChild(component, "RegisteredOwner", cfg.systemInfo.registeredName);
+        }
+
+        // 目标机时区。SC 在这里写死 "China Standard Time"（实测产物逐字如此），
+        // 我们改成跟随本机：host 层在生成前把本机 TimeZoneKeyName 填进
+        // cfg.systemInfo.timeZone。写死厂商所在地的时区，对不在那个时区的用户就是错的，
+        // 而且这一项没有任何"必须与 SC 一致"的功能理由。
+        if (!cfg.systemInfo.timeZone.empty())
+        {
+            addTextChild(component, "TimeZone", cfg.systemInfo.timeZone);
         }
     }
 

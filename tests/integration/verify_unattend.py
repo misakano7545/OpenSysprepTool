@@ -41,6 +41,9 @@ SHELL_SETUP_SPECIALIZE_ORDER = [
     "ProductKey",
     "RegisteredOrganization",
     "RegisteredOwner",
+    # TimeZone 按 ADK 的 Child Elements 字母序排在 RegisteredOwner 之后。
+    # 我们跟随本机时区（SC 写死 "China Standard Time"），值由 host 层填入。
+    "TimeZone",
 ]
 
 SHELL_SETUP_OOBE_ORDER = [

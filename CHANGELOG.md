@@ -25,6 +25,10 @@
     57px 的标签列，微软雅黑下 57px+ 被截成「系统名…」。此前为迁就字体把标签列
     57→74、值列 109→184 加宽，现在坐标全部回到 DFM 原值，
     `verify_ui_layout.py` 的偏离表因此清空
+- **应答文件补上 `TimeZone`，跟随本机而不是写死**：SC 在这一项写死
+  `China Standard Time`（实测产物逐字如此）。我们改成读本机 `TimeZoneKeyName`
+  填进去，配置里给了就按配置写，读不到就整项不写 —— 写死一个厂商所在地的时区，
+  对不在那个时区的用户就是错的，而这一项不影响封装能否成功
 - **封装态进了体检表**：`sysinfo::setupStateCheck()` 把 ImageState 分档成一条体检项
   （UNDEPLOYABLE → critical / 待 OOBE → warning / 审核模式 → info）。此前它只写在
   `SysprepInfo::note` 里，于是同一台机器上 `--prepare` 拦下了、`--checkup` 却说没阻塞

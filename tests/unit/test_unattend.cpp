@@ -198,6 +198,39 @@ TEST_CASE("unattend: generalize pass keeps non-present devices")
 // CopyProfile 是 SC 写死的（实测 C:\Windows\Panther\unattend.xml 逐字如此），
 // 与界面上任何复选框无关。这里钉住两点：默认配置下必须为 true，
 // 且不能因为「转移桌面文件到所有用户」没勾就消失。
+// 时区：SC 写死 "China Standard Time"（实测产物逐字如此），我们跟随本机 ——
+// 配置里给了就按配置写，没给就整项不写（由 host 层在生成前填本机时区）。
+// 写死厂商所在地的时区，对不在那个时区的用户就是错的。
+TEST_CASE("unattend: TimeZone 取配置值，没配就不写死一个厂商地名")
+{
+    SUBCASE("配置里给了时区，按配置写")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.systemInfo.timeZone = "Tokyo Standard Time";
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        CHECK(std::string(component.child("TimeZone").text().get()) == "Tokyo Standard Time");
+    }
+
+    SUBCASE("没配时区就不写，也不冒充 SC 的 China Standard Time")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.systemInfo.timeZone.clear();
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        CHECK_FALSE(component.child("TimeZone"));
+        CHECK(generated.xml.find("China Standard Time") == std::string::npos);
+    }
+}
+
 TEST_CASE("unattend: CopyProfile 恒为 true，与勾选框无关")
 {
     SUBCASE("默认配置")

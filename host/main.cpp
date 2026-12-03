@@ -528,7 +528,15 @@ int runGenUnattend(int argc, char** argv)
         return 1;
     }
 
-    const osp::unattend::GenResult generated = osp::unattend::generate(parsed.config);
+    // 时区：配置里没写就用本机的。SC 在这里写死 "China Standard Time"，
+    // 我们跟随本机 —— 写死厂商所在地的时区，对不在那个时区的用户就是错的。
+    osp::config::Config cfg = parsed.config;
+    if (cfg.systemInfo.timeZone.empty())
+    {
+        cfg.systemInfo.timeZone = osp::sysinfo::localTimeZoneId();
+    }
+
+    const osp::unattend::GenResult generated = osp::unattend::generate(cfg);
     if (!generated.ok)
     {
         std::printf("unattend generation failed: %s\n", generated.error.c_str());

@@ -183,6 +183,14 @@ CheckupReport collect();
 // 不再各写一套判断。
 std::vector<const Check*> blockingChecks(const CheckupReport& report);
 
+// 本机时区的 Windows 键名，如 "China Standard Time"。
+//
+// 读 HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\TimeZoneKeyName。
+// 读不到返回空串（调用方据此不写 <TimeZone>，而不是瞎猜一个）。
+// 用途：生成应答文件时决定目标机时区 —— SC 写死 "China Standard Time"，
+// 我们跟随本机，详见 docs/SC行为对照.md §十。
+std::string localTimeZoneId();
+
 // 封装态这一条体检项（id "setup-state"）。
 //
 // 单独导出是为了能单测：出错的那种情形（镜像 UNDEPLOYABLE）在测试机上造不出来，

@@ -472,3 +472,21 @@ SC 是 Delphi 程序，皮肤字体是宋体。实测证据：`系统名称:` �
    **留空框或改成一句说明都不行** —— 那等于在界面上给推广位留了位置。
 2. **体检结果表 `Lv_ScanOut` 默认不显示**。SC 进页面时 `Pan_Scan` 里只有
    图标 + 两行说明 + 按钮，点过「封装体检」才铺结果。我们照做，点完才有内容。
+
+### 10.8 应答文件：`TimeZone` 跟随本机（与 SC 有意不同）
+
+SC 的 `unattend.xml` 在 `Microsoft-Windows-Shell-Setup@specialize` 里写死
+`<TimeZone>China Standard Time</TimeZone>`（§9.3 是逐字抓下来的产物）。
+
+我们不照抄，改为**跟随本机时区**：
+
+- 配置项 `systemInfo.timeZone` 为空时，`ospt --gen-unattend` 在生成前读
+  `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\TimeZoneKeyName`
+  填进去；读不到就整项不写，绝不猜一个
+- 配置里显式给了就按配置写，方便做批量分发
+
+理由：写死一个厂商所在地的时区，对不在那个时区的用户就是错的，而这一项没有任何
+「必须与 SC 一致」的功能理由 —— 它不影响封装能否成功，只影响目标机装好后的时钟。
+
+> 同类的另两处偏离在 §9.5 里（`RegisteredOrganization` 取用户值而不是写死
+> `SysCeo.com`；`CopyProfile` 照 SC 恒为 true）。

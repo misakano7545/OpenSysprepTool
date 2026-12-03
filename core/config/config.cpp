@@ -21,6 +21,7 @@ json encode(const Config& cfg)
         {"computerName", si.computerName},
         {"computerNameMode", si.computerNameMode},
         {"bootMenuTimeoutSec", si.bootMenuTimeoutSec},
+        {"timeZone", si.timeZone},
     };
 
     const auto& fl = cfg.firstLogon;
@@ -205,6 +206,7 @@ ParseResult fromJson(const std::string& text)
             cfg.systemInfo.computerName = si.value("computerName", std::string{});
             cfg.systemInfo.computerNameMode = si.value("computerNameMode", std::string{});
             cfg.systemInfo.bootMenuTimeoutSec = si.value("bootMenuTimeoutSec", 30);
+            cfg.systemInfo.timeZone = si.value("timeZone", std::string{});
         }
 
         if (j.contains("firstLogon"))

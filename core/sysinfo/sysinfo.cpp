@@ -964,6 +964,21 @@ std::string setupPhaseText(SetupPhase phase)
 //   undeployable -> critical（sysprep 一定失败，必须拦）
 //   pendingOobe  -> warning（能跑但大概率白跑一轮重启）
 //   auditMode    -> info（正常起点，说明一下即可，不吓人）
+std::string localTimeZoneId()
+{
+    std::wstring zone;
+    if (!readRegString(
+            HKEY_LOCAL_MACHINE,
+            L"SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation",
+            L"TimeZoneKeyName",
+            zone
+        ))
+    {
+        return std::string();
+    }
+    return toUtf8(zone);
+}
+
 Check setupStateCheck(const SysprepInfo& info)
 {
     // 标题带着 ImageState 推断出的档位，是运行期拼出来的字符串，

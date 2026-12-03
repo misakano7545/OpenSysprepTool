@@ -16,6 +16,12 @@ struct SystemInfo
     std::string computerName;     // 计算机名
     std::string computerNameMode; // fixed / random / prefixRandom
     int bootMenuTimeoutSec = 30;  // 启动菜单时间
+    // 目标机时区（Windows 时区键名，如 "China Standard Time"）。
+    // 空 = 用本机时区：生成应答文件前由 host 层从
+    // HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation\TimeZoneKeyName 读出来填上。
+    // SC 是把 "China Standard Time" 写死的（实测产物逐字如此），我们改成跟随本机 ——
+    // 写死一个厂商所在地的时区，对不在那个时区的用户就是错的。见 docs/SC行为对照.md §十。
+    std::string timeZone;
 };
 
 struct FirstLogon
