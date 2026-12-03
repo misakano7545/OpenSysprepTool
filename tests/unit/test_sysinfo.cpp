@@ -310,13 +310,17 @@ TEST_CASE("sysinfo: setup-state check mirrors the sysprep blockers")
         CHECK(check.title.find("审核模式") != std::string::npos);
     }
 
-    SUBCASE("正常完成态不出条目")
+    SUBCASE("正常完成态不出条目，但仍要带处理建议")
     {
         SysprepInfo info;
         info.available = true;
         info.imageState = "IMAGE_STATE_COMPLETE";
         info.phase = "complete";
-        CHECK_FALSE(setupStateCheck(info).detected);
+        const osp::sysinfo::Check check = setupStateCheck(info);
+        CHECK_FALSE(check.detected);
+        // verify_prepare.py 要求每条体检项都有 resolution（含未命中的），
+        // 语义是「用户看到这条时该怎么办」；正常态就写「不用处理」。
+        CHECK_FALSE(check.resolution.empty());
     }
 
     SUBCASE("没有 sysprep.exe 本身就是阻塞")

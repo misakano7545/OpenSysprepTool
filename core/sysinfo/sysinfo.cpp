@@ -974,6 +974,10 @@ Check setupStateCheck(const SysprepInfo& info)
     state.title = "封装态：" + setupPhaseText(classifyImageState(info.imageState, info.oobeInProgress));
     state.detected = false;
     state.evidence = "ImageState=" + info.imageState;
+    // 兜底文案：verify_prepare.py 要求**每一条**体检项都带处理建议，
+    // 包括「没命中问题」的那些 —— 它的语义是「用户看到这条时该怎么办」，
+    // 正常态就该写「不用处理」，而不是留空。
+    state.resolution = "不需要处理 —— 封装态正常，可以按向导继续";
     if (!info.imageState.empty())
     {
         state.evidence += "，OOBEInProgress=" + std::string(info.oobeInProgress ? "1" : "0");
