@@ -191,6 +191,82 @@ TEST_CASE("unattend: generalize pass keeps non-present devices")
     pugi::xml_node component = settingsFor(root, "generalize", "Microsoft-Windows-PnpSysprep");
     REQUIRE(component);
     CHECK(std::string(component.child("DoNotCleanUpNonPresentDevices").text().get()) == "true");
+    // 2026-12-03 虚拟机实测：SC 真产物里这一项和 DoNotCleanUpNonPresentDevices 并存
+    CHECK(std::string(component.child("PersistAllDeviceInstalls").text().get()) == "true");
+}
+
+// CopyProfile 是 SC 写死的（实测 C:\Windows\Panther\unattend.xml 逐字如此），
+// 与界面上任何复选框无关。这里钉住两点：默认配置下必须为 true，
+// 且不能因为「转移桌面文件到所有用户」没勾就消失。
+TEST_CASE("unattend: CopyProfile 恒为 true，与勾选框无关")
+{
+    SUBCASE("默认配置")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.sysprep.transferDesktopFiles = false;
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        CHECK(std::string(component.child("CopyProfile").text().get()) == "true");
+    }
+
+    SUBCASE("勾了转移桌面文件也还是 true，不会写两遍")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.sysprep.transferDesktopFiles = true;
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        int count = 0;
+        for (pugi::xml_node child = component.first_child(); child; child = child.next_sibling())
+        {
+            if (std::string(child.name()) == "CopyProfile")
+            {
+                ++count;
+            }
+        }
+        CHECK(count == 1);
+        CHECK(std::string(component.child("CopyProfile").text().get()) == "true");
+    }
+}
+
+// SC 把自己的注册单位写死成 SysCeo.com；我们不能继承这条（宪章 §5）。
+// 用户没填就不写，填了才按用户的值写。
+TEST_CASE("unattend: RegisteredOrganization 取用户值，不写死厂商名")
+{
+    SUBCASE("用户填了")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.systemInfo.registeredOrg = "某某网络科技有限公司";
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        CHECK(std::string(component.child("RegisteredOrganization").text().get()) == "某某网络科技有限公司");
+    }
+
+    SUBCASE("用户没填就整项不出现")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.systemInfo.registeredOrg.clear();
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        CHECK_FALSE(component.child("RegisteredOrganization"));
+        // 整份 XML 里都不该出现 SC 的厂商名
+        CHECK(generated.xml.find("SysCeo") == std::string::npos);
+    }
 }
 
 TEST_CASE("unattend: skipOobe writes SkipMachineOOBE and SkipUserOOBE")

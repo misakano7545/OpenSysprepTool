@@ -238,7 +238,7 @@ struct CommandList
 const std::vector<const char*>& shellSetupSpecializeOrder()
 {
     static const std::vector<const char*> kOrder{
-        "ComputerName", "ProductKey", "RegisteredOrganization", "RegisteredOwner"
+        "ComputerName", "CopyProfile", "ProductKey", "RegisteredOrganization", "RegisteredOwner"
     };
     return kOrder;
 }
@@ -370,14 +370,24 @@ GenResult generate(const osp::config::Config& cfg)
     root.append_attribute("xmlns:wcm") = kWcmNamespace;
 
     // ---------------------------------------------------------- generalize
-    // SC 的应答文件模板固定写 DoNotCleanUpNonPresentDevices=true：换硬件或加载
-    // SRS 驱动时要保留非当前设备。PersistAllDeviceInstalls 的 SC 映射尚未确认，
-    // 先不写，等 VM 里对照 SC 的真实产物后再补。
+    //
+    // 两项都来自 2026-12-03 虚拟机实测拿到的 SC 真实产物
+    // （C:\Windows\Panther\unattend.xml，SC 把它自己生成的应答文件拷到这里）：
+    //
+    //   <component name="Microsoft-Windows-PnpSysprep">
+    //     <DoNotCleanUpNonPresentDevices>true</DoNotCleanUpNonPresentDevices>
+    //     <PersistAllDeviceInstalls>true</PersistAllDeviceInstalls>
+    //   </component>
+    //
+    // PersistAllDeviceInstalls 之前只敢「等对照 SC 的真实产物后再补」，
+    // 现在有了实测产物，按原样补上：它让 generalize 保留已安装的设备驱动，
+    // 配合「加载SRS磁盘控制器驱动」才能在换控制器后不起来找驱动。
     pugi::xml_node generalize = root.append_child("settings");
     generalize.append_attribute("pass") = "generalize";
     {
         pugi::xml_node component = addComponent(generalize, "Microsoft-Windows-PnpSysprep");
         addTextChild(component, "DoNotCleanUpNonPresentDevices", true);
+        addTextChild(component, "PersistAllDeviceInstalls", true);
     }
 
     // ---------------------------------------------------------- specialize
@@ -388,6 +398,13 @@ GenResult generate(const osp::config::Config& cfg)
         pugi::xml_node component = addComponent(specialize, "Microsoft-Windows-Shell-Setup");
         // 顺序按 shellSetupSpecializeOrder()
         addTextChild(component, "ComputerName", computerName);
+
+        // CopyProfile=true：把封装前当前用户的配置文件（桌面、开始菜单、文档、
+        // 已装软件的 HKCU 设置）复制成"默认用户"模板，之后每个新建账户都拿到同一套。
+        // 这是 SC 的固定行为 —— 实测产物 C:\Windows\Panther\unattend.xml 里
+        // Shell-Setup/specialize 段逐字写着 <CopyProfile>true</CopyProfile>，
+        // 与它界面上的复选框无关，所以我们也不绑任何开关，直接照写。
+        addTextChild(component, "CopyProfile", true);
 
         if (!cfg.systemInfo.serialNumber.empty())
         {
@@ -406,8 +423,6 @@ GenResult generate(const osp::config::Config& cfg)
     }
 
     {
-        pugi::xml_node component = addComponent(specialize, "Microsoft-Windows-Deployment");
-
         // 空密码自动登录：unattend 的 <AutoLogon> 在密码为空时会被 Winlogon 静默忽略，
         // 只能改走 Winlogon 注册表。DefaultPassword 必须**存在**（空 REG_SZ 也算），
         // 否则 AutoAdminLogon 同样不生效。
@@ -438,8 +453,12 @@ GenResult generate(const osp::config::Config& cfg)
             }
         }
 
+        // 一条命令都没有时整个 component 都不写。原来无条件建出来，
+        // 生成的 XML 里会留一个空的 <component name="Microsoft-Windows-Deployment" />，
+        // 与 SC 的产物对照时属于噪声（SC 那里必有 RunSynchronous）。
         if (!commands.empty())
         {
+            pugi::xml_node component = addComponent(specialize, "Microsoft-Windows-Deployment");
             pugi::xml_node runSync = addChild(component, "RunSynchronous");
             int order = 1;
             for (const std::string& commandLine : commands)

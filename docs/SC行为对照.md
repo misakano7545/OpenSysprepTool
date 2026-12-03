@@ -26,11 +26,11 @@
 | 1 | 改 IDE 控制器 | `HdcChangeing=正在更改IDE控制器为标准模式` | `\inf\Schdc.inf`、`mshdc.inf`；日志 `[Sysprep.ChangeHdc] Begin/End`、`Error:File extraction failed!` |
 | 2 | 卸载本机驱动 | `RemoveDrivers=正在卸载驱动` | `[Sysprep.RemoveDriver]`、`Read Hwid Fail!`、`[Sysprep.Enum] Delolddrives Fail` |
 | 3 | 改电源模式 | `StandardPCChangeing=正在更改电源模式` | `\inf\dtecthal.inf`；`[Sysprep.ChangeStandardPC] The device has been changed!` |
-| 4 | 写应答文件 | `WriteUnattend=正在写入无人值守文件` | `<unattend xmlns="urn:schemas-microsoft-com:unattend">`、`<settings pass="generalize">`、`<settings pass="oobeSystem">`、`Microsoft-Windows-PnpSysprep`、`Microsoft-Windows-UnattendedJoin`、`<SkipMachineOOBE>true`、`<SkipUserOOBE>true`、`<HideWirelessSetupInOOBE>true`、`[GuiUnattended]`、`%SystemDrive%\sysprep\`、`\ScSysprep.xml`、`\Panther\unattend.xml` |
+| 4 | 写应答文件 | `WriteUnattend=正在写入无人值守文件` | **[M] 已实测**：先生成到 `%LOCALAPPDATA%\Temp\ScSysprep.xml`（sysprep 日志里的写法是 `C:\Users\ADMINI~1\AppData\Local\Temp\ScSysprep.xml`，8.3 短名），再复制到 `%windir%\Panther\unattend.xml`；三段 pass = `generalize`/`specialize`/`oobeSystem`，全文见 §九 |
 | 5 | 写封装文件 | `Decodesysprep=正在写入封装文件` | `[Sysprep.Decodesysprep] Begin/End/Error`、`TSyspreping` |
 | 6 | 清 DllCache | `ClearDllcache=正在清理DllCache目录` | `[Sysprep.ClearDllcache] Begin/End`、`Cb_Dllcache` 对应 `清理DLLcache目录并在部署时还原` |
 | 7 | 系统配置 | `Systemsettings=正在进行系统配置` | 见第三节（注册表/网络/GPO/AppAssociations/StartLayout 等 10 个子块） |
-| 8 | 执行 sysprep | `RunSysprep=正在系统封装` | NT6：`\System32\sysprep\sysprep.exe /generalize /oobe /quiet /quit /unattend:"`<br>NT5：`sysprep.exe -quiet -mini -nosidgen -reseal -noreboot`（有 SID 则省 `-nosidgen`）<br>结果判定：`\System32\sysprep\Sysprep_succeeded.tag`、`\System32\sysprep\panther\setuperr.log`、`\Panther\unattend.xml` |
+| 8 | 执行 sysprep | `RunSysprep=正在系统封装` | **[M] 已实测**：NT6 命令行选项经 `SYSPRP ParseCommands` 逐项确认 = `GENERALIZE` / `OOBE` / `QUIET` / `QUIT` / `UNATTEND`（**没有** `/reboot`）；`/unattend:` 指向 `%LOCALAPPDATA%\Temp\ScSysprep.xml`<br>NT5：`sysprep.exe -quiet -mini -nosidgen -reseal -noreboot`（有 SID 则省 `-nosidgen`）<br>结果判定：`\System32\sysprep\Sysprep_succeeded.tag`（实测生成）、`\System32\sysprep\panther\setuperr.log` |
 | 9 | 处理 HAL | `Setpchal=正在处理硬件抽象层` | `SYSTEM\ControlSet00x\Enum\{ACPI_HAL,PCI_HAL,Root\ACPI_HAL,Root\PCI_HAL}` + `reg delete ... /f` 清 4 组 × 4 控制集；`[Sysprep.Shal] Set HAL Fail` |
 | 10 | 加载 SRS | `LoadsrsDrivers=正在加载磁盘控制器扩展驱动` | `[Sysprep.LoadsrsDrivers]`、`-ms|`、`OS Win7|OS Win8|OS Win8.1|OS Win10|` 分版、`No Support |`、`OsDrive` 选目标盘 |
 | 11 | 调整系统驱动 | `LoadmsDrivers=正在调整系统驱动` | `[Sysprep.Systemsettings] Driver` / `Driver Path` |
@@ -200,12 +200,179 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 
 ## 八、还需要实测才能定稿的部分
 
-| 待验 | 怎么验 |
-|---|---|
-| 工序 1–13 的严格顺序 | 在快照里点"开始封装"，Procmon 抓 `Process Create` + 文件写入时序，与我这份 `[C]` 推断对齐 |
-| 工序 4 的 unattend.xml 全文 | 跑一次封装，从 `%SystemDrive%\sysprep\` 取回，逐字段比对 `core/unattend` 的产出 |
-| 工序 9 的删除范围 | 抓 sysprep 结束后的 `reg delete` 命令行 |
-| `Scset.ini` 里 60 余个字段的真实语义 | 已有全表（`grab.txt`），但 `[VKPBIZBE]` 之外的 `[Deploy]`/`[Sysprep]` 段哪几个真正被读，要逐项开关试验 |
+| 待验 | 怎么验 | 状态 |
+|---|---|---|
+| 工序 1–13 的严格顺序 | 在快照里点"开始封装"，抓 `Process Create` + 文件写入时序 | ✅ 已实跑，见 §九；时序粒度到秒，工序内部顺序仍需 Procmon（这次 trace 942MB 没拷出来） |
+| 工序 4 的 unattend.xml 全文 | 跑一次封装，取回逐字段比对 | ✅ **已取回**，`C:\Windows\Panther\unattend.xml`，全文见 §9.3 |
+| 工序 9 的删除范围 | 抓 sysprep 结束后的 `reg delete` 命令行 | ⬜ 未验（需 Procmon 的注册表事件） |
+| `Scset.ini` 里 60 余个字段的真实语义 | 逐项开关试验 | ⬜ 未验。本次运行压根没生成 `Scset.ini`，说明它不是必经产物 |
+| `Dcinst.exe` / `Mbinst.exe` 的角色 | 从 `ScDeploy.exe` 的调用点或资源里追 | ⬜ 已抓到文件本体（各 ~1.2MB），未逆向 |
 
-> 上一次动态验证（`[D]`）只跑到主界面，没有点"开始封装"，所以工序 1–13 全未发生。
-> 要定稿本文件的第一节，必须再有**一次**带快照的实跑，这是唯一缺口。
+> 上一次动态验证（`[D]`）只跑到主界面，没有点"开始封装"。**2026-12-03 已经补上**
+> （见 §九）：完整封装跑通，unattend 全文、sysprep 命令行、落地文件都拿到了。
+> 现在剩下的缺口只有工序内部的注册表级细节（Procmon 事件），不再有"没跑过"这件事。
+
+---
+
+## 九、完整封装实测记录（2026-12-03）`[M]`
+
+这一节全部是跑出来的，不是推的。环境：VMware Win10 Enterprise 22H2 x64，
+`ImageState=*_RESEAL_TO_AUDIT`（审核模式），快照 `clean-before-scpt`，
+SC 为 `Scpt.exe` 3.0.0.178，界面全部取默认值，只点「开始封装」→ 确认框「确定」。
+
+### 9.1 时间线
+
+| 时刻 | 事件 | 证据 |
+|---|---|---|
+| 12:08:55 | 点「开始封装(&R)」 | 驱动器日志 `attempt 0 (mouse_event): start=0x9005C` |
+| 12:08:56 | 弹出 `AppMsgForm` 确认框，点「确定」 | `modal candidate: hwnd=0x200AE title=AppMsgForm` |
+| 12:09:04 | 出现 `#32770: Sysprep 正在工作 ...` | 窗口枚举快照 |
+| 12:09:06 | sysprep 开始解析命令行 | `SPRP ParseCommands` |
+| 12:09:07 | generalize pass 完成 `hr=0x0` | `RunUnattendGeneralizePass ... exits` |
+| 12:10:59 | `sysprep.exe` 退出 | 进程快照里消失 |
+| 12:11 | 铺部署组件（`Dcinst.exe`/`Mbinst.exe`） | 文件落地时间戳 |
+
+整个过程约 3 分 5 秒，与 SC 界面上的进度文案节奏一致。
+
+### 9.2 sysprep 命令行（逐选项确认）
+
+`C:\Windows\System32\sysprep\Panther\setupact.log`：
+
+```
+SYSPRP ParseCommands:Found supported command line option 'GENERALIZE'
+SYSPRP ParseCommands:Found supported command line option 'OOBE'
+SYSPRP ParseCommands:Found supported command line option 'QUIET'
+SYSPRP ParseCommands:Found supported command line option 'QUIT'
+SYSPRP ParseCommands:Found supported command line option 'UNATTEND'
+```
+
+**没有 `/reboot`。** 之前 `[S]` 抓到的字符串里有 `/reboot` 变体，但默认配置走的是
+`/quit`（不重启，交给自己控制的收尾）。同一天更早的几次运行里出现过 `'REBOOT'`，
+那是人工在 sysprep 界面上点的，不是 SC 传的。
+
+应答文件路径，同日志：
+
+```
+UnattendFindAnswerFile: Looking at explicitly provided unattend file
+  [C:\Users\ADMINI~1\AppData\Local\Temp\ScSysprep.xml]...
+SysprepSearchForUnattend: Using unattend file at [...ScSysprep.xml].
+Sysprep is running a generalize pass with the following unattend file:
+  [%windir%\panther\unattend.xml]
+```
+
+即：**先在 `%LOCALAPPDATA%\Temp\` 生成 `ScSysprep.xml`，用 `/unattend:` 传进去，
+同时复制一份到 `%windir%\Panther\unattend.xml`。** 前者用完即删，后者留存。
+
+### 9.3 SC 生成的 unattend.xml 全文（2,769 B）
+
+取自 `C:\Windows\Panther\unattend.xml`，原文照录：
+
+```xml
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+<settings pass="generalize" wasPassProcessed="true">
+  <component name="Microsoft-Windows-PnpSysprep" ...>
+    <DoNotCleanUpNonPresentDevices>true</DoNotCleanUpNonPresentDevices>
+    <PersistAllDeviceInstalls>true</PersistAllDeviceInstalls>
+  </component>
+</settings>
+<settings pass="specialize">
+  <component name="Microsoft-Windows-Deployment" ...>
+    <RunSynchronous><RunSynchronousCommand wcm:action="add">
+      <Order>1</Order>
+      <Path>%WinDir%\System32\ScTasks.exe /Reg</Path>
+      <Description>InDeploy</Description>
+    </RunSynchronousCommand></RunSynchronous>
+  </component>
+  <component name="Microsoft-Windows-Shell-Setup" ...>
+    <CopyProfile>true</CopyProfile>
+    <TimeZone>China Standard Time</TimeZone>
+    <ComputerName>*</ComputerName>
+  </component>
+  <component name="Microsoft-Windows-UnattendedJoin" ...>
+    <Identification><JoinWorkgroup>WorkGroup</JoinWorkgroup></Identification>
+  </component>
+</settings>
+<settings pass="oobeSystem">
+  <component name="Microsoft-Windows-Shell-Setup" ...>
+    <FirstLogonCommands><SynchronousCommand wcm:action="add">
+      <Order>1</Order>
+      <CommandLine>%WinDir%\System32\ScTasks.exe /Logon</CommandLine>
+      <Description>FirstLogon</Description>
+    </SynchronousCommand></FirstLogonCommands>
+    <OOBE>
+      <ProtectYourPC>3</ProtectYourPC>
+      <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+      <NetworkLocation>Work</NetworkLocation>
+      <SkipMachineOOBE>true</SkipMachineOOBE>
+      <SkipUserOOBE>true</SkipUserOOBE>
+    </OOBE>
+    <RegisteredOrganization>SysCeo.com</RegisteredOrganization>
+    <RegisteredOwner>Microsoft</RegisteredOwner>
+  </component>
+</settings>
+</unattend>
+```
+
+**三根钩子撑起整个部署链**：`ScTasks.exe /Reg`（specialize，注册部署期任务）、
+`ScTasks.exe /Logon`（oobeSystem，首次登录执行）、`CopyProfile`（把当前用户配置
+复制成默认用户模板）。除此之外 SC 没往 unattend 里塞别的私货 —— 这比预想的干净。
+
+### 9.4 落地文件（前后目录 diff，只列新增）
+
+| 路径 | 大小 | 时刻 | 用途 |
+|---|---:|---|---|
+| `C:\Windows\AppPatch\Scchs.sc` | 28,796 | 12:08 | 中文界面语言包（与 `rsrc2\LANGS_SCCHS.bin` 逐字节相同） |
+| `C:\Windows\AppPatch\AppAssociations.dll` | 12,073 | 12:08 | 文件关联重置 |
+| `C:\Windows\AppPatch\AppStartLayout.dll` | 1,041 | 12:09 | 开始菜单布局重置 |
+| `C:\Windows\AppPatch\Dcinst.exe` | 1,233,704 | 12:11 | 部署组件（新发现） |
+| `C:\Windows\AppPatch\Mbinst.exe` | 1,212,016 | 12:11 | 部署组件（新发现） |
+| `C:\Windows\System32\ScTasks.exe` | — | — | unattend 两处钩子调的就是它 |
+| `C:\Windows\System32\ScDeploy.exe` | — | — | 部署期主程序 |
+| `C:\Windows\System32\sysprep\Sysprep_succeeded.tag` | 0 | 12:10 | 成功判据 |
+| `C:\Windows\Panther\unattend.xml` | 2,769 | 12:09 | 见 9.3 |
+
+**这次没有生成**：`C:\Windows\Temp\~ScLog\`（日志目录）、`C:\Scset.ini`。
+两者在 2026-12-02 那次「只看界面不点封装」的运行里出现过，说明它们是
+**按需要才写**（比如切换了某些配置、或走了失败分支），不是必经路径。
+`~ScLog` 目录与 `Scset.ini` 都**不是**封装的必经产物 —— 别再把它们当作「一定会写」。
+
+### 9.5 与 `core/unattend` 产出的结构对照
+
+拿 `ospt --gen-unattend` 生成一份同配置的应答文件，与 9.3 逐组件比：
+
+| pass | component | SC | 我们 | 结论 |
+|---|---|---|---|---|
+| generalize | PnpSysprep | `DoNotCleanUpNonPresentDevices`, `PersistAllDeviceInstalls` | 同左 | **完全一致** |
+| specialize | UnattendedJoin | `Identification` | `Identification` | **完全一致** |
+| specialize | Shell-Setup | `CopyProfile`, `TimeZone`, `ComputerName` | `ComputerName`, `CopyProfile`, `RegisteredOrganization`, `RegisteredOwner` | `CopyProfile` 已补齐；其余见下 |
+| specialize | Deployment | `RunSynchronous`（ScTasks.exe /Reg） | 无（本次没配计划任务） | 空组件已改为不输出 |
+| oobeSystem | Shell-Setup | `FirstLogonCommands`, `OOBE`, `RegisteredOrganization`, `RegisteredOwner` | `Display`, `OOBE` | 见下 |
+
+**三处有意偏离，都已定案：**
+
+1. **`RegisteredOrganization` / `RegisteredOwner`**：SC 写死 `SysCeo.com` / `Microsoft`
+   并放在 oobeSystem 段；我们取用户在「目标系统 → 注册信息」里填的值，放在 specialize 段，
+   空则不写。原因是不能把别人的厂商名带给用户（宪章 §5）。
+2. **`TimeZone`**：SC 写死 `China Standard Time`。我们目前完全不写。
+   **待决**：写死不合用于非中文环境；更稳的做法是读本机 `TimeZoneKeyName`
+   原样带给目标机（保持源机时区），但这是新增功能，未征得同意前不动。
+3. **`ScTasks.exe` 两处钩子**：那是 SC 自带的部署件，我们没有等价物；
+   我们走 `runPlan` 里 `phase=postinstall` 的任务生成 `RunSynchronous`，没有任务就不写这一整段。
+
+### 9.6 复现方法
+
+```
+vmrun revertToSnapshot <vmx> clean-before-scpt
+# 关 UAC / 设自动登录 / 关 Defender / 关息屏（见 docs 里的 scboot 脚本）
+vmrun start <vmx>
+# 通过 HKLM\...\RunOnce 拉起 C:\sc\scboot10.bat：
+#   scinv3.bat 前后状态清单 → 起 Scpt.exe → scpack.exe 点开始封装并全程截图
+vmrun copyFileFromGuestToHost ... C:\sc\pack\pack.txt
+vmrun copyFileFromGuestToHost ... C:\Windows\Panther\unattend.xml
+vmrun copyFileFromGuestToHost ... C:\Windows\System32\sysprep\Panther\setupact.log
+```
+
+驱动器 `scpack.cpp` 的两个关键点（踩过的坑）：
+① 皮肤控件不吃 `BM_CLICK`，也不吃 `PostMessage` 的鼠标消息，必须 `SetCursorPos`+`mouse_event`；
+② 自己的控制台窗口会盖住 SC，点击得先把控制台最小化、再把 SC 切到前台，
+否则 4 次点击全打在控制台上。
