@@ -72,7 +72,7 @@ DEVIATIONS: dict[tuple[str, str], str] = {
     # 截成省略号；标签列 57px 连「系统名称:」都放不下（显示成「系统…」）。
     # 右栏 192→274、左栏 572→486、标签 57→74、值列 109→184。
     ("system", "Gb_Osbasicinfo"): "右栏加宽以容纳取值，见下",
-    ("system", "Gb_Tools"): "与右栏对齐",
+    ("system", "Gb_Tools"): "「功能大全」那一栏是 SC 自家的 Usm_PE / 驱动总裁 / 软件魔盒，本项目一个都不提供，整块隐藏",
     ("system", "Gb_Osallinfo"): "让出宽度给右栏",
     ("system", "Pan_Line1"): "跟着左栏右缘移动",
     ("system", "Btn_ScanTip1"): "左栏收窄后不得溢出",
@@ -305,16 +305,20 @@ def verify_sheet(layout: dict, sheet: str, page: str, rows: list[dict], skipped:
     check(f"{page}: 组内控件的相对坐标 == 绝对坐标 − 分组框原点", not rel_bad, "; ".join(rel_bad[:5]))
 
     # ---------------------------------------------------------------- 2. 可见性可复算
+    # 已声明偏离的控件不参与本项比对：DEVIATIONS 表就是「有意与 DFM 不同」的清单，
+    # 坐标项已经按它放行，可见性不能反而卡住（Gb_Tools「功能大全」就是被我们藏掉的，
+    # 那一栏放的是 SC 自家的 Usm_PE / 驱动总裁 / 软件魔盒，本项目一个都不提供）。
     vis_bad: list[str] = []
     for row in page_rows_out:
-        entry = dfm.get(row["field"] or row["group"])
+        name = row["field"] or row["group"]
+        if (page, name) in DEVIATIONS:
+            continue
+        entry = dfm.get(name)
         if entry is None:
             continue
         dfm_visible = entry.get("visible") is not False
         if dfm_visible != row["visible"]:
-            vis_bad.append(
-                f"{row['field'] or row['group']} DFM={dfm_visible} 表={row['visible']}"
-            )
+            vis_bad.append(f"{name} DFM={dfm_visible} 表={row['visible']}")
     check(f"{page}: Visible=False 的控件在表里也是 false", not vis_bad, "; ".join(vis_bad[:5]))
 
     # ---------------------------------------------------------------- 4. 版面自洽

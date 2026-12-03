@@ -593,8 +593,10 @@ Page systemPage(const sysinfo::CheckupReport& report)
             static_cast<double>(system->totalBytes) / (1024.0 * 1024.0 * 1024.0)
         );
         usedText = sizeBuffer;
-        driveText = system->drive + "  " + system->fileSystem + "  " +
-            (system->volumeLabel.empty() ? std::string("(无卷标)") : system->volumeLabel);
+        // 「C: NTFS win11」这种拼法会被读成「目录 = C: NTFS win11」，
+        // 补上小括号与字段名，一眼能分辨哪个是盘符、哪个是文件系统、哪个是卷标
+        driveText = system->drive + "（" + system->fileSystem + "，" +
+            (system->volumeLabel.empty() ? std::string("无卷标") : "卷标 " + system->volumeLabel) + "）";
     }
 
     char percentBuffer[32] = {};
@@ -612,7 +614,7 @@ Page systemPage(const sysinfo::CheckupReport& report)
     ));
     basic.fields.push_back(makeInfo("Lab_OsBit", "", "系统位宽:"));
     basic.fields.push_back(makeInfo("Lab_OsBitv", "系统位宽", arch));
-    basic.fields.push_back(makeInfo("Lab_Osdrives", "", "系统目录:"));
+    basic.fields.push_back(makeInfo("Lab_Osdrives", "", "系统盘:"));
     basic.fields.push_back(makeInfo("Lab_Osdrivesv", "系统分区", driveText));
     basic.fields.push_back(makeInfo("Lab_OsUser", "", "当前用户:"));
     basic.fields.push_back(makeInfo("Lab_OsUserv", "当前用户", currentUser()));
@@ -620,7 +622,7 @@ Page systemPage(const sysinfo::CheckupReport& report)
     basic.fields.push_back(makeInfo("Lab_RunEnvironv", "运行环境", runEnvironment()));
     basic.fields.push_back(makeInfo("Lab_Osusesize", "", "使用容量:"));
     basic.fields.push_back(makeInfo("Lab_Osusesizev", "使用容量", usedText));
-    basic.fields.push_back(makeInfo("Lab_OsRelativesize", "", "相对容量:"));
+    basic.fields.push_back(makeInfo("Lab_OsRelativesize", "", "已用占比:"));
     basic.fields.push_back(makeInfo("Lab_OsRelativesizev", "相对容量", percentBuffer));
     basic.fields.push_back(makeInfo("Lab_SysprepSupport", "", "封装支持:"));
     {
@@ -641,6 +643,58 @@ Page systemPage(const sysinfo::CheckupReport& report)
     checkup.fields.push_back(makeInfo("Btn_ScanTip1", "", "立即体检，检测系统封装环境"));
     checkup.fields.push_back(makeInfo("Btn_ScanTip2", "", "全面检测系统设置和封装必备文件，提高封装成功率"));
     checkup.fields.push_back(makeButton("Btn_Scan", "封装体检", "scan", "重跑 M2 的采集，等价于 --checkup"));
+    // 体检结果就地列出来：SC 这里是 Pan_Scan 里的一片空白（扫完才铺结果），
+    // 我们不在体检时插一片空洞 —— 直接把已采到的命中项摆上去，用户点开页面
+    // 就能看到「有没有阻塞、卡在哪一项」，不用再去翻日志。
+    {
+        std::vector<std::vector<std::string>> rows;
+        int critical = 0;
+        int warning = 0;
+        int skipped = 0;
+        for (const sysinfo::Check& check : report.checks)
+        {
+            if (!check.evaluated)
+            {
+                ++skipped;
+                rows.push_back({"未检查", check.title, check.message});
+                continue;
+            }
+            if (!check.detected)
+            {
+                continue;
+            }
+            const std::string level =
+                check.severity == "critical" ? "阻塞" : (check.severity == "warning" ? "提示" : "说明");
+            if (check.severity == "critical")
+            {
+                ++critical;
+            }
+            else if (check.severity == "warning")
+            {
+                ++warning;
+            }
+            rows.push_back({level, check.title, check.message});
+        }
+        if (rows.empty())
+        {
+            rows.push_back({"正常", "未发现阻塞项", "系统处于可封装状态"});
+        }
+        Field outcomes = makeList(
+            "Lv_ScanOut",
+            "体检结果",
+            std::vector<std::string>{"级别", "项目", "说明"},
+            std::move(rows),
+            "阻塞 " + std::to_string(critical) + " 项 / 提示 " + std::to_string(warning) + " 项 / 未检查 " +
+                std::to_string(skipped) + " 项"
+        );
+        // 图纸里这块是 Pan_Scan 的内容区，扫完才铺结果；这里直接给定坐标，
+        // 免得它被当成「图纸没有的新字段」挪到页面下方的扩展区。
+        outcomes.x = 16;
+        outcomes.y = 205;
+        outcomes.width = 454;
+        outcomes.height = 136;
+        checkup.fields.push_back(std::move(outcomes));
+    }
     page.groups.push_back(std::move(checkup));
 
     // DFM: Gb_SRS『导入磁盘控制器驱动』——对应 M6 的 --inject-drivers 两种模式
@@ -2038,9 +2092,9 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
             "Lab_SysprepSupport", "Lab_SysprepSupportv",
             "Btn_ScanTip1",       "Btn_ScanTip2",
             "Pic_Scan",           "Btn_Scan",
-            "RB_LoadSCsrs",       "RB_Loaddiy",
-            "Cb_osDrives",        "Ed_Loaddiy",
-            "Btn_PEloadsrs",
+            "Lv_ScanOut",         "RB_LoadSCsrs",
+            "RB_Loaddiy",         "Cb_osDrives",
+            "Ed_Loaddiy",         "Btn_PEloadsrs",
         };
     }
     if (pageId == "target")

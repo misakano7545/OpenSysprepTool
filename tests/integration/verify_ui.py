@@ -325,8 +325,11 @@ def main(argv: list[str]) -> int:
             ("下拉可选中: ", 9),
             ("编辑框往返一致: ", 15),
             ("按钮已点击: ", 5),
-            ("进度条可读写: ", 3),
-            ("列表行数与模型一致: ", 1),
+            # 运行页两条（Pro_Total / Pro_Task）。完成页的 Pro_End 默认 visible=false ——
+            # 它在图纸上与「关机/重启」两个按钮叠着，显示出来等于从按钮背后穿过，
+            # 所以冒烟按模型跳过隐藏控件，能驱动的是 2 个。
+            ("进度条可读写: ", 2),
+            ("列表行数与模型一致: ", 2),
         ]:
             count = lines.count(marker)
             check(f"控件响应证据「{marker.strip()}」>= {expected_min} 条", count >= expected_min, str(count))
@@ -336,15 +339,16 @@ def main(argv: list[str]) -> int:
     section("按 SC 的 DFM 坐标摆放（运行 / 完成 / 目标系统）")
     lines = report.get("lines", [])
     placed = [line for line in lines if "控件按图纸坐标摆放" in line]
-    # 七个页面都按 DFM 摆：母盘系统 27 + 目标系统 35 + 计划任务 16 + 部署过程 16 +
-    # 封装过程 21 + 运行 5 + 完成 8 = 128（红线项不在内）。
+    # 七个页面都按 DFM 摆：母盘系统 28 + 目标系统 35 + 计划任务 16 + 部署过程 16 +
+    # 封装过程 21 + 运行 5 + 完成 9 = 130（红线项不在内）。
     # 计划任务多出的 1 = Btn_DelTask；部署过程多出的 4 = Btn_DeployRun + Lab_DeployTip
-    # + Lab_DeployResolution + Lab_DeployMul —— 都是「图纸上有位置、模型原本没建」
-    # 或用户走不通时补的入口与标签，坐标由页面函数给。
-    check("坐标核对覆盖 128 个控件（七个页面）", len(placed) == 128, f"{len(placed)} 条")
+    # + Lab_DeployResolution + Lab_DeployMul；母盘系统多出的 1 = Lv_ScanOut（体检结果表）；
+    # 完成页多出的 1 = Btn_Back —— 都是「图纸上有位置、模型原本没建」或用户走不通时
+    # 补的入口与标签，坐标由页面函数给。
+    check("坐标核对覆盖 130 个控件（七个页面）", len(placed) == 130, f"{len(placed)} 条")
     # 逐页都要有核对记录，防止某一页悄悄退回自动排列
-    for page_name, expected in (("母盘系统", 27), ("目标系统", 35), ("计划任务", 16),
-                                ("部署过程", 16), ("封装过程", 21), ("运行", 5), ("完成", 8)):
+    for page_name, expected in (("母盘系统", 28), ("目标系统", 35), ("计划任务", 16),
+                                ("部署过程", 16), ("封装过程", 21), ("运行", 5), ("完成", 9)):
         pages = [p for p in report.get("pages", []) if p.get("title") == page_name]
         if not pages:
             check(f"报告里有 {page_name} 页", False)

@@ -26,24 +26,32 @@ namespace osp::ui::skin {
 
 // ---------------------------------------------------------------- 调色板
 
+// 取值来源：参考图（Easy Sysprep v4.3）逐像素取样，不是凭感觉调的。
+// 顶栏渐变 (152,180,208) → (185,209,234)；顶栏按钮字形 (83,86,102)；
+// 关闭钮底 (186,74,51)；分组框边线 (213,223,229)；底栏按钮边框 (112,112,112)。
 struct Palette
 {
-    COLORREF pageBg;      // 页面内容区（白）
-    COLORREF chromeBg;    // 外壳：导航区与页脚
-    COLORREF chromeLine;  // 外壳下边线
+    COLORREF pageBg;      // 页面/侧栏/底栏底色（白）
     COLORREF groupBorder; // 分组框边线
-    COLORREF groupTitle;  // 分组框标题
+    COLORREF groupTitle;  // 分组框标题（近黑）
     COLORREF text;        // 正文
     COLORREF textDim;     // 次要说明
     COLORREF textOnAccent;
     COLORREF accent; // 主色
     COLORREF accentDown;
-    COLORREF controlBg; // 输入框底
-    COLORREF controlBorder;
-    COLORREF controlLine; // 控件内部分隔线
-    COLORREF separator;   // 分隔线
-    COLORREF navIdle;     // 导航按钮未选中底
-    COLORREF navActive;   // 导航按钮选中底
+    COLORREF controlBg;     // 输入框底
+    COLORREF controlBorder; // 输入框/按钮 1px 边线（参考图是深灰）
+    COLORREF controlLine;   // 控件内部分隔线
+    COLORREF separator;     // 分隔线
+    COLORREF captionTop;    // 顶栏渐变起色
+    COLORREF captionBottom; // 顶栏渐变止色
+    COLORREF captionGlow;   // 顶栏底部亮边
+    COLORREF captionText;   // 顶栏标题
+    COLORREF captionGlyph;  // 顶栏按钮字形
+    COLORREF captionClose;  // 关闭钮底
+    COLORREF navHover;      // 功能项悬停底
+    COLORREF navActiveBg;   // 功能项选中底
+    COLORREF navGlyph;      // 功能项图标
     COLORREF success;
     COLORREF danger;
 };
@@ -92,8 +100,19 @@ void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked)
 // 进度条（0..100）
 void paintProgress(HDC dc, const RECT& box, int percent);
 
-// 导航按钮：glyph 是占位图形编号（自绘，不使用 SC 的图标）
-void paintNavButton(HDC dc, const RECT& box, const std::wstring& text, int glyph, bool active);
+// 导航项：图标在左、文字在右（参考图左侧功能列的行样式）
+void paintNavItem(HDC dc, const RECT& box, const std::wstring& text, int glyph, bool active, bool hot);
+
+// 自绘顶栏：渐变 + 左侧图标 + 标题 + 右侧三枚窗口按钮。
+// box 是整窗坐标下的顶栏矩形（宽 = 整窗宽，高 = 非客户区顶条高）。
+void paintCaption(HDC dc, const RECT& box, const std::wstring& title);
+
+// 顶栏按钮命中：pt 用顶栏自身坐标（即整窗坐标去掉顶栏偏移）。
+// 返回 0 = 最小化、1 = 最大化/还原、2 = 关闭、-1 = 不在按钮上。
+int captionButtonIndex(const RECT& box, POINT pt);
+
+// 顶栏按钮矩形（整窗坐标）。index 同 captionButtonIndex。
+RECT captionButtonRect(const RECT& box, int index);
 
 // ---------------------------------------------------------------- 悬停跟踪
 
@@ -125,6 +144,7 @@ enum class PaintRole
     Radio,         // 单选框
     Separator,     // 1px 竖线
     NavButton,     // 外壳导航按钮；param = 占位图形编号
+    Status,        // 底栏状态文本：次要色，避免被读成第五个按钮
 };
 
 void attachPaint(HWND control, PaintRole role, int param = 0);
