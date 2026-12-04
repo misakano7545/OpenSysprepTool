@@ -11,6 +11,7 @@ add_executable(osp_unit_tests
   test_dism.cpp
   test_srsinject.cpp
   test_sysprep.cpp
+  test_pipeline.cpp
   test_ui.cpp
   test_regio.cpp
   test_prepare.cpp

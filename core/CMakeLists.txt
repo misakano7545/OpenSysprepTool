@@ -22,6 +22,8 @@ add_library(osp_core STATIC
   # M9 新增：注册表 RAII 与封装前设置应用
   regio/regio.cpp
   prepare/prepare.cpp
+  # 封装全流程编排（体检 → 设置 → 应答文件 → sysprep → 取证）
+  pipeline/pipeline.cpp
   # M10 新增：OEM 信息识别（读 BIOS 标识 + 导入 SC 的 nt6/nt5.ini）
   oem/oem.cpp
   # M10 新增：SC 自带的系统优化表（27 条原始数据）

@@ -15,6 +15,7 @@
 // 两者在冒烟（powerActionsDryRun）下都只记意图、不执行。
 
 #include "deploy_runner.hpp"
+#include "pack_runner.hpp"
 #include "popups.hpp"
 #include "skin.hpp"
 #include "tmffun.hpp"
@@ -220,6 +221,9 @@ constexpr UINT kMsgDeployFinish = WM_APP + 12;
 // 重建页面必须**延后**到按钮消息处理完之后：直接同步重建会把正在派发消息的那个
 // 按钮自己 DestroyWindow 掉，控件窗口过程随后在已释放的内存上继续跑（偶发段错误）。
 constexpr UINT kMsgRebuildPages = WM_APP + 13;
+// 封装线程 -> 界面线程（同部署：回调里 new，界面线程 delete）
+constexpr UINT kMsgPackProgress = WM_APP + 21;
+constexpr UINT kMsgPackFinish = WM_APP + 22;
 
 // 把窗口（含所有层级的子控件）画到 dc。
 //
@@ -336,6 +340,10 @@ public:
 
     long long messageCount = 0; // 处理过的消息数，供冒烟测试确认消息循环真的在跑
 
+    // 全流程封装（SC 的「开始封装」）：体检 → 设置 → 应答文件 → sysprep
+    PackRunner packRunner;
+    bool packStarted = false;
+
     // 部署（运行页 / 完成页）
     DeployRunner deployRunner;
     bool deployStarted = false; // 本次会话是否跑过部署
@@ -361,6 +369,8 @@ public:
     MESSAGE_HANDLER(kMsgDeployProgress, OnDeployProgress)
     MESSAGE_HANDLER(kMsgDeployFinish, OnDeployFinish)
     MESSAGE_HANDLER(kMsgRebuildPages, OnRebuildPages)
+    MESSAGE_HANDLER(kMsgPackProgress, OnPackProgress)
+    MESSAGE_HANDLER(kMsgPackFinish, OnPackFinish)
     MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
     MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnCtlColorStatic)
     MESSAGE_HANDLER(WM_NCPAINT, OnNcPaint)
@@ -485,6 +495,8 @@ public:
     LRESULT OnDoneTimer(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnDeployProgress(UINT, WPARAM, LPARAM, BOOL&);
     LRESULT OnDeployFinish(UINT, WPARAM, LPARAM, BOOL&);
+    LRESULT OnPackProgress(UINT, WPARAM, LPARAM, BOOL&);
+    LRESULT OnPackFinish(UINT, WPARAM, LPARAM, BOOL&);
 
     void rebuildPages();
     void handleAction(const std::string& action, const std::string& controlId);
@@ -498,6 +510,8 @@ public:
 
     // 运行部署：把当前配置生成运行计划，拉起同目录的 osptd，进度进「运行」页
     bool startDeployment(std::string& error);
+    // 开始封装：在工作线程里跑全流程，进度走状态栏
+    bool startPacking(std::string& error);
     // 切换页面并刷新（导航按钮与页面面板一起动）
     void showPage(const std::string& pageId);
     // 按页序号切换：0..4 走导航按钮，5/6（运行/完成）直接切面板
@@ -2196,14 +2210,17 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
     }
     else if (action == "sysprepRun")
     {
-        // 本文件顶部的约定：界面按钮不启动 sysprep（冒烟会点一遍全部按钮）。
-        // 但「开始封装」原本只 ++ 计数、界面毫无反应，用户会以为程序坏了。
-        // 这里改成当场跑一遍封装前检查（只读，不启动任何进程），把结果、
-        // 阻塞项和可粘贴的命令行一起交给用户。
+        // 「开始封装」= SC 的 Btn_Syspreprun：点一下就从体检跑到关机。
+        // 冒烟会点一遍所有按钮，而封装不可逆，所以冒烟态只记录意图、绝不真跑。
         ++sysprepRunCount;
         if (powerActionsDryRun)
         {
-            setStatus("（冒烟）封装意图已记录，未执行封装前检查");
+            setStatus("（冒烟）封装意图已记录，未执行封装");
+            return;
+        }
+        if (packRunner.running())
+        {
+            setStatus("封装正在进行，请等待完成");
             return;
         }
 
@@ -2215,54 +2232,51 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
             }
         }
 
-        osp::sysprep::Options options;
-        options.afterAction = cfg.sysprep.afterAction.empty() ? "quit" : cfg.sysprep.afterAction;
-        options.generalize = cfg.sysprep.generateNewSid;
-        const osp::sysprep::Report report = osp::sysprep::plan(options);
+        // 先算一遍再做一次确认。直接点下去就开跑，等于把「不可逆」这件事当没写。
+        osp::pipeline::Options options;
+        options.cfg = cfg;
+        const osp::pipeline::Report preview = osp::pipeline::plan(options);
 
-        std::string text = "封装前检查结果（只检查，不会真的封装）\n\n";
-        text += report.programExists ? "sysprep.exe：" + report.program + "\n"
-                                     : "sysprep.exe：未找到，本机无法封装\n";
-        text += "将要执行的命令：\n  " + report.commandLine + "\n\n";
-
-        if (report.blockers.empty())
+        if (preview.blocked)
         {
-            text += "阻塞项：无\n";
-        }
-        else
-        {
-            text += "阻塞项（必须先解决，" + std::to_string(report.blockers.size()) + " 项）：\n";
-            for (const std::string& blocker : report.blockers)
+            std::string text =
+                "现在有 " + std::to_string(preview.blockers.size()) + " 项阻塞，封装不会开始：\n\n";
+            for (const std::string& blocker : preview.blockers)
             {
                 text += "  · " + blocker + "\n";
             }
+            text += "\n处理完再点「开始封装」。";
+            osp::ui::showMessageDialog(m_hWnd, text, osp::ui::MessageKind::Info);
+            setStatus("封装前检查未通过，未执行封装");
+            return;
         }
-        if (!report.warnings.empty())
+
+        int willRun = 0;
+        for (const osp::pipeline::Stage& stage : preview.stages)
         {
-            text += "提示（" + std::to_string(report.warnings.size()) + " 项）：\n";
-            for (const std::string& warning : report.warnings)
+            if (stage.state == osp::pipeline::StageState::Pending)
             {
-                text += "  · " + warning + "\n";
+                ++willRun;
             }
         }
 
-        // 真正封装的入口只有命令行这一条，必须把它给成能直接粘贴的形式
-        std::string command = "ospt.exe --sysprep --execute";
-        if (!options.afterAction.empty() && options.afterAction != "quit")
+        std::string text = "即将开始封装：将执行 " + std::to_string(willRun) +
+            " 步，然后调用系统 sysprep 通用化。\n\n命令行：\n  " + preview.commandLine +
+            "\n\n封装会重置系统并关机，且不可撤销。确定现在开始吗？";
+        if (!osp::ui::showMessageDialog(m_hWnd, text, osp::ui::MessageKind::Confirm).confirmed)
         {
-            command += " --after " + options.afterAction;
+            setStatus("已取消封装");
+            return;
         }
-        if (!options.generalize)
-        {
-            command += " --no-generalize";
-        }
-        text += "\n要真正开始封装，用管理员命令提示符执行：\n  " + command + "\n";
-        text += "（这条命令已复制到剪贴板）\n";
-        text += "\n注意：封装会重置系统，执行前请先保存所有工作。";
 
-        copyTextToClipboard(command);
-        osp::ui::showMessageDialog(m_hWnd, text, osp::ui::MessageKind::Info);
-        setStatus("封装前检查完成（未执行封装）");
+        std::string error;
+        if (!startPacking(error))
+        {
+            osp::ui::showMessageDialog(m_hWnd, "封装没能开始：" + error, osp::ui::MessageKind::Info);
+            setStatus("封装没能开始");
+            return;
+        }
+        setStatus("正在封装…");
     }
     else if (action == "delTask")
     {
@@ -2566,6 +2580,126 @@ std::wstring directoryOfSelf()
     std::wstring full(path, length);
     const std::size_t slash = full.find_last_of(L"\\/");
     return slash == std::wstring::npos ? std::wstring() : full.substr(0, slash + 1);
+}
+
+// ---------------------------------------------------------------- 开始封装
+
+namespace {
+
+// %TEMP% 的 UTF-8 路径（回滚日志落在那里：封装成功它就无关了，失败时要用它退改动）
+std::string osptTempDirUtf8()
+{
+    wchar_t buffer[MAX_PATH] = {};
+    const DWORD length = ::GetTempPathW(MAX_PATH, buffer);
+    if (length == 0 || length >= MAX_PATH)
+    {
+        return std::string();
+    }
+    const int size =
+        ::WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(length), nullptr, 0, nullptr, nullptr);
+    if (size <= 0)
+    {
+        return std::string();
+    }
+    std::string text(static_cast<std::size_t>(size), 0);
+    ::WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(length), text.data(), size, nullptr, nullptr);
+    // 92 == '\'：不用反斜杠字面量，省得在不同工具链写文件时被多层转义吃掉
+    const char backslash = static_cast<char>(92);
+    while (!text.empty() && (text.back() == backslash || text.back() == '/'))
+    {
+        text.pop_back();
+    }
+    return text;
+}
+
+} // namespace
+
+bool MainFrame::startPacking(std::string& error)
+{
+    osp::pipeline::Options options;
+    options.cfg = cfg;
+
+    const std::string tempDir = osptTempDirUtf8();
+    if (!tempDir.empty())
+    {
+        options.journalPath = tempDir + "/ospt-journal.json";
+    }
+
+    // 回调都在工作线程里：这里只 PostMessage，不碰任何控件
+    packRunner.setProgressCallback([this](const osp::pipeline::Stage& stage) {
+        ::PostMessageW(
+            m_hWnd, kMsgPackProgress, 0, reinterpret_cast<LPARAM>(new osp::pipeline::Stage(stage))
+        );
+    });
+    packRunner.setFinishCallback([this](const osp::pipeline::Report& report) {
+        ::PostMessageW(
+            m_hWnd, kMsgPackFinish, 0, reinterpret_cast<LPARAM>(new osp::pipeline::Report(report))
+        );
+    });
+
+    if (!packRunner.start(options, error))
+    {
+        return false;
+    }
+    packStarted = true;
+    return true;
+}
+
+// 封装进度：状态栏一行一句话（SC 也是主界面刷这条，不另开窗口）
+LRESULT MainFrame::OnPackProgress(UINT, WPARAM, LPARAM lParam, BOOL&)
+{
+    std::unique_ptr<osp::pipeline::Stage> stage(reinterpret_cast<osp::pipeline::Stage*>(lParam));
+    if (!stage)
+    {
+        return 0;
+    }
+    std::string text = "工序 " + std::to_string(stage->index) + "/13 " + stage->title;
+    if (stage->state == osp::pipeline::StageState::Ok)
+    {
+        text += "  —— 完成";
+    }
+    else if (stage->state == osp::pipeline::StageState::Skipped)
+    {
+        text += "  —— 跳过";
+    }
+    else if (stage->state == osp::pipeline::StageState::Failed)
+    {
+        text += "  —— 失败";
+    }
+    setStatus(text);
+    return 0;
+}
+
+LRESULT MainFrame::OnPackFinish(UINT, WPARAM, LPARAM lParam, BOOL&)
+{
+    std::unique_ptr<osp::pipeline::Report> report(reinterpret_cast<osp::pipeline::Report*>(lParam));
+    if (!report)
+    {
+        return 0;
+    }
+    packStarted = false;
+
+    if (report->ok)
+    {
+        // 成功后 sysprep 自己会关机（/shutdown）；这里把结果落到完成页，
+        // 来不及看见也不要紧，成功标记已经在盘上了。
+        setStatus("封装成功，系统即将关机");
+        enterDonePage(true, std::string());
+        return 0;
+    }
+
+    std::string reason = report->error;
+    if (reason.empty() && report->blocked)
+    {
+        reason = "存在 " + std::to_string(report->blockers.size()) + " 项阻塞";
+    }
+    if (reason.empty())
+    {
+        reason = "sysprep 未生成成功标记";
+    }
+    setStatus("封装失败：" + reason);
+    enterDonePage(false, reason);
+    return 0;
 }
 
 // ---------------------------------------------------------------- 运行部署

@@ -1,0 +1,116 @@
+#pragma once
+
+// 封装全流程编排（「点一下，从体检跑到关机」）
+//
+// 为什么需要这一层：在此之前 sysprep::run() 只是「调一次 sysprep.exe」，
+// 体检、封装前设置、应答文件、结果取证是四件互不相干的事，得人工按顺序敲四条命令。
+// SC 的形态是点一次「开始封装」，它自己把这串跑完并关机。本模块补的就是这条链。
+//
+// 与 SC 13 步工序的关系：
+//   工序表仍然只有 sysprep::sequence() 一份（序号/文案/SC 键名与对照文档逐行对齐），
+//   本模块按 id 给每一步挂一个执行器。没有等价实现或属高风险改写的步，一律标
+//   Skipped 并写明理由，绝不假装执行过。
+//
+// 闸门只有三道，且都不许绕过（--force 只跳过「阻塞项」这一条）：
+//   1. 体检的 critical 项非空 → 拒绝执行（UNDEPLOYABLE / 缺必需文件 / 非管理员…）
+//   2. 封装前设置的 blockers 非空 → 拒绝执行
+//   3. 应答文件生成失败 → 拒绝执行（没有应答文件的封装等于白封）
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "core/config.hpp"
+#include "core/prepare.hpp"
+#include "core/sysinfo.hpp"
+#include "core/sysprep.hpp"
+
+namespace osp::pipeline {
+
+enum class StageState
+{
+    Pending,
+    Running,
+    Ok,
+    Skipped,
+    Failed,
+};
+
+const char* stageStateId(StageState state);
+const char* stageStateText(StageState state);
+
+struct Stage
+{
+    int index = 0;      // SC 工序号 1..13
+    std::string id;     // sysprep::sequence() 的稳定标识
+    std::string title;  // SC 进度文案
+    std::string scWord; // SC 语言文件里的键名
+    StageState state = StageState::Pending;
+    std::string detail;             // 一句话结果（跳过原因 / 动作条数 / 失败原因）
+    std::vector<std::string> lines; // 子步骤日志，失败时用于定位
+};
+
+struct Options
+{
+    config::Config cfg;
+    bool force = false;       // 有阻塞项也照跑（危险，仅供明确知情时使用）
+    bool skipCheckup = false; // 跳过现场体检（单测用；界面永远不跳过）
+    bool oobe = true;         // false = /audit，封装后仍可登录核对
+    std::string image;        // 可选：离线目标根（用于 KB4474419 检查）
+
+    // 应答文件的交付位置。空 = <SystemRoot>\Panther\unattend.xml。
+    // 无论这里填什么，都会同时在 %TEMP% 里留一份并把它交给 /unattend:（与 SC 同构：
+    // SC 先写 %LOCALAPPDATA%\Temp\ScSysprep.xml，再复制到 %windir%\Panther）。
+    std::string unattendPath;
+    std::string journalPath; // 封装前设置的回滚日志，空 = 不写
+    // 结果 JSON 的落盘位置。**在调 sysprep 之前就会写一份**：
+    // 封装成功会立刻关机，进程可能来不及返回，那一刻的进度与命令行就是唯一证据。
+    std::string reportPath;
+
+    // 封装后动作：空 = 取 cfg.sysprep.afterAction；仍为空 = shutdown
+    std::string afterAction;
+
+    // 单测注入：非空时用它代替真实 sysprep.exe（避免测试机上真的把系统封了）
+    std::string sysprepProgram;
+    // 单测注入：用给定体检结果代替现场采集
+    bool hasInjectedChecks = false;
+    std::vector<sysinfo::Check> injectedChecks;
+};
+
+struct Report
+{
+    bool ok = false;
+    bool blocked = false;
+    bool dryRun = true;
+    std::string error;
+
+    std::vector<Stage> stages;
+    std::vector<std::string> blockers;
+    std::vector<std::string> warnings;
+
+    std::string unattendPath; // 交给 /unattend: 的那份（%TEMP% 下）
+    std::string pantherPath;  // %SystemRoot%\Panther 下的副本
+    std::string commandLine;
+
+    sysinfo::CheckupReport checkup;
+    prepare::Plan preparePlan;
+    prepare::ExecResult prepareResult;
+    sysprep::RunResult sysprep;
+    std::string journalPath;
+};
+
+using ProgressFn = std::function<void(const Stage&)>;
+
+// 只计算：跑体检、算封装前设置、生成应答文件文本、拼命令行，不改任何东西。
+Report plan(const Options& options);
+
+// 真跑。onStage 在每个阶段开始/结束时触发（在工作线程里，调用方负责转线程）。
+Report run(const Options& options, const ProgressFn& onStage = ProgressFn());
+
+std::string toJson(const Report& report);
+std::string textReport(const Report& report);
+
+// 给界面用的一段话：哪一步做了什么、卡在哪
+std::string toSummaryText(const Report& report);
+
+} // namespace osp::pipeline

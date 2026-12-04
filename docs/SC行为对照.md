@@ -490,3 +490,79 @@ SC 的 `unattend.xml` 在 `Microsoft-Windows-Shell-Setup@specialize` 里写死
 
 > 同类的另两处偏离在 §9.5 里（`RegisteredOrganization` 取用户值而不是写死
 > `SysCeo.com`；`CopyProfile` 照 SC 恒为 true）。
+
+---
+
+## 十一、全流程编排：一条命令从体检跑到结束
+
+SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完，然后关机」。
+在补齐这一层之前，本工具只有零散的四个入口（体检 / 封装前设置 / 生成应答文件 /
+调 sysprep），要人工按顺序敲。现在 `core/pipeline` 把这条链串成一条，
+界面上的「开始封装」与 `ospt --pack` 走的是**同一份代码**。
+
+### 11.1 闸门（三道，`--force` 只能跳过第一条）
+
+| # | 闸门 | 判据 | 不通过时 |
+|---|---|---|---|
+| 1 | 系统体检 | `sysinfo::blockingChecks()` 非空（critical 且命中） | 列出每条阻塞与处理建议，一步都不执行 |
+| 2 | 封装前设置 | `prepare::Plan::blockers` 非空 | 同上 |
+| 3 | 应答文件 | `unattend::generate()` 失败（如计算机名为空） | 同上 |
+
+> 体检那条**不再**由 `sysprep::plan()` 另算一遍：`ImageState=UNDEPLOYABLE` 这类判定
+> 只在一个地方产生，否则同一件事会在阻塞项里出现两遍（§10 里踩过这个坑）。
+
+### 11.2 13 步挂执行器
+
+| 工序 | 执行器 | 说明 |
+|---:|---|---|
+| 1 改 IDE 控制器 | 跳过 | 高风险改写，改存储控制器失败会留下无法引导的系统 |
+| 2 卸载驱动 | `prepare` 里的 `sysprep.uninstallDriver.*` | 配置未开启则跳过 |
+| 3 改电源模式 | 跳过 | 同上（HAL/ACPI） |
+| 4 写应答文件 | 本模块直接写 | 先 `%TEMP%\OsptSysprep.xml`，再复制到 `%Windows%\Panther\unattend.xml` |
+| 5 写封装文件 | 跳过 | SC 往系统里铺的是它自己的语言包与 AppPatch 组件，属私货，不提供等价物 |
+| 6 清 DllCache | 跳过 | 高风险：清了必须在部署阶段还原，否则目标机缺文件 |
+| 7 系统配置 | `prepare` 的五个组 | 系统信息 / 系统优化 / 首次进桌面 / 部署设置 / OEM |
+| 8 执行 sysprep | `sysprep::run()` | 判定只看 `Sysprep_succeeded.tag`，退出码 0 但没 tag 算失败 |
+| 9 清 HAL | 跳过 | 删 `Enum\*_HAL` 键属破坏性改写 |
+| 10 加载 SRS | 跳过 | 属离线注入（`--inject-drivers --srs`），不属于在线封装流程 |
+| 11 调整系统驱动 | 跳过 | SC 调的是它自己驱动包里的驱动，我们没有驱动包 |
+| 12 加载部署组件 | 跳过 | 部署件由 `--deploy-smoke-test` / 部署流程铺设 |
+| 13 清理临时文件 | `prepare` 的 `封装前清理` 与 `sysprep.cleanTemp.*` | 配置未开启则跳过 |
+
+**每条跳过的都带具体理由**，不是「跳过」两个字 —— `test_pipeline.cpp` 专门断言
+`detail` 不能等于兜底文案。工序列仍然只有 `sysprep::sequence()` 一份，
+序号 / 文案 / SC 键名与 §一 逐行对齐，防止出现「两张表各说各话」。
+
+### 11.3 工序 8 之前必须先落盘
+
+通用化成功后系统立刻关机或重启，本进程可能根本没机会返回。所以调 sysprep 之前
+先把「到这一步为止」的完整报告写到 `--report` 指定的位置；界面里同时把回滚日志
+（`%TEMP%\ospt-journal.json`）写出去 —— 万一封装失败，工序 7 改过的注册表还能退。
+
+### 11.4 实测记录（2026-12-04，Win10 22H2 guest）
+
+| 变体 | 命令行 | 结果 |
+|---|---|---|
+| 不带 `/generalize`（`--audit --after quit`） | `"sysprep.exe" /audit /quit /quiet /unattend:"...\OsptSysprep.xml"` | **成功**：退出码 0、写出 `Sysprep_succeeded.tag`、报告 `ok=true`，4/7/8/13 四步完成 |
+| 带 `/generalize`（默认） | `"sysprep.exe" /generalize /audit /quit /quiet /unattend:...` | **失败在 Windows 侧**，见下 |
+
+带 `/generalize` 那次 `setuperr.log` 的根因（原样摘录）：
+
+```
+SYSPRP Package Microsoft.BingSearch_1.1.33.0_x64__8wekyb3d8bbwe was installed for a user,
+       but not provisioned for all users. This package will not function properly in the sysprep image.
+SYSPRP Failed to remove apps for the current user: 0x80073cf2.
+SYSPRP RunPlatformActions:Failed while validating Sysprep session actions; dwRet = 0x3cf2
+```
+
+查下来是这台 VM 自己的 Appx 预置库已经空了 ——
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\ProvisionedPackages`
+**整个键不存在**（正常 Win10 上它有一大批条目）。这台机器此前已被 SC 封装过三次，
+预置状态没退回来。`sysprep /generalize` 在这种机器上一定过不了 Appx 校验，
+与哪个工具去调它无关 —— SC 在这里会报同一句话。
+
+本工具在这里的做法是**如实报出**：工序 8 判失败、`RESULT: FAILED`、
+把 `setuperr.log` 末 20 行贴进报告与界面。没有伪造 tag，也没有把失败说成成功。
+
+> 这一条是环境缺陷而不是代码缺陷，但要靠一次干净映像上的复跑来彻底销账：
+> 在没走过 OOBE 的母盘上重跑 `--pack --execute`，`/generalize` 才会通过。

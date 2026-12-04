@@ -33,6 +33,8 @@ int runOemDetect(int argc, char** argv);
 int runImportOem(int argc, char** argv);
 int runRepair(int argc, char** argv);
 int runRollbackCommandLine(int argc, char** argv);
+// 定义在 cli_pack.cpp（封装全流程编排）
+int runPackCommandLine(int argc, char** argv);
 int runPrepareSelfTest();
 
 } // namespace osp::host
@@ -238,6 +240,8 @@ void printUsage()
     std::printf("  ospt --sysprep --sequence                          打印对标 SC 的 13 步工序与缺口\n");
     std::printf("  ospt --sysprep --execute [--no-generalize] [--mirror <目录>]\n");
     std::printf("                                                    结果镜像到宿主可读目录（共享文件夹）\n");
+    std::printf("  ospt --pack <cfg.json> [--dry-run|--execute] [--after quit|reboot|shutdown]\n");
+    std::printf("                                                    全流程封装：体检 → 设置 → 应答文件 → sysprep\n");
     std::printf("  ospt --prepare <cfg.json> [--dry-run|--execute] [--report <json>] [--journal <json>]\n");
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");
     std::printf("  ospt --rollback <journal.json> [--dry-run|--execute]  回滚封装前设置\n");
@@ -1405,7 +1409,7 @@ int main(int argc, char** argv)
     }
     const bool operation = argc >= 2 &&
         (std::strcmp(argv[1], "--inject-drivers") == 0 || std::strcmp(argv[1], "--sysprep") == 0 ||
-         std::strcmp(argv[1], "--execute") == 0);
+         std::strcmp(argv[1], "--pack") == 0 || std::strcmp(argv[1], "--execute") == 0);
     const bool prepareOperation = argc >= 2 &&
         (std::strcmp(argv[1], "--prepare") == 0 || std::strcmp(argv[1], "--rollback") == 0 ||
          std::strcmp(argv[1], "--repair") == 0);
@@ -1517,6 +1521,11 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--sysprep") == 0)
     {
         return runSysprep(argc, argv);
+    }
+
+    if (std::strcmp(arg, "--pack") == 0)
+    {
+        return osp::host::runPackCommandLine(argc - 1, argv + 1);
     }
 
     if (std::strcmp(arg, "--prepare") == 0)

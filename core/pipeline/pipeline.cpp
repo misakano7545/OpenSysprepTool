@@ -1,0 +1,900 @@
+#include "core/pipeline.hpp"
+
+#include "core/unattend.hpp"
+#include "core/win7.hpp"
+
+// NOMINMAX：windows.h 的 min/max 宏会把 std::min/std::max 和 nlohmann 里的同名
+// 模板一起吃掉，编译期报一堆看不懂的错。
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <system_error>
+
+#include <nlohmann/json.hpp>
+
+namespace osp::pipeline {
+namespace {
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+// ---------------------------------------------------------------- 字符串与路径
+
+std::wstring toWide(const std::string& text)
+{
+    if (text.empty())
+    {
+        return std::wstring();
+    }
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    if (size <= 0)
+    {
+        return std::wstring();
+    }
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), wide.data(), size);
+    return wide;
+}
+
+std::string toUtf8(const std::wstring& text)
+{
+    if (text.empty())
+    {
+        return std::string();
+    }
+    const int size = WideCharToMultiByte(
+        CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr
+    );
+    if (size <= 0)
+    {
+        return std::string();
+    }
+    std::string utf8(static_cast<std::size_t>(size), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), size, nullptr, nullptr
+    );
+    return utf8;
+}
+
+std::string joinPath(const std::string& left, const std::string& right)
+{
+    if (left.empty())
+    {
+        return right;
+    }
+    if (right.empty())
+    {
+        return left;
+    }
+    const bool leftSep = left.back() == '\\' || left.back() == '/';
+    const bool rightSep = right.front() == '\\' || right.front() == '/';
+    if (leftSep && rightSep)
+    {
+        return left + right.substr(1);
+    }
+    if (leftSep || rightSep)
+    {
+        return left + right;
+    }
+    return left + "\\" + right;
+}
+
+// 系统目录。用 GetSystemWindowsDirectoryW 而不是读 %windir%：
+// 32 位进程在 64 位系统上访问 System32 会被重定向到 SysWOW64，而 Sysprep 只在 System32 下。
+std::string systemRoot()
+{
+    wchar_t buffer[MAX_PATH * 2] = {};
+    const UINT length = ::GetSystemWindowsDirectoryW(buffer, static_cast<UINT>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer))
+    {
+        return std::string();
+    }
+    return toUtf8(std::wstring(buffer, length));
+}
+
+std::string tempPath()
+{
+    wchar_t buffer[MAX_PATH * 2] = {};
+    const DWORD length = ::GetTempPathW(static_cast<DWORD>(std::size(buffer)), buffer);
+    if (length == 0 || length >= std::size(buffer))
+    {
+        return std::string();
+    }
+    std::string text = toUtf8(std::wstring(buffer, length));
+    while (!text.empty() && (text.back() == '\\' || text.back() == '/'))
+    {
+        text.pop_back();
+    }
+    return text;
+}
+
+bool writeTextFile(const std::string& utf8Path, const std::string& text, std::string& error)
+{
+    const fs::path path = toWide(utf8Path);
+    std::error_code code;
+    const fs::path parent = path.parent_path();
+    if (!parent.empty() && !fs::exists(parent, code))
+    {
+        fs::create_directories(parent, code);
+        if (code)
+        {
+            error = "建目录失败：" + toUtf8(parent.wstring()) + "（" + code.message() + "）";
+            return false;
+        }
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out)
+    {
+        error = "写入失败：" + utf8Path;
+        return false;
+    }
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!out)
+    {
+        error = "写入中断：" + utf8Path;
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- 阶段执行器
+
+// 每一步挂哪种执行器。gate 的步即便 status 写着 done 也不许自动跑 ——
+// 它们改写存储控制器 / HAL，失败会留下无法引导的系统。
+enum class Exec
+{
+    Gate,     // 高风险改写，默认不执行
+    Drivers,  // 工序 2：卸载第三方驱动包（prepare 的一个子集）
+    Unattend, // 工序 4：生成并落盘应答文件
+    Settings, // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
+    Sysprep,  // 工序 8：真执行 sysprep.exe
+    Junk,     // 工序 13：清理临时文件与封装前清理
+    Missing,  // 本版本没有等价实现
+};
+
+Exec execOf(const std::string& id)
+{
+    if (id == "removeDrivers")
+    {
+        return Exec::Drivers;
+    }
+    if (id == "writeUnattend")
+    {
+        return Exec::Unattend;
+    }
+    if (id == "systemSettings")
+    {
+        return Exec::Settings;
+    }
+    if (id == "runSysprep")
+    {
+        return Exec::Sysprep;
+    }
+    if (id == "clearJunkFiles")
+    {
+        return Exec::Junk;
+    }
+    if (id == "changeHdc" || id == "changeStandardPc" || id == "clearDllCache" || id == "setHal")
+    {
+        return Exec::Gate;
+    }
+    return Exec::Missing;
+}
+
+// 没有等价实现的四步：说清楚为什么，而不是含糊地写「跳过」。
+std::string missingReason(const std::string& id)
+{
+    if (id == "decodeSysprep")
+    {
+        return "SC 这一步是把自家语言包/AppPatch 组件写进系统（Scchs.sc、AppAssociations.dll、"
+               "StartLayout.dll），属它的私货，本工具不提供等价物";
+    }
+    if (id == "loadSrsDrivers")
+    {
+        return "SRS 磁盘控制器扩展驱动是离线注入（ospt --inject-drivers --srs），"
+               "需要先挂载目标映像再注入，不属于在线封装流程";
+    }
+    if (id == "loadMsDrivers")
+    {
+        return "SC 这一步调整的是它自己驱动包里的驱动，本工具没有驱动包，"
+               "第三方驱动的卸载走工序 2";
+    }
+    if (id == "addDeployFiles")
+    {
+        return "部署组件（osptd.exe + runplan.json）由 --deploy-smoke-test / 部署流程铺设，"
+               "本版本不在封装时自动铺到目标机";
+    }
+    return "本版本没有等价实现";
+}
+
+std::vector<Stage> makeStages()
+{
+    std::vector<Stage> stages;
+    for (const sysprep::Step& step : sysprep::sequence())
+    {
+        Stage stage;
+        stage.index = step.index;
+        stage.id = step.id;
+        stage.title = step.title;
+        stage.scWord = step.scWord;
+        stages.push_back(std::move(stage));
+    }
+    return stages;
+}
+
+bool startsWith(const std::string& text, const std::string& prefix)
+{
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+std::vector<prepare::Action> pickActions(
+    const prepare::Plan& plan,
+    const std::vector<std::string>& prefixes,
+    const std::vector<std::string>& groups
+)
+{
+    std::vector<prepare::Action> picked;
+    for (const prepare::Action& action : plan.actions)
+    {
+        bool hit = false;
+        for (const std::string& prefix : prefixes)
+        {
+            if (startsWith(action.id, prefix))
+            {
+                hit = true;
+                break;
+            }
+        }
+        if (!hit)
+        {
+            for (const std::string& group : groups)
+            {
+                if (action.group == group)
+                {
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if (hit)
+        {
+            picked.push_back(action);
+        }
+    }
+    return picked;
+}
+
+void appendJournal(prepare::Journal& target, const prepare::Journal& source)
+{
+    for (const prepare::JournalEntry& entry : source.entries)
+    {
+        target.entries.push_back(entry);
+    }
+}
+
+std::string defaultAfterAction(const Options& options)
+{
+    if (!options.afterAction.empty())
+    {
+        return options.afterAction;
+    }
+    if (!options.cfg.sysprep.afterAction.empty())
+    {
+        return options.cfg.sysprep.afterAction;
+    }
+    return "shutdown";
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- 状态文本
+
+const char* stageStateId(StageState state)
+{
+    switch (state)
+    {
+    case StageState::Pending:
+        return "pending";
+    case StageState::Running:
+        return "running";
+    case StageState::Ok:
+        return "ok";
+    case StageState::Skipped:
+        return "skipped";
+    case StageState::Failed:
+        return "failed";
+    }
+    return "pending";
+}
+
+const char* stageStateText(StageState state)
+{
+    switch (state)
+    {
+    case StageState::Pending:
+        return "待办";
+    case StageState::Running:
+        return "进行中";
+    case StageState::Ok:
+        return "完成";
+    case StageState::Skipped:
+        return "跳过";
+    case StageState::Failed:
+        return "失败";
+    }
+    return "待办";
+}
+
+// ---------------------------------------------------------------- 计划
+
+Report plan(const Options& options)
+{
+    Report report;
+    report.dryRun = true;
+    report.stages = makeStages();
+
+    // ---- 闸门 1：体检
+    if (options.hasInjectedChecks)
+    {
+        report.checkup.checks = options.injectedChecks;
+    }
+    else if (!options.skipCheckup)
+    {
+        report.checkup = sysinfo::collect();
+    }
+    for (const sysinfo::Check* check : sysinfo::blockingChecks(report.checkup))
+    {
+        report.blockers.push_back(
+            check->title + "：" + check->message + "（处理：" + check->resolution + "）"
+        );
+    }
+
+    // ---- 封装前设置
+    report.preparePlan = prepare::build(options.cfg, prepare::defaultOptions());
+    for (const std::string& blocker : report.preparePlan.blockers)
+    {
+        report.blockers.push_back(blocker);
+    }
+    for (const std::string& warning : report.preparePlan.warnings)
+    {
+        report.warnings.push_back("封装前设置：" + warning);
+    }
+
+    // ---- 应答文件：先算文本。生成失败就是硬阻塞。
+    const unattend::GenResult generated = unattend::generate(options.cfg);
+    if (!generated.ok)
+    {
+        report.blockers.push_back("应答文件生成失败：" + generated.error);
+    }
+
+    // ---- 两份交付路径（与 SC 同构：一份临时、一份 Panther）
+    const std::string root = systemRoot();
+    report.pantherPath =
+        options.unattendPath.empty() ? joinPath(root, "Panther\\unattend.xml") : options.unattendPath;
+    const std::string temp = tempPath();
+    report.unattendPath = temp.empty() ? report.pantherPath : joinPath(temp, "OsptSysprep.xml");
+
+    // ---- 工序 8 的命令行
+    //
+    // 这里不用 sysprep::plan()：那个函数在 checks 为空时会现场再 collect 一次体检，
+    // 编排器已经把体检结果拿在手里了，再采集一遍既慢又会让单测结果依赖跑测试的机器。
+    sysprep::Options sp;
+    sp.unattendPath = report.unattendPath;
+    sp.afterAction = defaultAfterAction(options);
+    sp.oobe = options.oobe;
+    sp.generalize = options.cfg.sysprep.generateNewSid;
+
+    const std::string program = sysprep::sysprepPath();
+    report.commandLine = sysprep::buildCommandLine(sp, program);
+    if (program.empty() || !win7::probeFileNative(toWide(program)).exists)
+    {
+        report.blockers.push_back(
+            "找不到 sysprep.exe（" + (program.empty() ? std::string("路径推不出来") : program) +
+            "）：本机没有 Sysprep 组件，或 32 位进程下被 WOW64 重定向遮蔽"
+        );
+    }
+    const sysprep::Sha2Check sha2 = sysprep::checkSha2Support(options.image);
+    if (sha2.checked && !sha2.ok)
+    {
+        report.blockers.push_back(sha2.note);
+    }
+
+    report.blocked = !report.blockers.empty() && !options.force;
+    report.ok = !report.blocked && report.error.empty();
+
+    // 预览态：把每步会做什么写清楚，不执行
+    for (Stage& stage : report.stages)
+    {
+        switch (execOf(stage.id))
+        {
+        case Exec::Gate:
+            stage.state = StageState::Skipped;
+            stage.detail = "高风险改写，默认不执行";
+            break;
+        case Exec::Missing:
+            stage.state = StageState::Skipped;
+            stage.detail = missingReason(stage.id);
+            break;
+        case Exec::Drivers: {
+            const auto picked = pickActions(report.preparePlan, {"sysprep.uninstallDriver."}, {});
+            stage.state = picked.empty() ? StageState::Skipped : StageState::Pending;
+            stage.detail = picked.empty() ? "配置未开启「卸载本机设备驱动」"
+                                          : "将卸载 " + std::to_string(picked.size()) + " 个第三方驱动包";
+            break;
+        }
+        case Exec::Unattend:
+            stage.state = generated.ok ? StageState::Pending : StageState::Failed;
+            stage.detail =
+                generated.ok ? "生成并写到 " + report.unattendPath : "生成失败：" + generated.error;
+            break;
+        case Exec::Settings: {
+            const auto picked = pickActions(
+                report.preparePlan, {}, {"系统信息", "系统优化", "首次进桌面", "部署设置", "OEM"}
+            );
+            stage.state = picked.empty() ? StageState::Skipped : StageState::Pending;
+            stage.detail = picked.empty() ? "配置里没有要落地的系统设置"
+                                          : "将执行 " + std::to_string(picked.size()) + " 条设置动作";
+            break;
+        }
+        case Exec::Sysprep:
+            stage.state = StageState::Pending;
+            stage.detail = report.commandLine;
+            break;
+        case Exec::Junk: {
+            const auto picked = pickActions(report.preparePlan, {"sysprep.cleanTemp."}, {"封装前清理"});
+            stage.state = picked.empty() ? StageState::Skipped : StageState::Pending;
+            stage.detail =
+                picked.empty() ? "配置未开启清理" : "将执行 " + std::to_string(picked.size()) + " 条清理动作";
+            break;
+        }
+        }
+    }
+
+    if (report.blocked)
+    {
+        for (Stage& stage : report.stages)
+        {
+            if (stage.state == StageState::Pending)
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "存在阻塞项，未执行";
+            }
+        }
+    }
+    return report;
+}
+
+// ---------------------------------------------------------------- 执行
+
+Report run(const Options& options, const ProgressFn& onStage)
+{
+    Report report = plan(options);
+    report.dryRun = false;
+
+    // plan() 已经算好的东西直接沿用：体检、设置计划、应答文件文本、命令行。
+    if (report.blocked)
+    {
+        return report;
+    }
+
+    const unattend::GenResult generated = unattend::generate(options.cfg);
+    if (!generated.ok)
+    {
+        report.error = "应答文件生成失败：" + generated.error;
+        return report;
+    }
+
+    prepare::Journal journal;
+    std::string journalError;
+    bool failed = false;
+
+    const auto notify = [&onStage](const Stage& stage) {
+        if (onStage)
+        {
+            onStage(stage);
+        }
+    };
+
+    for (std::size_t i = 0; i < report.stages.size(); ++i)
+    {
+        Stage& stage = report.stages[i];
+
+        if (stage.state == StageState::Skipped)
+        {
+            notify(stage);
+            continue;
+        }
+        if (failed)
+        {
+            stage.state = StageState::Skipped;
+            stage.detail = "前序步骤失败，未执行";
+            notify(stage);
+            continue;
+        }
+
+        stage.state = StageState::Running;
+        notify(stage);
+
+        const Exec exec = execOf(stage.id);
+
+        if (exec == Exec::Gate)
+        {
+            stage.state = StageState::Skipped;
+            stage.detail = stage.title + "属高风险改写（改存储控制器 / HAL / 清 DllCache），默认不执行";
+            notify(stage);
+            continue;
+        }
+        if (exec == Exec::Missing)
+        {
+            stage.state = StageState::Skipped;
+            stage.detail = missingReason(stage.id);
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::Drivers || exec == Exec::Settings || exec == Exec::Junk)
+        {
+            std::vector<prepare::Action> picked;
+            if (exec == Exec::Drivers)
+            {
+                picked = pickActions(report.preparePlan, {"sysprep.uninstallDriver."}, {});
+            }
+            else if (exec == Exec::Settings)
+            {
+                picked = pickActions(
+                    report.preparePlan, {}, {"系统信息", "系统优化", "首次进桌面", "部署设置", "OEM"}
+                );
+            }
+            else
+            {
+                picked = pickActions(report.preparePlan, {"sysprep.cleanTemp."}, {"封装前清理"});
+            }
+
+            if (picked.empty())
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "没有要做的动作（配置未开启）";
+                notify(stage);
+                continue;
+            }
+
+            const prepare::ExecResult executed = prepare::executeActions(picked);
+            appendJournal(journal, executed.journal);
+            report.prepareResult.applied += executed.applied;
+            report.prepareResult.failed += executed.failed;
+            for (const std::string& line : executed.log)
+            {
+                stage.lines.push_back(line);
+            }
+            for (const std::string& warning : executed.warnings)
+            {
+                report.warnings.push_back(warning);
+            }
+
+            if (executed.failed > 0 || !executed.ok)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = std::to_string(executed.failed) + " 条动作失败";
+                if (!executed.error.empty())
+                {
+                    stage.detail += "：" + executed.error;
+                }
+                failed = true;
+            }
+            else
+            {
+                stage.state = StageState::Ok;
+                stage.detail = "执行 " + std::to_string(executed.applied) + " 条动作";
+            }
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::Unattend)
+        {
+            // 先写临时份（这一份交给 /unattend:），再复制到 Panther —— 与 SC 的落盘顺序一致。
+            std::string error;
+            if (!writeTextFile(report.unattendPath, generated.xml, error))
+            {
+                stage.state = StageState::Failed;
+                stage.detail = error;
+                failed = true;
+                notify(stage);
+                continue;
+            }
+            stage.lines.push_back("写入 " + report.unattendPath);
+
+            if (report.pantherPath != report.unattendPath &&
+                !writeTextFile(report.pantherPath, generated.xml, error))
+            {
+                // Panther 那份是 oobeSystem 段的兜底，写不进去要记下来，但不算硬失败：
+                // /unattend: 指向的临时份仍然是有效的。
+                report.warnings.push_back("写入 " + report.pantherPath + " 失败：" + error);
+            }
+            else if (report.pantherPath != report.unattendPath)
+            {
+                stage.lines.push_back("复制 " + report.pantherPath);
+            }
+
+            stage.state = StageState::Ok;
+            stage.detail = "已交付 " + report.unattendPath;
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::Sysprep)
+        {
+            // 关机/重启就发生在这条命令里，之后什么都不会再执行。
+            // 所以日志与回滚记录必须在调 sysprep 之前落盘。
+            if (!options.journalPath.empty() && !journal.entries.empty())
+            {
+                if (!writeTextFile(options.journalPath, prepare::journalToJson(journal), journalError))
+                {
+                    report.warnings.push_back("回滚日志写入失败：" + journalError);
+                }
+                else
+                {
+                    report.journalPath = options.journalPath;
+                    stage.lines.push_back("回滚日志：" + options.journalPath);
+                }
+            }
+
+            // 调 sysprep 之前先把「到这一步为止」的进度写盘。
+            // 成功会立刻关机，进程可能没机会返回 —— 这份文件就是那一刻的唯一证据。
+            if (!options.reportPath.empty())
+            {
+                std::string preError;
+                if (!writeTextFile(options.reportPath, toJson(report), preError))
+                {
+                    report.warnings.push_back("调用 sysprep 前写结果文件失败：" + preError);
+                }
+            }
+
+            sysprep::Options sp;
+            sp.unattendPath = report.unattendPath;
+            sp.afterAction = defaultAfterAction(options);
+            sp.oobe = options.oobe;
+            sp.generalize = options.cfg.sysprep.generateNewSid;
+
+            // 自己拼 Report，不调 sysprep::plan()：那个函数会再采集一次体检，
+            // 而这里的阻塞项已经在 plan() 阶段判定并放行过了。
+            // ok=true 是必须的：sysprep::run 开头的「计划不成立就拒绝」闸门读的就是它。
+            sysprep::Report sprep;
+            sprep.ok = true;
+            sprep.program = sysprep::sysprepPath();
+            sprep.programExists =
+                !sprep.program.empty() && win7::probeFileNative(toWide(sprep.program)).exists;
+            sprep.commandLine = report.commandLine;
+            report.sysprep = sysprep::run(sprep, sp, options.force, options.sysprepProgram);
+
+            if (report.sysprep.ok)
+            {
+                stage.state = StageState::Ok;
+                stage.detail = "退出码 0 且已生成 " + report.sysprep.successTag;
+            }
+            else
+            {
+                stage.state = StageState::Failed;
+                stage.detail = report.sysprep.error.empty()
+                    ? (report.sysprep.notes.empty() ? "sysprep 未成功" : report.sysprep.notes.front())
+                    : report.sysprep.error;
+                failed = true;
+            }
+            for (const std::string& note : report.sysprep.notes)
+            {
+                stage.lines.push_back(note);
+            }
+            for (const std::string& line : report.sysprep.setuperrTail)
+            {
+                stage.lines.push_back("setuperr: " + line);
+            }
+            notify(stage);
+            continue;
+        }
+
+        // 兜底：没挂执行器的步不许悄悄算通过
+        stage.state = StageState::Skipped;
+        stage.detail = "本版本没有等价实现";
+        notify(stage);
+    }
+
+    report.ok = !failed && report.sysprep.ok;
+    // 失败原因必须落在 report.error 上：界面只用这一句告诉用户卡在哪，
+    // 空着就变成「封装失败」四个字，等于什么都没说。
+    if (!report.ok && report.error.empty())
+    {
+        for (const Stage& stage : report.stages)
+        {
+            if (stage.state == StageState::Failed && !stage.detail.empty())
+            {
+                report.error =
+                    "工序 " + std::to_string(stage.index) + "「" + stage.title + "」：" + stage.detail;
+                break;
+            }
+        }
+    }
+    if (!report.ok && report.error.empty() && !report.sysprep.error.empty())
+    {
+        report.error = report.sysprep.error;
+    }
+
+    if (!options.journalPath.empty() && !journal.entries.empty())
+    {
+        if (!writeTextFile(options.journalPath, prepare::journalToJson(journal), journalError))
+        {
+            report.warnings.push_back("回滚日志写入失败：" + journalError);
+        }
+        else
+        {
+            report.journalPath = options.journalPath;
+        }
+    }
+    return report;
+}
+
+// ---------------------------------------------------------------- 输出
+
+std::string toJson(const Report& report)
+{
+    json root;
+    root["ok"] = report.ok;
+    root["blocked"] = report.blocked;
+    root["dryRun"] = report.dryRun;
+    root["error"] = report.error;
+    root["unattendPath"] = report.unattendPath;
+    root["pantherPath"] = report.pantherPath;
+    root["commandLine"] = report.commandLine;
+    root["journalPath"] = report.journalPath;
+
+    json stages = json::array();
+    for (const Stage& stage : report.stages)
+    {
+        json item;
+        item["index"] = stage.index;
+        item["id"] = stage.id;
+        item["title"] = stage.title;
+        item["scWord"] = stage.scWord;
+        item["state"] = stageStateId(stage.state);
+        item["detail"] = stage.detail;
+        item["lines"] = stage.lines;
+        stages.push_back(std::move(item));
+    }
+    root["stages"] = std::move(stages);
+    root["blockers"] = report.blockers;
+    root["warnings"] = report.warnings;
+
+    root["prepareApplied"] = report.prepareResult.applied;
+    root["prepareFailed"] = report.prepareResult.failed;
+
+    json sp;
+    sp["attempted"] = report.sysprep.attempted;
+    sp["ok"] = report.sysprep.ok;
+    sp["exitCode"] = report.sysprep.exitCode;
+    sp["successTag"] = report.sysprep.successTag;
+    sp["successTagExists"] = report.sysprep.successTagExists;
+    sp["setuperrLog"] = report.sysprep.setuperrLog;
+    sp["setuperrTail"] = report.sysprep.setuperrTail;
+    sp["notes"] = report.sysprep.notes;
+    root["sysprep"] = std::move(sp);
+
+    return root.dump(2) + "\n";
+}
+
+std::string textReport(const Report& report)
+{
+    std::string out;
+    out += report.dryRun ? "封装流程预览（一条命令都没执行）\n\n" : "封装流程执行结果\n\n";
+
+    out += "应答文件   : " + report.unattendPath + "\n";
+    if (!report.pantherPath.empty() && report.pantherPath != report.unattendPath)
+    {
+        out += "Panther 副本: " + report.pantherPath + "\n";
+    }
+    out += "命令行     : " + report.commandLine + "\n\n";
+
+    for (const Stage& stage : report.stages)
+    {
+        out += "  " + std::to_string(stage.index) + ". [" + stageStateText(stage.state) + "] " + stage.title;
+        if (!stage.detail.empty())
+        {
+            out += "  —— " + stage.detail;
+        }
+        out += "\n";
+        for (const std::string& line : stage.lines)
+        {
+            out += "        " + line + "\n";
+        }
+    }
+
+    if (!report.blockers.empty())
+    {
+        out += "\n阻塞项（" + std::to_string(report.blockers.size()) + " 项）：\n";
+        for (const std::string& blocker : report.blockers)
+        {
+            out += "  · " + blocker + "\n";
+        }
+    }
+    if (!report.warnings.empty())
+    {
+        out += "\n提示（" + std::to_string(report.warnings.size()) + " 项）：\n";
+        for (const std::string& warning : report.warnings)
+        {
+            out += "  · " + warning + "\n";
+        }
+    }
+    return out;
+}
+
+std::string toSummaryText(const Report& report)
+{
+    if (report.blocked)
+    {
+        std::string out = "存在 " + std::to_string(report.blockers.size()) + " 项阻塞，已拒绝封装：\n\n";
+        for (const std::string& blocker : report.blockers)
+        {
+            out += "  · " + blocker + "\n";
+        }
+        out += "\n处理完阻塞项再点「开始封装」。";
+        return out;
+    }
+
+    if (report.dryRun)
+    {
+        int willRun = 0;
+        int skipped = 0;
+        for (const Stage& stage : report.stages)
+        {
+            if (stage.state == StageState::Pending)
+            {
+                ++willRun;
+            }
+            else if (stage.state == StageState::Skipped)
+            {
+                ++skipped;
+            }
+        }
+        return "将执行 " + std::to_string(willRun) + " 步，跳过 " + std::to_string(skipped) +
+            " 步。\n\n命令行：\n  " + report.commandLine;
+    }
+
+    if (report.ok)
+    {
+        return "封装已完成，成功标记已生成：\n  " + report.sysprep.successTag + "\n\n系统即将关机。";
+    }
+
+    std::string out = "封装失败。\n\n";
+    for (const Stage& stage : report.stages)
+    {
+        if (stage.state == StageState::Failed)
+        {
+            out += "失败在工序 " + std::to_string(stage.index) + "「" + stage.title + "」\n  " +
+                stage.detail + "\n\n";
+        }
+    }
+    if (!report.sysprep.setuperrLog.empty())
+    {
+        out += "错误日志：" + report.sysprep.setuperrLog + "\n";
+        for (const std::string& line : report.sysprep.setuperrTail)
+        {
+            out += "  " + line + "\n";
+        }
+    }
+    if (out.size() > 1500)
+    {
+        out.resize(1500);
+        out += "…";
+    }
+    return out;
+}
+
+} // namespace osp::pipeline

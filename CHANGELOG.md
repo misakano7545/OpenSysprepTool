@@ -7,7 +7,33 @@
 
 ### Added
 
-- **主界面按 SC 活体实测 1:1 还原**（本轮的重点）：界面参数全部来自虚拟机里
+- **封装全流程编排：点一次「开始封装」，从体检跑到关机**（`core/pipeline`）：
+  SC 的形态是点一下之后 13 道工序自己跑完并关机；在这之前我们只有「调一次
+  `sysprep.exe`」，体检、封装前设置、应答文件、结果取证是四件互不相干的事，
+  得人工按顺序敲四条命令。新增的一层把这条链串起来，闸门只有三道且都不可绕过：
+  体检 critical 项非空 / 封装前设置 blockers 非空 / 应答文件生成失败。
+  - **工序 8 之前先把进度写盘**：通用化成功会立刻关机或重启，进程可能没机会返回，
+    那一刻的 JSON 就是唯一证据（`--report` 同时用作这一步的落盘位置）
+  - **13 步各挂执行器**：2 卸载驱动 / 4 写应答文件 / 7 系统配置 / 8 sysprep /
+    13 清理临时文件。改 IDE、改电源模式、清 DllCache、清 HAL 四步属高风险改写，
+    即便配置里勾了也一律跳过并写明理由；5/10/11/12 本版本没有等价实现，逐条给出原因
+    （不是含糊的「跳过」）
+  - **应答文件自动交付**：先写 `%TEMP%\OsptSysprep.xml`（这一份交给 `/unattend:`），
+    再复制到 `%Windows%\Panther\unattend.xml`，与 SC 的落盘顺序一致。此前
+    `--sysprep` 只在显式传 `--unattend` 时才拼这个参数
+  - **界面「开始封装」接真执行**：先跑一遍体检并把阻塞项摊开，再弹二次确认，
+    确认后在工作线程里跑（`host/ui/pack_runner.cpp`），状态栏逐步刷「工序 N/13」，
+    失败落完成页。冒烟态只记录意图 —— 封装不可逆，绝不能让冒烟点一下就把系统封了
+  - **`ospt --pack <cfg.json> [--dry-run|--execute]`**：同一条链的命令行入口
+- **VM 里真封成功一次**（不粉饰口径）：`ospt --pack ... --execute --audit --after quit`
+  在 Win10 22H2 guest 里跑完 4/7/8/13 四步，sysprep 退出码 0、写出
+  `Sysprep_succeeded.tag`、报告 `ok=true`。**同一台机器上带 `/generalize` 的变体会失败**，
+  原因在 Windows 侧：该映像的 Appx 预置库已经空了
+  （`HKLM\...\AppxAllUserStore\ProvisionedPackages` 整个键不存在），
+  `sysprep /generalize` 报 `0x80073cf2`「Package Microsoft.BingSearch ... was installed
+  for a user, but not provisioned for all users」。这是映像自身状态问题 ——
+  SC 在这台机器上会报同样的错，本工具做的事是把它原样报出来（含 setuperr 末 20 行）
+- **主界面按 SC 活体实测 1:1 还原**：界面参数全部来自虚拟机里
   `EnumChildWindows` 抓到的控件树与逐像素取色，不再照任何参考图发挥。
   实测数据与取证方法落在 `docs/SC行为对照.md` §十，是后续改界面的唯一基准：
   - **顶栏**：y 0..100 平涂 `(26,142,255)`（不是渐变），y 101..129 共 29 行由

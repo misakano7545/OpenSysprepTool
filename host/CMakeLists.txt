@@ -16,6 +16,8 @@ add_executable(ospt
   cli_oem.cpp
   # M10：一键修复（--repair，等同 SC 的 Btn_OsRepair）
   cli_repair.cpp
+  # 全流程封装（--pack：体检 → 设置 → 应答文件 → sysprep → 关机）
+  cli_pack.cpp
   # M7a：主界面框架与配置页（原生控件 + WTL 薄封装）
   ui/ui_frame.cpp
   ui/ui_pages.cpp
@@ -23,6 +25,8 @@ add_executable(ospt
   ui/skin.cpp
   # M10：在界面里拉起 osptd 并读回结构化进度（运行页 / 完成页）
   ui/deploy_runner.cpp
+  # 全流程封装的工作线程（「开始封装」）
+  ui/pack_runner.cpp
   # M10：SC 的小确认弹窗 TSBOX（重启方式 / 宽带创建方式）
   ui/popups.cpp
   # M10：SC 的任务对话框 TTLMF（添加任务）

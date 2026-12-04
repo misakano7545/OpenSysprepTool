@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "systemInfo": {
+    "registeredName": "OpenSysprep",
+    "registeredOrg": "misakano7545",
+    "serialNumber": "00000-00000-00000-00000",
+    "computerName": "OSPT-PACK",
+    "computerNameMode": "fixed",
+    "bootMenuTimeoutSec": 5,
+    "timeZone": ""
+  },
+  "firstLogon": {
+    "runDeviceManager": false,
+    "rebootAfterRun": false,
+    "resolutionX": 1024,
+    "resolutionY": 768
+  },
+  "optimization": {
+    "closeNumLock": true,
+    "enableHibernate": false,
+    "closeRebootDialog": false
+  },
+  "runPlan": [],
+  "deploy": {},
+  "sysprep": {
+    "mode": "classic",
+    "generateNewSid": true,
+    "uninstallDrivers": false,
+    "loadSrsDrivers": false,
+    "transferDesktopFiles": false,
+    "cleanTemp": true,
+    "cleanDllCache": true,
+    "autoLogon": false,
+    "autoLogonCount": 1,
+    "workgroup": "WORKGROUP",
+    "domain": "",
+    "domainUser": "",
+    "afterAction": "quit"
+  }
+}
