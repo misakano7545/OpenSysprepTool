@@ -241,7 +241,9 @@ void printUsage()
     std::printf("  ospt --sysprep --execute [--no-generalize] [--mirror <目录>]\n");
     std::printf("                                                    结果镜像到宿主可读目录（共享文件夹）\n");
     std::printf("  ospt --pack <cfg.json> [--dry-run|--execute] [--after quit|reboot|shutdown]\n");
-    std::printf("                                                    全流程封装：体检 → 设置 → 应答文件 → sysprep\n");
+    std::printf(
+        "                                                    全流程封装：体检 → 设置 → 应答文件 → sysprep\n"
+    );
     std::printf("  ospt --prepare <cfg.json> [--dry-run|--execute] [--report <json>] [--journal <json>]\n");
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");
     std::printf("  ospt --rollback <journal.json> [--dry-run|--execute]  回滚封装前设置\n");
