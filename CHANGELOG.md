@@ -28,11 +28,12 @@
 - **VM 里真封成功一次**（不粉饰口径）：`ospt --pack ... --execute --audit --after quit`
   在 Win10 22H2 guest 里跑完 4/7/8/13 四步，sysprep 退出码 0、写出
   `Sysprep_succeeded.tag`、报告 `ok=true`。**同一台机器上带 `/generalize` 的变体会失败**，
-  原因在 Windows 侧：该映像的 Appx 预置库已经空了
-  （`HKLM\...\AppxAllUserStore\ProvisionedPackages` 整个键不存在），
-  `sysprep /generalize` 报 `0x80073cf2`「Package Microsoft.BingSearch ... was installed
-  for a user, but not provisioned for all users」。这是映像自身状态问题 ——
-  SC 在这台机器上会报同样的错，本工具做的事是把它原样报出来（含 setuperr 末 20 行）
+  原因在 Windows 侧：Administrator 这个用户的 per-user Appx 状态目录整块没了
+  （`%LOCALAPPDATA%\Microsoft\Windows\AppRepository` 与 `Application Data` 都不存在），
+  于是 `Get-AppxPackage` 报 `0x80070002`、sysprep 的 RemoveAllApps 无从下手 →
+  `0x80073cf2`。预置库本身是好的（`Get-AppxProvisionedPackage -Online` 报 41 个）。
+  这台 VM 被 SC 封过三次，最后一次把这个用户的 Appx 状态带走了。本工具做的事是把它
+  原样报出来（含 setuperr 末 20 行）；销账要靠一台全新母盘，见 §11.4 的三条死路
 - **主界面按 SC 活体实测 1:1 还原**：界面参数全部来自虚拟机里
   `EnumChildWindows` 抓到的控件树与逐像素取色，不再照任何参考图发挥。
   实测数据与取证方法落在 `docs/SC行为对照.md` §十，是后续改界面的唯一基准：

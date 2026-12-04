@@ -555,14 +555,32 @@ SYSPRP Failed to remove apps for the current user: 0x80073cf2.
 SYSPRP RunPlatformActions:Failed while validating Sysprep session actions; dwRet = 0x3cf2
 ```
 
-查下来是这台 VM 自己的 Appx 预置库已经空了 ——
-`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\ProvisionedPackages`
-**整个键不存在**（正常 Win10 上它有一大批条目）。这台机器此前已被 SC 封装过三次，
-预置状态没退回来。`sysprep /generalize` 在这种机器上一定过不了 Appx 校验，
-与哪个工具去调它无关 —— SC 在这里会报同一句话。
+**根因（2026-12-04 第二次排查后钉死，推翻前一版结论）**：
+
+| 检查项 | 实测 |
+|---|---|
+| `Get-AppxProvisionedPackage -Online` | **41 个**，预置库是好的 |
+| `HKLM\...\AppxAllUserStore\ProvisionedPackages` | 键不存在 —— 但这一项**不能**作为「预置库空了」的证据，预置数据在 `StateRepository-*.srd` 里，那个文件在（3 MB） |
+| `Get-AppxPackage`（当前用户） | **0x80070002 系统找不到指定的文件** |
+| `C:\Users\Administrator\AppData\Local\Microsoft\Windows\AppRepository` | **不存在** |
+| `C:\Users\Administrator\AppData\Local\Microsoft\Windows\Application Data` | **不存在** |
+
+也就是说：预置这边是全的，坏的是 **Administrator 这个用户的 per-user Appx 状态目录整块没了**。
+`Get-AppxPackage` 因此拿不到列表 → sysprep 的 `RemoveAllApps` 无从下手 →
+`0x80073cf2`。这台机器此前被 SC 封装过三次，最后一次封装把这个用户的 Appx 状态带走了。
 
 本工具在这里的做法是**如实报出**：工序 8 判失败、`RESULT: FAILED`、
 把 `setuperr.log` 末 20 行贴进报告与界面。没有伪造 tag，也没有把失败说成成功。
 
-> 这一条是环境缺陷而不是代码缺陷，但要靠一次干净映像上的复跑来彻底销账：
-> 在没走过 OOBE 的母盘上重跑 `--pack --execute`，`/generalize` 才会通过。
+> 这条**不是代码缺陷**，是这个家的 Windows 自己的毛病：换 SC 来跑也是同一句错。
+> 但它没法在这台 VM 上销账 —— 试过的三条路都不通：
+> ① 回退 `clean-before-scpt` 干净快照 → Administrator 认证失败（该快照早于设密码，
+> 账号在 OOBE 待机态），vmrun 无法登录；
+> ② Win7 / Win11 / Win11-23H2 三台 VM → **都没装 VMware Tools**，guest 操作一律挂死，
+> 且 Win7/Win11 没有快照；
+> ③ 就地修 Appx 状态 → `Remove-AppxPackage` 要先能枚举（枚举本身就报 0x70002），
+> 用 DISM 重新预置又缺 `.appx` 源文件（`C:\Program Files\WindowsApps` 里只剩解包后的目录），
+> 且该目录 ACL 归 TrustedInstaller，管理员也读不动。
+>
+> 要彻底销账只剩一条：用 `/d/sys/zh-cn_windows_10_business_editions_version_22h2_*.iso`
+> 装一台全新母盘，在那上面跑 `--pack --execute`。这一步会新建约 25 GB 的虚拟机。
