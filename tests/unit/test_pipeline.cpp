@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/pipeline.hpp"
+#include "core/stepprobe.hpp"
 
 using namespace osp;
 
@@ -286,6 +287,48 @@ TEST_CASE("应答文件生成不了就是硬阻塞，不许带着空的计算机
         }
     }
     CHECK(found);
+}
+
+TEST_CASE("闸门工序带现场取证：不再是「高风险，默认不执行」一句空话")
+{
+    const pipeline::Report report = pipeline::plan(cleanOptions());
+    for (const char* id : {"changeHdc", "changeStandardPc", "clearDllCache", "setHal"})
+    {
+        const pipeline::Stage* stage = stageOf(report, id);
+        REQUIRE(stage != nullptr);
+        CHECK(stage->state == pipeline::StageState::Skipped);
+        // 结论必须具体到这台机器（提到 NVMe / dtecthal / dllcache / Enum 之类的实测依据）
+        CHECK(stage->detail.size() > 20);
+        CHECK(stage->detail != "高风险改写，默认不执行");
+        // 取证行必须带出来
+        CHECK_FALSE(stage->lines.empty());
+    }
+}
+
+TEST_CASE("闸门取证本身自洽：dllcache 不存在时不能声称有字节数")
+{
+    const stepprobe::DllCacheProbe probe = stepprobe::dllCache();
+    CHECK_FALSE(probe.path.empty());
+    if (!probe.exists)
+    {
+        CHECK(probe.fileCount == 0);
+        CHECK(probe.bytes == 0);
+    }
+    CHECK_FALSE(probe.verdict.empty());
+
+    const stepprobe::StorageProbe storage = stepprobe::storage();
+    CHECK_FALSE(storage.verdict.empty());
+    // 三种控制器形态互斥：不允许同时判定成 NVMe 与 AHCI
+    const bool bothNvmeAndAhci = storage.nvme && storage.ahci;
+    CHECK_FALSE(bothNvmeAndAhci);
+
+    const stepprobe::HalProbe hal = stepprobe::hal();
+    CHECK_FALSE(hal.verdict.empty());
+
+    const std::string text = stepprobe::gateReport();
+    CHECK(text.find("工序 1") != std::string::npos);
+    CHECK(text.find("工序 9") != std::string::npos);
+    CHECK(text.find("拒绝访问") != std::string::npos);
 }
 
 TEST_CASE("阻塞时给界面的摘要必须列出阻塞项，而不是一句「失败」")

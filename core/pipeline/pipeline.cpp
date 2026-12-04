@@ -1,5 +1,6 @@
 #include "core/pipeline.hpp"
 
+#include "core/stepprobe.hpp"
 #include "core/unattend.hpp"
 #include "core/win7.hpp"
 
@@ -237,6 +238,89 @@ bool startsWith(const std::string& text, const std::string& prefix)
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
+// 闸门工序（1 / 3 / 6 / 9）：现场取证 + 是否真的有动作可做
+struct GateInfo
+{
+    std::string verdict;
+    std::vector<std::string> evidence;
+    bool actionable = false; // 打开 allowRiskySteps 之后是否真的会做事
+};
+
+GateInfo gateInfoFor(const std::string& id)
+{
+    GateInfo info;
+    if (id == "changeHdc")
+    {
+        const stepprobe::StorageProbe probe = stepprobe::storage();
+        info.verdict = probe.verdict;
+        info.evidence = probe.evidence;
+        // 改存储控制器只能离线做（注驱动 + 回滚验证），不在在线流程里自动执行
+        info.actionable = false;
+    }
+    else if (id == "changeStandardPc")
+    {
+        const stepprobe::HalProbe probe = stepprobe::hal();
+        info.verdict = probe.verdict;
+        info.evidence = probe.evidence;
+        info.actionable = false;
+    }
+    else if (id == "clearDllCache")
+    {
+        const stepprobe::DllCacheProbe probe = stepprobe::dllCache();
+        info.verdict = probe.verdict;
+        info.evidence.push_back("dllcache 目录: " + probe.path + (probe.exists ? "（存在）" : "（不存在）"));
+        info.evidence.push_back(
+            "文件数 " + std::to_string(probe.fileCount) + " / 字节 " + std::to_string(probe.bytes) +
+            "；WinSxS " + (probe.winSxS ? "存在" : "不存在")
+        );
+        info.actionable = probe.exists && probe.fileCount > 0;
+    }
+    else if (id == "setHal")
+    {
+        const stepprobe::HalProbe probe = stepprobe::hal();
+        info.verdict =
+            "实测（2026-12-05，Win10 22H2）：管理员直接删 Enum\\ACPI_HAL 报 GetLastError=5 拒绝访问；"
+            "改用 SYSTEM 计划任务能删掉，重启后 PnP 自己重建、系统照常启动，"
+            "但 72 个设备变 Unknown（ACPI\\PNP0xxx 与 PCI 根端口一片）。所以这一步在 Vista+ 上"
+            "要么删不动、要么删了伤系统，本工具不执行，也不提供 SYSTEM 变体";
+        info.evidence = probe.evidence;
+        info.actionable = false;
+    }
+    else
+    {
+        info.verdict = "高风险改写，默认不执行";
+    }
+    return info;
+}
+
+// 工序 6 真正执行时的动作。工序 9 不提供动作（见下）。
+std::vector<prepare::Action>
+riskyActionsFor(const std::string& id, const stepprobe::DllCacheProbe& dllCacheProbe)
+{
+    std::vector<prepare::Action> actions;
+
+    if (id == "clearDllCache" && dllCacheProbe.exists)
+    {
+        prepare::Action action;
+        action.kind = prepare::ActionKind::DeleteTree;
+        action.id = "sysprep.clearDllCache";
+        action.group = "封装清理";
+        action.title = "清空 DllCache 目录";
+        action.sourceField = "sysprep.cleanDllCache";
+        action.path = dllCacheProbe.path;
+        action.irreversible = true;
+        action.note = "占用中的文件会跳过；清后由部署阶段还原";
+        actions.push_back(std::move(action));
+    }
+
+    // 工序 9（清 HAL）刻意不提供动作。实测（2026-12-05，Win10 22H2）：
+    //   管理员身份 RegDeleteTree → GetLastError=5 拒绝访问，删不动；
+    //   改用 SYSTEM 计划任务能删掉，重启后系统照常启动、PnP 自己重建，
+    //   但 72 个设备变 Unknown（ACPI\PNP0xxx 与 PCI 根端口一片）。
+    // 两条路都不该走：一条无效，一条伤系统。所以只做取证与说明。
+    return actions;
+}
+
 std::vector<prepare::Action> pickActions(
     const prepare::Plan& plan,
     const std::vector<std::string>& prefixes,
@@ -417,10 +501,19 @@ Report plan(const Options& options)
     {
         switch (execOf(stage.id))
         {
-        case Exec::Gate:
+        case Exec::Gate: {
+            const GateInfo info = gateInfoFor(stage.id);
             stage.state = StageState::Skipped;
-            stage.detail = "高风险改写，默认不执行";
+            stage.detail = info.verdict;
+            stage.lines = info.evidence;
+            const bool runnable = (stage.id == "clearDllCache" || stage.id == "setHal") && info.actionable;
+            if (options.allowRiskySteps && runnable)
+            {
+                stage.state = StageState::Pending;
+                stage.detail += "；已开启 --allow-risky-steps，本次会执行";
+            }
             break;
+        }
         case Exec::Missing:
             stage.state = StageState::Skipped;
             stage.detail = missingReason(stage.id);
@@ -529,8 +622,54 @@ Report run(const Options& options, const ProgressFn& onStage)
 
         if (exec == Exec::Gate)
         {
-            stage.state = StageState::Skipped;
-            stage.detail = stage.title + "属高风险改写（改存储控制器 / HAL / 清 DllCache），默认不执行";
+            const GateInfo info = gateInfoFor(stage.id);
+            stage.lines = info.evidence;
+
+            const bool runnable = options.allowRiskySteps && info.actionable &&
+                (stage.id == "clearDllCache" || stage.id == "setHal");
+            if (!runnable)
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = info.verdict;
+                notify(stage);
+                continue;
+            }
+
+            // 真执行：动作表里带 reg export 备份，删坏了还能导回去
+            const auto actions = riskyActionsFor(stage.id, stepprobe::dllCache());
+            if (actions.empty())
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = info.verdict + "；没有可执行的动作";
+                notify(stage);
+                continue;
+            }
+
+            const prepare::ExecResult executed = prepare::executeActions(actions);
+            appendJournal(journal, executed.journal);
+            report.prepareResult.applied += executed.applied;
+            report.prepareResult.failed += executed.failed;
+            for (const std::string& line : executed.log)
+            {
+                stage.lines.push_back(line);
+            }
+            for (const std::string& nte : executed.warnings)
+            {
+                report.warnings.push_back(nte);
+            }
+
+            if (executed.failed > 0)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = std::to_string(executed.failed) + " 条动作失败" +
+                    (executed.error.empty() ? std::string() : "：" + executed.error);
+                failed = true;
+            }
+            else
+            {
+                stage.state = StageState::Ok;
+                stage.detail = info.verdict + "；本次已执行 " + std::to_string(executed.applied) + " 条动作";
+            }
             notify(stage);
             continue;
         }

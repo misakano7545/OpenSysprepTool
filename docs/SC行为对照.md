@@ -589,3 +589,25 @@ sysprep 一成功，`vmrun` 的 guest 操作全部失效（`Error: 未知错误`
 > 注：`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\ProvisionedPackages`
 > 这个键在新装的健康系统上**同样不存在**（实测），不能拿它当作「预置库空了」的证据。
 > 预置数据在 `StateRepository-*.srd` 里。
+
+### 11.5 闸门工序（1/3/6/9）逐条实测：SC 那四步在 Win10 上还成不成立
+
+SC 的工序 1/3/6/9 全部是 XP/2003 时代的动作。以前我们在工序表里只写
+「高风险改写，默认不执行」—— 既没说为什么，也没说这台机器到底需不需要。
+现在改成运行时取证（`ospt --gates`，只读），逐条给结论。
+
+| 工序 | SC 的动作 | 在 Win10 22H2 上实测 | 结论 |
+|---:|---|---|---|
+| 1 改 IDE 控制器 | 写 `Schdc.inf` / `mshdc.inf`，把 IDE 控制器在厂商模式与标准双通道间切换 | 启动盘是 `SCSI\Disk&Ven_NVMe&Prod_VMware_Virtual_N`，驱动 `stornvme`；`mshdc.inf` 存在、`Schdc.inf` 不存在 | **不适用**：NVMe 没有 IDE 模式可切。若启动盘走 AHCI（storahci），那已是微软标准控制器，改回 legacy IDE 会丢盘 |
+| 3 改电源模式 | 用 `dtecthal.inf` 把 HAL 换成 Standard PC | `dtecthal.inf` **不存在**（只有 XP/2003 带）；`Enum\ACPI_HAL` 与 `Root\ACPI_HAL` 都在，HAL = `ACPI x64-based PC` | **不适用**：Vista 起 HAL 统一为 ACPI，没有 Standard PC 模式可切 |
+| 6 清 DllCache | 清空 `%SystemRoot%\System32\dllcache` | 该目录 **不存在**；`WinSxS` 存在 | **无事可做**：Vista 起由 WinSxS 组件存储取代。目录真存在时（老系统）`--allow-risky-steps` 会真清 |
+| 9 清 HAL | `reg delete Enum\{ACPI_HAL,PCI_HAL,Root\ACPI_HAL,Root\PCI_HAL} /f` | 管理员身份 `RegDeleteTree` → **GetLastError=5 拒绝访问**；改用 `schtasks /ru SYSTEM` 能删掉，重启后 **系统照常启动**、PnP 自己重建 `Enum\ACPI_HAL`、HAL 仍是 `hal.inf`，但 **72 个设备变 Unknown**（`ACPI\PNP0xxx` 系统设备与 PCI 根端口一片） | **不做**：管理员删不动，SYSTEM 能删但把设备树打花。两条路都不该走，只取证不执行，也不提供 SYSTEM 变体 |
+
+> 工序 9 的这个结果解释了一件事：SC 在 Win10 上跑这一步，要么静默失败（管理员权限不够），
+> 要么把映像的设备树弄成一片 Unknown。它没有向用户报告过这件事。
+
+另外，踩坑记录：**同一套安装第二次 `sysprep /generalize` 必然失败**（`0x80073cf2`）。
+第一次通用化会把 per-user Appx 状态清掉，第二次就过不了 `RemoveAllApps` 校验。
+所以「封装过的机器不能再封」不是机器坏了，是 generalize 的固有行为 ——
+`D:\vmhost\Win10\` 那台被封过三次的机器永远修不好，就是这个原因。
+母盘要反复用，必须每次回退快照或重装。

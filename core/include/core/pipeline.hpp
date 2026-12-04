@@ -57,6 +57,10 @@ struct Options
     bool skipCheckup = false; // 跳过现场体检（单测用；界面永远不跳过）
     bool oobe = true;         // false = /audit，封装后仍可登录核对
     std::string image;        // 可选：离线目标根（用于 KB4474419 检查）
+    // 允许执行工序 6（清 DllCache）与工序 9（清 HAL 键）。
+    // 这两步在 Vista+ 上要么不适用、要么做了没效果，所以默认关闭；
+    // 打开前会先导出一份注册表备份，动作全部进回滚日志。
+    bool allowRiskySteps = false;
 
     // 应答文件的交付位置。空 = <SystemRoot>\Panther\unattend.xml。
     // 无论这里填什么，都会同时在 %TEMP% 里留一份并把它交给 /unattend:（与 SC 同构：

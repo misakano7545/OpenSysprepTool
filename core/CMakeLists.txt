@@ -24,6 +24,8 @@ add_library(osp_core STATIC
   prepare/prepare.cpp
   # 封装全流程编排（体检 → 设置 → 应答文件 → sysprep → 取证）
   pipeline/pipeline.cpp
+  # 闸门工序（1/3/6/9）的现场取证：判定 SC 那几个 XP 时代动作在现代系统上还成不成立
+  sysprep/stepprobe.cpp
   # M10 新增：OEM 信息识别（读 BIOS 标识 + 导入 SC 的 nt6/nt5.ini）
   oem/oem.cpp
   # M10 新增：SC 自带的系统优化表（27 条原始数据）

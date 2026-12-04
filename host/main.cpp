@@ -23,6 +23,7 @@
 
 #include "ui/deploy_runner.hpp"
 #include "core/deploy_progress.hpp"
+#include "core/stepprobe.hpp"
 #include "ui/ui.hpp"
 
 namespace osp::host {
@@ -1528,6 +1529,13 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--pack") == 0)
     {
         return osp::host::runPackCommandLine(argc - 1, argv + 1);
+    }
+
+    if (std::strcmp(arg, "--gates") == 0)
+    {
+        // 闸门工序（1/3/6/9）的现场取证：SC 那几个 XP 时代动作在现代系统上还成不成立
+        std::fputs(osp::stepprobe::gateReport().c_str(), stdout);
+        return 0;
     }
 
     if (std::strcmp(arg, "--prepare") == 0)

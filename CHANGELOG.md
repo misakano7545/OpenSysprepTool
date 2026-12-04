@@ -7,6 +7,23 @@
 
 ### Added
 
+- **闸门工序（1/3/6/9）从「不执行」改成「有依据的判定」**（`core/sysprep/stepprobe.cpp`）：
+  这四步以前在工序表里只写一句「高风险改写，默认不执行」，既不说明为什么，
+  也不说明这台机器需不需要。现在运行时取证（`ospt --gates`）逐条给结论：
+  - **工序 1 改 IDE 控制器**：启动盘是 NVMe（`stornvme`）→ 没有 IDE 模式可切，不适用；
+    走 AHCI 时那已是微软标准控制器，改回 legacy IDE 会丢盘
+  - **工序 3 改电源模式**：`dtecthal.inf` 只在 XP/2003 存在，Vista 起 HAL 统一为 ACPI，
+    没有 Standard PC 模式可切
+  - **工序 6 清 DllCache**：`%SystemRoot%\System32\dllcache` 在 Vista+ 不存在（由 WinSxS 取代）；
+    目录真存在时（老系统）`--allow-risky-steps` 会真清
+  - **工序 9 清 HAL**：管理员身份 `RegDeleteTree` 直接 **GetLastError=5 拒绝访问**；
+    改用 SYSTEM 计划任务能删掉，重启后系统照常启动、PnP 自己重建，但 **72 个设备变 Unknown**
+    （`ACPI\PNP0xxx` 与 PCI 根端口一片）。两条路都不该走 —— 只取证不执行
+  - 新增 `ospt --gates`（只读，命令行与界面共用）与 `--pack --allow-risky-steps`
+- **同一套安装第二次 `sysprep /generalize` 必失败（`0x80073cf2`）已复现并定性**：
+  第一次通用化会清掉 per-user Appx 状态，第二次就过不了 `RemoveAllApps` 校验。
+  「封装过的机器不能再封」是 generalize 的固有行为，不是机器坏了 ——
+  `D:\vmhost\Win10\` 那台被封过三次的机器永远修不好就是这个原因。母盘要反复用必须回退快照
 - **封装全流程编排：点一次「开始封装」，从体检跑到关机**（`core/pipeline`）：
   SC 的形态是点一下之后 13 道工序自己跑完并关机；在这之前我们只有「调一次
   `sysprep.exe`」，体检、封装前设置、应答文件、结果取证是四件互不相干的事，

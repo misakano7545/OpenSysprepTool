@@ -1,5 +1,6 @@
 #include "core/config.hpp"
 #include "core/pipeline.hpp"
+#include "core/stepprobe.hpp"
 #include "core/win7.hpp"
 
 #include <cstdio>
@@ -73,6 +74,8 @@ int runPackCommandLine(int argc, char** argv)
     bool execute = false;
     bool force = false;
     bool audit = false;
+    bool allowRisky = false;
+    bool showGates = false;
 
     const auto value = [&argc, argv](int index, const char* name) -> const char* {
         if (index + 1 >= argc)
@@ -109,6 +112,14 @@ int runPackCommandLine(int argc, char** argv)
         else if (arg == "--audit")
         {
             audit = true;
+        }
+        else if (arg == "--allow-risky-steps")
+        {
+            allowRisky = true;
+        }
+        else if (arg == "--gates")
+        {
+            showGates = true;
         }
         else if (arg == "--config")
         {
@@ -189,6 +200,12 @@ int runPackCommandLine(int argc, char** argv)
 
     if (configPath.empty())
     {
+        if (showGates)
+        {
+            // 不需要配置也能看：这几项的判定只看本机状态
+            std::fputs(osp::stepprobe::gateReport().c_str(), stdout);
+            return 0;
+        }
         std::printf("--pack 需要配置文件：ospt --pack <cfg.json> [--dry-run|--execute]\n");
         return 2;
     }
@@ -216,6 +233,7 @@ int runPackCommandLine(int argc, char** argv)
     options.cfg = parsed.config;
     options.force = force;
     options.oobe = !audit;
+    options.allowRiskySteps = allowRisky;
     options.image = image;
     options.unattendPath = unattendOverride;
     options.journalPath = journalPath;
