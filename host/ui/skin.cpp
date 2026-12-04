@@ -372,7 +372,14 @@ void fillRoundGradient(
 }
 
 void drawText(
-    HDC dc, const RECT& box, const std::wstring& text, HFONT font, COLORREF color, int align, bool vertCenter
+    HDC dc,
+    const RECT& box,
+    const std::wstring& text,
+    HFONT font,
+    COLORREF color,
+    int align,
+    bool vertCenter,
+    bool ellipsis
 )
 {
     if (text.empty())
@@ -383,7 +390,11 @@ void drawText(
     const COLORREF oldColor = ::SetTextColor(dc, color);
     HGDIOBJ oldFont = ::SelectObject(dc, font);
 
-    UINT flags = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | (vertCenter ? DT_VCENTER : DT_TOP);
+    UINT flags = DT_SINGLELINE | DT_NOPREFIX | (vertCenter ? DT_VCENTER : DT_TOP);
+    if (ellipsis)
+    {
+        flags |= DT_END_ELLIPSIS;
+    }
     if (align == 1)
     {
         flags |= DT_RIGHT;
@@ -420,11 +431,28 @@ void paintLabel(
 {
     // SC 的标签是「从框顶往下数第 2 行起」的顶对齐，不是垂直居中：
     // 实测 21px 高的标签字形落在框顶 +2..+13，居中会落在 +5..+16，整页文字都低 3px。
+    HFONT face = font != nullptr ? font : uiFont();
     RECT area = box;
     area.top += topInset;
+
+    // 标签的 DFM Width 只是设计期快照 —— SC 的 TLabel 是 AutoSize，运行时按文字
+    // 实际宽度重算，所以那串数字对它没有约束力。差得不多时（≤12px）就不截断、
+    // 让它自然溢出那几像素，否则会出现「颜色质量:」显示成「颜色...」这种事，
+    // 而 SC 上那一格是完整的。差得多的（值列里的长路径）仍然截断。
+    int overflow = 0;
+    {
+        HGDIOBJ previous = ::SelectObject(dc, face);
+        SIZE extent = {};
+        if (::GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &extent) != 0)
+        {
+            overflow = extent.cx - (box.right - box.left);
+        }
+        ::SelectObject(dc, previous);
+    }
+    const bool allowOverflow = overflow > 0 && overflow <= 12;
     // font 为 nullptr 时必须自己兜底用 uiFont()：SelectObject(nullptr) 只是返回旧字体，
     // DC 上留着的还是 WM_SETFONT 设进去的那一支，字号/字体全不受这边控制。
-    drawText(dc, area, text, font != nullptr ? font : uiFont(), color, align, false);
+    drawText(dc, area, text, face, color, align, false, !allowOverflow);
 }
 
 void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption, COLORREF background)

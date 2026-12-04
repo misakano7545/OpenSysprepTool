@@ -546,9 +546,13 @@ TEST_CASE("任务列表的行数与运行计划条数一致")
     const osp::ui::Field* list = fieldOf(*tasks, "Lv_Tasklist");
     REQUIRE(list != nullptr);
     REQUIRE(list->rows.size() == 2);
-    CHECK(list->columns.size() == 4);
+    // 表头照 SC 的 7 列：运行计划 / 任务类型 / 运行方式 / 运行等待 / 善后处理 /
+    // 执行路径 / 参数。早前只有 4 列，缺的三列正是「这条任务怎么跑」的关键信息。
+    CHECK(list->columns.size() == 7);
+    CHECK(list->columns[0] == "运行计划");
+    CHECK(list->columns[5] == "执行路径");
     CHECK(list->rows[0][0] == "登录时"); // 阶段显示成中文标签
-    CHECK(list->rows[0][2] == "a.cmd");
+    CHECK(list->rows[0][5] == "a.cmd");  // 执行路径挪到第 6 列
     CHECK(list->rows[1][0] == "进桌面");
     CHECK(list->rows[1][1] == "reg");
 }

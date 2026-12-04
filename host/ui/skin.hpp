@@ -110,7 +110,8 @@ void drawText(
     HFONT font,
     COLORREF color,
     int align,
-    bool vertCenter = true
+    bool vertCenter = true,
+    bool ellipsis = true
 );
 
 // 横线 / 竖线

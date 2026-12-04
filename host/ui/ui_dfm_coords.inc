@@ -60,6 +60,7 @@ inline constexpr DfmCoord kDfmCoords[] = {
     {"tasks", "Gb_Tasklist", "Cb_RunPath", 86, 331, 106, 26, true},
     {"tasks", "Gb_Tasklist", "Ed_RunPath", 211, 331, 259, 26, true},
     {"tasks", "Gb_Tasklist", "Ed_CmdLine", 479, 331, 96, 26, true},
+    {"tasks", "Gb_Tasklist", "Btn_Open", 581, 331, 75, 27, true},
     {"tasks", "Gb_Tasklist", "Btn_Add", 662, 331, 106, 27, true},
     {"tasks", "Gb_Tasklist", "Lv_Tasklist", 15, 3, 753, 236, true},
     {"tasks", "Gb_Tasklist", "Sed_WaitTime", 469, 299, 90, 26, true},
@@ -110,7 +111,7 @@ inline constexpr DfmCoord kDfmCoords[] = {
 // system 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
 //   Pic_Osname、Pic_Csize、Pic_SysprepSupportok、Pic_SysprepSupportno、Pic_Usm、Pic_DrvCeo、Pic_Mbox、Lab_Usm、Lab_DrvCeo、Lab_Mbox、Lab_SoftMore、Pan_Scan、Pan_Scanning、Pic_Scanning、Lab_Scanning、Mb_ScanOutList、Btn_OsRepair、Lab_ScanResults、ScanBar1、Lab_Rescanf、Btn_Repairend、Lab_Repairend、Lab_Rescan、Pic_helpv、Btn_Goback、Lab_OsDrive、Pic_pedrive、Lab_PEdrive、Lab_PEdriveinfo、Lab_PEdriveinfoshow
 // tasks 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
-//   Lab_Tasktype、Lab_RunPlan、Lab_RunWait、Lab_RunMode、Lab_RunAfter、Lab_RunPath、Btn_Open、Pl_RunPlan、Btn_RunPlan1、Btn_RunPlan2、Btn_RunPlan3、Btn_RunPlan4、Btn_RunPlan5、Bar2、Bar1、Lab_WaitTime_S、Lab_WaitTime
+//   Lab_Tasktype、Lab_RunPlan、Lab_RunWait、Lab_RunMode、Lab_RunAfter、Lab_RunPath、Pl_RunPlan、Btn_RunPlan1、Btn_RunPlan2、Btn_RunPlan3、Btn_RunPlan4、Btn_RunPlan5、Bar2、Bar1、Lab_WaitTime_S、Lab_WaitTime
 // deploy 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
 //   Btn_Open_Pic、Lab_PicSpeed、Lab_PicTime、Cb_PicType、Lab_DeployResolutionX、Lab_DeployFontcolour、Pan_DeployFontcolour、Btn_DeployFontcolour、Cb_DeployTitle、Lv_DeployModular、Bar_Dm1、Bar_Dm2
 // sysprep 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：

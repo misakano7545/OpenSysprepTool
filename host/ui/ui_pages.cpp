@@ -885,7 +885,12 @@ std::vector<std::vector<std::string>> taskRows(const config::Config& cfg)
         std::string error;
         const std::string phaseText =
             runplan::parsePhase(task.phase, phase, error) ? runplan::phaseLabel(phase) : task.phase;
-        rows.push_back({phaseText, task.type, task.target, task.arguments});
+        // SC 的表头是 7 列：运行计划 / 任务类型 / 运行方式 / 运行等待 / 善后处理 /
+        // 执行路径 / 参数。早前我们只有 4 列（阶段/类型/执行路径/执行参数），
+        // 少掉的三列正是「这条任务怎么跑」的关键信息。
+        rows.push_back(
+            {phaseText, task.type, task.windowStyle, task.waitMode, task.cleanup, task.target, task.arguments}
+        );
     }
     return rows;
 }
@@ -899,14 +904,60 @@ Page tasksPage(const config::Config& cfg)
 
     Group tasks;
     tasks.id = "Gb_Tasklist";
-    tasks.caption = "计划任务";
+    // DFM 里 Gb_Tasklist 的 Caption 是空的（SC 那张表上方没有分组标题）
+    tasks.caption = "";
     tasks.fields.push_back(makeList(
         "Lv_Tasklist",
         "任务列表",
-        std::vector<std::string>{"阶段", "类型", "执行路径", "执行参数"},
+        std::vector<std::string>{
+            "运行计划", "任务类型", "运行方式", "运行等待", "善后处理", "执行路径", "参数"
+        },
         taskRows(cfg),
         "行来自 config.runPlan；DFM 里该控件是 TMlSkinListView"
     ));
+
+    // SC 的「计划任务」页有 8 个独立标签 + 一个「浏览」按钮，坐标逐条来自
+    // TSCMF.json 的 MlSkinTabSheet3（组内相对坐标）。早前这几项没建，
+    // 于是下拉框旁边只剩我们自己的 label 文字，页面看着比 SC 空一大截。
+    {
+        struct DfmLabel
+        {
+            const char* id;
+            const char* caption;
+            int x;
+            int y;
+            int w;
+            int h;
+        };
+        // 顺序与坐标都照 DFM；Lab_WaitTime_S 只是秒数单位「S」，宽度只有 17px
+        static const DfmLabel kLabels[] = {
+            {"Lab_Tasktype", "任务类型:", 19, 272, 61, 21},
+            {"Lab_RunPlan", "运行计划:", 211, 272, 61, 21},
+            {"Lab_RunMode", "运行方式:", 19, 304, 61, 21},
+            {"Lab_RunWait", "运行等待:", 211, 304, 61, 21},
+            {"Lab_WaitTime", "等待时间:", 402, 304, 61, 21},
+            {"Lab_WaitTime_S", "S", 558, 304, 17, 21},
+            {"Lab_RunAfter", "善后处理:", 595, 304, 61, 21},
+            {"Lab_RunPath", "执行路径:", 19, 336, 61, 21},
+        };
+        for (const DfmLabel& item : kLabels)
+        {
+            Field label = makeInfo(item.id, "", item.caption);
+            label.x = item.x;
+            label.y = item.y;
+            label.width = item.w;
+            label.height = item.h;
+            tasks.fields.push_back(std::move(label));
+        }
+
+        Field browse =
+            makeButton("Btn_Open", "浏览(&O)", "openTaskFile", "选一个要执行的程序/文件填进执行路径");
+        browse.x = 581;
+        browse.y = 331;
+        browse.width = 75;
+        browse.height = 27;
+        tasks.fields.push_back(std::move(browse));
+    }
 
     {
         const std::vector<std::string> labels = {"运行程序", "导注册表", "删除文件", "删除目录"};
@@ -926,18 +977,28 @@ Page tasksPage(const config::Config& cfg)
         ));
     }
 
-    // DFM 里是 5 个按钮（Btn_RunPlan1..5），标签逐字为 部署前/部署中/部署后/登录时/桌面后；
-    // 此处用互斥单选表达同一语义（不复刻 SC 观感）。
+    // DFM 里是 5 个按钮（Btn_RunPlan1..5），Caption 逐字为 部署前/部署中/部署后/登录时/桌面后。
+    // 它们坐在容器 Pl_RunPlan（组内 274,258 515x37）里，子控件相对容器 +9 起、
+    // 每个 93x27、横排间隔 99 —— 换成组内绝对坐标就是 278/377/476/575/675, y=267。
+    // 容器本身不画（SC 那里是一块透明面板），所以不建 Pl_RunPlan 这个 Group。
     {
         std::vector<std::string> labels;
         std::vector<std::string> ids;
         appendPhaseOptions(labels, ids);
         const std::string note = "DFM 同名按钮的 Caption 逐字为 部署前/部署中/部署后/登录时/桌面后";
+        static const int kBtnX[] = {278, 377, 476, 575, 675};
         for (std::size_t i = 0; i < ids.size(); ++i)
         {
-            tasks.fields.push_back(
-                makeRadio("Btn_RunPlan" + std::to_string(i + 1), labels[i], i == 0, "runPlan[].phase", note)
-            );
+            Field button =
+                makeRadio("Btn_RunPlan" + std::to_string(i + 1), labels[i], i == 0, "runPlan[].phase", note);
+            if (i < sizeof(kBtnX) / sizeof(kBtnX[0]))
+            {
+                button.x = kBtnX[i];
+                button.y = 267;
+                button.width = 93;
+                button.height = 27;
+            }
+            tasks.fields.push_back(std::move(button));
         }
     }
 
@@ -2214,6 +2275,17 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
     {
         return {
             "Lv_Tasklist",
+            // SC 的「计划任务」页有 8 个独立标签与一个「浏览」按钮，早前没建，
+            // 页面看着比 SC 空一大截（见 ui_pages.cpp 里 tasksPage 的说明）
+            "Lab_Tasktype",
+            "Lab_RunPlan",
+            "Lab_RunMode",
+            "Lab_RunWait",
+            "Lab_WaitTime",
+            "Lab_WaitTime_S",
+            "Lab_RunAfter",
+            "Lab_RunPath",
+            "Btn_Open",
             "Cb_Tasktype",
             "Btn_RunPlan1",
             "Btn_RunPlan2",
