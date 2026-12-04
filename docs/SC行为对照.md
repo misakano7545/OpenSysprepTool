@@ -539,48 +539,53 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 先把「到这一步为止」的完整报告写到 `--report` 指定的位置；界面里同时把回滚日志
 （`%TEMP%\ospt-journal.json`）写出去 —— 万一封装失败，工序 7 改过的注册表还能退。
 
-### 11.4 实测记录（2026-12-04，Win10 22H2 guest）
+### 11.4 实测记录
 
-| 变体 | 命令行 | 结果 |
-|---|---|---|
-| 不带 `/generalize`（`--audit --after quit`） | `"sysprep.exe" /audit /quit /quiet /unattend:"...\OsptSysprep.xml"` | **成功**：退出码 0、写出 `Sysprep_succeeded.tag`、报告 `ok=true`，4/7/8/13 四步完成 |
-| 带 `/generalize`（默认） | `"sysprep.exe" /generalize /audit /quit /quiet /unattend:...` | **失败在 Windows 侧**，见下 |
+#### 11.4.1 干净母盘上跑通完整封装（2026-12-04 22:41，Win10 Education 22H2）
 
-带 `/generalize` 那次 `setuperr.log` 的根因（原样摘录）：
+用 `D:\sys\zh-cn_windows_10_business_editions_version_22h2_*.iso` 无人值守装了一台全新母盘
+（`D:\vmhost\Win10Fresh\`，答案盘 `answer.iso` 含 `Autounattend.xml` + VMware Tools + 本程序），
+装完直接跑：
 
 ```
-SYSPRP Package Microsoft.BingSearch_1.1.33.0_x64__8wekyb3d8bbwe was installed for a user,
-       but not provisioned for all users. This package will not function properly in the sysprep image.
-SYSPRP Failed to remove apps for the current user: 0x80073cf2.
-SYSPRP RunPlatformActions:Failed while validating Sysprep session actions; dwRet = 0x3cf2
+ospt --pack pack_fresh.json --execute --report C:\osp\r.json --journal C:\osp\j.json
 ```
 
-**根因（2026-12-04 第二次排查后钉死，推翻前一版结论）**：
-
-| 检查项 | 实测 |
+| 证据 | 值 |
 |---|---|
-| `Get-AppxProvisionedPackage -Online` | **41 个**，预置库是好的 |
-| `HKLM\...\AppxAllUserStore\ProvisionedPackages` | 键不存在 —— 但这一项**不能**作为「预置库空了」的证据，预置数据在 `StateRepository-*.srd` 里，那个文件在（3 MB） |
-| `Get-AppxPackage`（当前用户） | **0x80070002 系统找不到指定的文件** |
-| `C:\Users\Administrator\AppData\Local\Microsoft\Windows\AppRepository` | **不存在** |
-| `C:\Users\Administrator\AppData\Local\Microsoft\Windows\Application Data` | **不存在** |
+| 命令行 | `"sysprep.exe" /generalize /oobe /quit /quiet /unattend:"C:\Users\dev\AppData\Local\Temp\OsptSysprep.xml"` —— 与 SC 的实测命令行**逐项一致** |
+| 退出码 | 0 |
+| 成功标记 | `C:\Windows\System32\Sysprep\Sysprep_succeeded.tag` 0 字节，22:41 生成 |
+| ImageState | `IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE`（这就是「通用化完成、等待 OOBE」） |
+| 报告 | `ok=true`，工序 4/7/8/13 = ok，其余 9 步带理由跳过 |
+| 交付的应答文件 | `C:\Windows\Panther\unattend.xml` 1,766 B，`<settings pass="generalize" wasPassProcessed="true">` —— sysprep 确实消费了它 |
+| `setuperr.log` | **0 字节**（无任何错误） |
+| 回滚日志 | 2 条（`bcdedit timeout 30` + `InitialKeyboardIndicators` 原值） |
 
-也就是说：预置这边是全的，坏的是 **Administrator 这个用户的 per-user Appx 状态目录整块没了**。
-`Get-AppxPackage` 因此拿不到列表 → sysprep 的 `RemoveAllApps` 无从下手 →
-`0x80073cf2`。这台机器此前被 SC 封装过三次，最后一次封装把这个用户的 Appx 状态带走了。
+结论：一条命令从体检跑到「通用化完成」，与 SC 的形态一致。
 
-本工具在这里的做法是**如实报出**：工序 8 判失败、`RESULT: FAILED`、
-把 `setuperr.log` 末 20 行贴进报告与界面。没有伪造 tag，也没有把失败说成成功。
+#### 11.4.2 取证通道：封印之后怎么拿证据
 
-> 这条**不是代码缺陷**，是这个家的 Windows 自己的毛病：换 SC 来跑也是同一句错。
-> 但它没法在这台 VM 上销账 —— 试过的三条路都不通：
-> ① 回退 `clean-before-scpt` 干净快照 → Administrator 认证失败（该快照早于设密码，
-> 账号在 OOBE 待机态），vmrun 无法登录；
-> ② Win7 / Win11 / Win11-23H2 三台 VM → **都没装 VMware Tools**，guest 操作一律挂死，
-> 且 Win7/Win11 没有快照；
-> ③ 就地修 Appx 状态 → `Remove-AppxPackage` 要先能枚举（枚举本身就报 0x70002），
-> 用 DISM 重新预置又缺 `.appx` 源文件（`C:\Program Files\WindowsApps` 里只剩解包后的目录），
-> 且该目录 ACL 归 TrustedInstaller，管理员也读不动。
->
-> 要彻底销账只剩一条：用 `/d/sys/zh-cn_windows_10_business_editions_version_22h2_*.iso`
-> 装一台全新母盘，在那上面跑 `--pack --execute`。这一步会新建约 25 GB 的虚拟机。
+sysprep 一成功，`vmrun` 的 guest 操作全部失效（`Error: 未知错误`），读文件、截屏都不行。
+**不要用 `reset hard` 抢救** —— 上一轮这么做，NTFS 把刚写的报告与输出文件回滚了，
+`pack-fresh-result.json` 与 `out-*.txt` 直接消失，等于白跑一次；而且硬断电可能打断 sysprep。
+
+可行的做法是让**客户机自己把证据 POST 出来**：宿主起一个接收端，job 里在 sysprep 之后
+用 `curl.exe -X POST --data-binary "@C:\osp\r.json" http://192.168.132.1:8099/upload?name=...`
+上传报告、tag 列表、ImageState、交付的应答文件。guest 内部的 wscript 派发链在封印后
+照常运行，HTTP 通道不受影响。
+
+#### 11.4.3 旧 VM 上为什么永远失败（已查清，与被测程序无关）
+
+`D:\vmhost\Win10\` 那台被 SC 封过三次，`/generalize` 必报 `0x80073cf2`。根因是
+**Administrator 这个用户的 per-user Appx 状态目录整块缺失**
+（`%LOCALAPPDATA%\Microsoft\Windows\AppRepository` 与 `Application Data` 都不存在），
+于是 `Get-AppxPackage` 报 `0x80070002`、sysprep 的 `RemoveAllApps` 无从下手。
+预置库本身是好的（`Get-AppxProvisionedPackage -Online` 报 41 个包）。
+
+同一台机器上用干净母盘跑，同样的代码、同样的命令行，`ok=true`、`setuperr.log` 为空。
+**所以那不是代码缺陷，是那台 guest 的 Windows 自己的毛病。**
+
+> 注：`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\ProvisionedPackages`
+> 这个键在新装的健康系统上**同样不存在**（实测），不能拿它当作「预置库空了」的证据。
+> 预置数据在 `StateRepository-*.srd` 里。

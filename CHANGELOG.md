@@ -25,15 +25,23 @@
     确认后在工作线程里跑（`host/ui/pack_runner.cpp`），状态栏逐步刷「工序 N/13」，
     失败落完成页。冒烟态只记录意图 —— 封装不可逆，绝不能让冒烟点一下就把系统封了
   - **`ospt --pack <cfg.json> [--dry-run|--execute]`**：同一条链的命令行入口
-- **VM 里真封成功一次**（不粉饰口径）：`ospt --pack ... --execute --audit --after quit`
-  在 Win10 22H2 guest 里跑完 4/7/8/13 四步，sysprep 退出码 0、写出
-  `Sysprep_succeeded.tag`、报告 `ok=true`。**同一台机器上带 `/generalize` 的变体会失败**，
-  原因在 Windows 侧：Administrator 这个用户的 per-user Appx 状态目录整块没了
-  （`%LOCALAPPDATA%\Microsoft\Windows\AppRepository` 与 `Application Data` 都不存在），
-  于是 `Get-AppxPackage` 报 `0x80070002`、sysprep 的 RemoveAllApps 无从下手 →
-  `0x80073cf2`。预置库本身是好的（`Get-AppxProvisionedPackage -Online` 报 41 个）。
-  这台 VM 被 SC 封过三次，最后一次把这个用户的 Appx 状态带走了。本工具做的事是把它
-  原样报出来（含 setuperr 末 20 行）；销账要靠一台全新母盘，见 §11.4 的三条死路
+- **VM 里真封成功，带 `/generalize`**（干净母盘实测，2026-12-04 22:41）：
+  `ospt --pack ... --execute` 在全新无人值守装的 Win10 Education 22H2 上跑完
+  4/7/8/13 四步，命令行与 SC 实测逐项一致
+  （`/generalize /oobe /quit /quiet /unattend:"..."`），退出码 0、写出
+  `Sysprep_succeeded.tag`、`ImageState=IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE`、
+  `setuperr.log` 为 0 字节、报告 `ok=true`。
+  另有一条 `/audit`（不 generalize）的变体在旧 VM 上同样跑通过
+- **旧 VM 上 `/generalize` 必失败的原因已查清，与本程序无关**：那台 guest 被 SC 封过三次，
+  Administrator 的 per-user Appx 状态目录整块缺失（`%LOCALAPPDATA%\Microsoft\Windows\AppRepository`
+  与 `Application Data` 都不存在），`Get-AppxPackage` 报 `0x80070002`，
+  sysprep 的 RemoveAllApps 无从下手 → `0x80073cf2`。同一份代码在干净母盘上 `ok=true`。
+  顺带纠正一处错判：`AppxAllUserStore\ProvisionedPackages` 这个键在健康系统上同样不存在，
+  不能拿它当「预置库空了」的证据（实测 `Get-AppxProvisionedPackage -Online` 报 41 个包）
+- **取证通道：sysprep 封印后靠客户机自己 POST 出来**：sysprep 一成功 `vmrun` 的 guest
+  操作就全废，`reset hard` 抢救会让 NTFS 回滚掉刚写的证据（实测丢过一次）。
+  改成 job 里在 sysprep 之后用 `curl.exe -X POST` 把报告、tag 列表、ImageState、
+  交付的应答文件发到宿主接收端，封印不影响这条通道
 - **主界面按 SC 活体实测 1:1 还原**：界面参数全部来自虚拟机里
   `EnumChildWindows` 抓到的控件树与逐像素取色，不再照任何参考图发挥。
   实测数据与取证方法落在 `docs/SC行为对照.md` §十，是后续改界面的唯一基准：
