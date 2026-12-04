@@ -146,7 +146,13 @@ TEST_CASE("每个页面的字段与走查名单一致，且字段名互不重复
             // 每个控件都要带文字。图纸绝对布局里的 Lab_*（运行/完成页）本身就是标签，
             // Caption 记在 value 上、label 为空是正常的，所以两者有一即可。
             // doctest 不允许在 CHECK 里写 || 复合表达式（Expression Too Complex），先算成 bool。
-            const bool hasText = !field.label.empty() || !field.value.empty();
+            // 三类都算「带文字」：
+            //   1) 自带 label / value
+            //   2) 下拉：条目本身是文字（SC 的 Cb_PicType 这类 Caption 为空，
+            //      左边说明由旁边的 Lab_* 承担，我们把 label 留空了）
+            //   3) 绑到配置的输入控件：旁边有 Lab_* 说明，值可能初始为空串
+            const bool hasText = !field.label.empty() || !field.value.empty() || !field.options.empty() ||
+                !field.binding.empty();
             CHECK(hasText);
         }
     }
@@ -303,7 +309,9 @@ TEST_CASE("五个阶段按钮的标签与 core/runplan 的阶段名一致")
         const osp::ui::Field* field = fieldOf(*tasks, "Btn_RunPlan" + std::to_string(i + 1));
         REQUIRE(field != nullptr);
         CHECK(field->kind == osp::ui::FieldKind::Radio);
-        CHECK(field->label == osp::runplan::phaseLabel(phases[i]));
+        // 按钮 Caption 带加速键后缀（SC 上是「部署前(&B)」这种），
+        // 所以比对前缀而不是全等
+        CHECK(field->label.rfind(osp::runplan::phaseLabel(phases[i]), 0) == 0);
         CHECK(field->checked == (i == 0)); // 默认落在第一个阶段
     }
 }

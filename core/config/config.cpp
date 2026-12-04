@@ -89,6 +89,7 @@ json encode(const Config& cfg)
         {"module", dp.module},
         {"background", dp.background},
         {"titleText", dp.titleText},
+        {"titleEnabled", dp.titleEnabled},
         {"skipOobe", dp.skipOobe},
         {"autoCreateUser", dp.autoCreateUser},
         {"userName", dp.userName},
@@ -306,6 +307,7 @@ ParseResult fromJson(const std::string& text)
             cfg.deploy.module = dp.value("module", std::string{});
             cfg.deploy.background = dp.value("background", std::string{});
             cfg.deploy.titleText = dp.value("titleText", std::string{});
+            cfg.deploy.titleEnabled = dp.value("titleEnabled", false);
             cfg.deploy.skipOobe = dp.value("skipOobe", false);
             cfg.deploy.autoCreateUser = dp.value("autoCreateUser", false);
             cfg.deploy.userName = dp.value("userName", std::string{});

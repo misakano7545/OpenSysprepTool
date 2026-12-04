@@ -139,6 +139,9 @@ struct DeploySettings
     std::string module;     // grid / trueTrans / colorBar / image
     std::string background; // single / multi / systemDefault
     std::string titleText;
+    // 部署画面顶部标题的开关（DFM 的 Cb_DeployTitle）。titleText 非空不等于要显示：
+    // SC 是「勾上开关 + 填内容」两件事，所以单独存一个布尔。
+    bool titleEnabled = false;
     bool skipOobe = false;
     bool autoCreateUser = false;
     std::string userName;

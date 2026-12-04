@@ -390,12 +390,12 @@ def main(argv: list[str]) -> int:
     # + Lab_DeployResolution + Lab_DeployMul；当前系统多出的 1 = Lv_ScanOut（体检结果表）；
     # 完成页多出的 1 = Btn_Back —— 都是「图纸上有位置、模型原本没建」或用户走不通时
     # 补的入口与标签，坐标由页面函数给。
-    check("坐标核对覆盖 139 个控件（七个页面）", len(placed) == 139, f"{len(placed)} 条")
+    check("坐标核对覆盖 150 个控件（七个页面）", len(placed) == 150, f"{len(placed)} 条")
     # 逐页都要有核对记录，防止某一页悄悄退回自动排列
     # 页标题是导航上的文案（SC 活体实测）：第 1 页「当前系统」（图纸 sheet 叫「母盘系统」）、
     # 第 5 页「系统封装」（图纸 sheet 叫「封装过程」）—— 两者在 SC 里本来就不一样。
     for page_name, expected in (("当前系统", 28), ("目标系统", 35), ("计划任务", 25),
-                                ("部署过程", 16), ("系统封装", 21), ("运行", 5), ("完成", 9)):
+                                ("部署过程", 23), ("系统封装", 25), ("运行", 5), ("完成", 9)):
         pages = [p for p in report.get("pages", []) if p.get("title") == page_name]
         if not pages:
             check(f"报告里有 {page_name} 页", False)

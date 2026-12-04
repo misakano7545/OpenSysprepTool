@@ -989,8 +989,14 @@ Page tasksPage(const config::Config& cfg)
         static const int kBtnX[] = {278, 377, 476, 575, 675};
         for (std::size_t i = 0; i < ids.size(); ++i)
         {
+            // SC 上这五个按钮的 Caption 带加速键：部署前(&B)/部署中(&C)/部署后(&A)/
+            // 登录时(&L)/进桌面(&D)。runplan::phaseLabel() 给的是不带加速键的纯文字
+            // （任务表里要用），所以这里补后缀。
+            static const char* kAccel[] = {"(&B)", "(&C)", "(&A)", "(&L)", "(&D)"};
+            const std::string caption =
+                i < sizeof(kAccel) / sizeof(kAccel[0]) ? labels[i] + kAccel[i] : labels[i];
             Field button =
-                makeRadio("Btn_RunPlan" + std::to_string(i + 1), labels[i], i == 0, "runPlan[].phase", note);
+                makeRadio("Btn_RunPlan" + std::to_string(i + 1), caption, i == 0, "runPlan[].phase", note);
             if (i < sizeof(kBtnX) / sizeof(kBtnX[0]))
             {
                 button.x = kBtnX[i];
@@ -1077,7 +1083,9 @@ Page tasksPage(const config::Config& cfg)
 
     tasks.fields.push_back(makeEdit("Ed_RunPath", "路径", "", "runPlan[].target", "DFM: Ed_RunPath"));
     tasks.fields.push_back(makeEdit("Ed_CmdLine", "执行参数", "", "runPlan[].arguments", "DFM: Ed_CmdLine"));
-    tasks.fields.push_back(makeButton("Btn_Add", "添加", "addTask", "把上面这一行追加进 config.runPlan"));
+    tasks.fields.push_back(
+        makeButton("Btn_Add", "添加任务(&T)", "addTask", "把上面这一行追加进 config.runPlan")
+    );
     page.groups.push_back(std::move(tasks));
 
     // 位置全部来自 DFM（tools/gen_ui_coords.py 生成）；字段缺坐标时该函数
@@ -1101,10 +1109,13 @@ Page tasksPage(const config::Config& cfg)
             "delTask",
             "先在任务列表里点中一行，再点这里；误加的任务不删掉会在部署时真的执行"
         );
+        // 这一行 x=662 处的 DFM 位置被第 5 个阶段按钮（675,267）占着 ——
+        // 早前「删除选中」摆在这儿，正好把它盖住，截图里第五个按钮就消失了。
+        // 挪到「添加任务」下方：组内 y=360，加标题带后落在 378 的组框内，不与任何控件重叠。
         remove.x = 662;
-        remove.y = 267;
+        remove.y = 360;
         remove.width = 106;
-        remove.height = 26;
+        remove.height = 16;
         group.fields.push_back(std::move(remove));
     }
     return page;
@@ -1122,6 +1133,26 @@ Page deployPage(const config::Config& cfg)
     Group set;
     set.id = "Gb_DeploySet";
     set.caption = "部署设置";
+    // Cb_PicType / Btn_Open_Pic / Lab_PicSpeed / Lab_PicTime 在 DFM 里就有，
+    // 早前没建，于是「部署设置」组上半截比 SC 少了一整行控件。
+    {
+        const std::vector<std::string> labels = {"单图背景", "多图背景", "系统默认"};
+        const std::vector<std::string> ids = {"single", "multi", "systemDefault"};
+        set.fields.push_back(makeCombo(
+            "Cb_PicType",
+            "",
+            labels,
+            ids,
+            indexOf(ids, cfg.deploy.background, 0),
+            "deploy.background",
+            "图纸该下拉为空；运行时 SC 显示「单图背景」，三条取值见 deploy.background"
+        ));
+        set.fields.push_back(
+            makeButton("Btn_Open_Pic", "浏览(&O)", "pickDeployImage", "选一张部署背景图填进 Ed_PicPath")
+        );
+        set.fields.push_back(makeInfo("Lab_PicSpeed", "", "多图切换速度:"));
+        set.fields.push_back(makeInfo("Lab_PicTime", "", "秒"));
+    }
     set.fields.push_back(makeEdit(
         "Ed_PicPath",
         "部署背景图片路径",
@@ -1148,7 +1179,7 @@ Page deployPage(const config::Config& cfg)
             joinResolution(cfg.deploy.deployResolutionX, cfg.deploy.deployResolutionY);
         set.fields.push_back(makeCombo(
             "Cb_DeployResolution",
-            "部署分辨率",
+            "", // 左边说明由 Lab_DeployResolution 承担，DFM 里该下拉 Caption 为空
             labels,
             ids,
             indexOf(ids, current, 0),
@@ -1170,9 +1201,13 @@ Page deployPage(const config::Config& cfg)
         "deploy.deployResolutionY",
         "0 = 不设置"
     ));
+    set.fields.push_back(makeInfo("Lab_DeployFontcolour", "", "部署文字颜色:"));
     set.fields.push_back(
-        makeEdit("Ed_DeployFontcolour", "部署文字颜色", cfg.deploy.fontColor, "deploy.fontColor", "只存配置")
+        makeEdit("Ed_DeployFontcolour", "", cfg.deploy.fontColor, "deploy.fontColor", "只存配置")
     );
+    set.fields.push_back(makeButton(
+        "Btn_DeployFontcolour", "取色(&C)", "pickFontColor", "把选中的颜色填进 Ed_DeployFontcolour"
+    ));
     set.fields.push_back(makeEdit(
         "Ed_DeployTitle",
         "部署顶部标题",
@@ -1180,8 +1215,15 @@ Page deployPage(const config::Config& cfg)
         "deploy.titleText",
         "图纸另有 Cb_DeployTitle 开关，开关语义由本字段非空表达"
     ));
+    set.fields.push_back(makeCheck(
+        "Cb_DeployTitle",
+        "开启部署顶部文字标题展示，自定义内容：",
+        cfg.deploy.titleEnabled,
+        "deploy.titleEnabled",
+        "图纸 Caption 逐字；勾上才把 Ed_DeployTitle 的内容画到部署画面顶部"
+    ));
     set.fields.push_back(
-        makeCheck("Cb_Skipoobe", "跳过 OOBE", cfg.deploy.skipOobe, "deploy.skipOobe", "图纸 Caption 逐字")
+        makeCheck("Cb_Skipoobe", "跳过OOBE", cfg.deploy.skipOobe, "deploy.skipOobe", "图纸 Caption 逐字")
     );
     set.fields.push_back(makeCheck(
         "Cb_AddUser",
@@ -1206,7 +1248,7 @@ Page deployPage(const config::Config& cfg)
     ));
     set.fields.push_back(makeCheck(
         "Cb_Admin",
-        "开启 administrator",
+        "开启Administrator",
         cfg.deploy.enableAdministrator,
         "deploy.enableAdministrator",
         "图纸 Caption 逐字"
@@ -1268,7 +1310,7 @@ Page deployPage(const config::Config& cfg)
         {
             continue;
         }
-        Field caption = makeInfo("Lab_DeployResolution", "", "部署分辨率:");
+        Field caption = makeInfo("Lab_DeployResolution", "", "部署分辨率设置:");
         caption.x = 14;
         caption.y = 78;
         caption.width = 100;
@@ -1297,9 +1339,16 @@ Page sysprepPage(const config::Config& cfg)
 
     Group run;
     run.id = "Gb_Sysprep_Run";
+    // DFM 里「封装后处理：」是独立标签，之前没建
+    run.fields.push_back(makeInfo("Lab_AfterSysprep", "", "封装后处理:"));
     run.caption = "封装";
     run.fields.push_back(makeButton(
-        "Btn_Syspreprun", "开始封装", "sysprepRun", "只暂存意图；真正封装要由 --sysprep --execute 启动"
+        "Btn_Syspreprun", "开始封装(&R)", "sysprepRun", "只暂存意图；真正封装要由 --sysprep --execute 启动"
+    ));
+    // DFM 里「高级设置(&A)」是 TMlSkinColorButton（不是 TMlSkinButton），
+    // 按类名枚举会漏掉它 —— 这也是它之前一直没被建出来的原因。
+    run.fields.push_back(makeButton(
+        "Btn_Sysprepaset", "高级设置(&A)", "advancedSettings", "打开 TMFFUN 高级设置窗体（18 个页签）"
     ));
     page.groups.push_back(std::move(run));
 
@@ -1308,14 +1357,14 @@ Page sysprepPage(const config::Config& cfg)
     device.caption = "设备类";
     device.fields.push_back(makeCheck(
         "Cb_Uninstalldriver",
-        "卸载本机驱动",
+        "卸载本机设备驱动",
         cfg.sysprep.uninstallDrivers,
         "sysprep.uninstallDrivers",
         "图纸默认勾选"
     ));
     device.fields.push_back(makeCheck(
         "Cb_LoadSrsDrv",
-        "加载 SRS 磁盘控制器驱动",
+        "加载SRS磁盘控制器驱动",
         cfg.sysprep.loadSrsDrivers,
         "sysprep.loadSrsDrivers",
         "图纸默认勾选；对应 M6 的 SRS 注入"
@@ -1335,7 +1384,7 @@ Page sysprepPage(const config::Config& cfg)
     // 图纸另外两项是『联盟封装方式』『会员封装方式』——宪章 §7 红线，一律不做
     type.fields.push_back(makeRadio(
         "Rb_Sysprep_Type1",
-        "传统封装方式",
+        "系统封装传统方式[普通用户]",
         true,
         "sysprep.mode",
         "图纸默认选中；联盟/会员封装方式按 §7 红线不做"
@@ -1354,14 +1403,14 @@ Page sysprepPage(const config::Config& cfg)
     ));
     sysset.fields.push_back(makeCheck(
         "Cb_Cleanjunkfiles",
-        "封装后清理系统无用文件",
+        "封装后清理系统垃圾文件",
         cfg.sysprep.cleanTemp,
         "sysprep.cleanTemp",
         "图纸默认勾选"
     ));
     sysset.fields.push_back(makeCheck(
         "Cb_Dllcache",
-        "清理 DLLcache 目录并在部署时还原(减少体积)",
+        "清理DLLcache目录并在部署时还原(减少体积)",
         cfg.sysprep.cleanDllCache,
         "sysprep.cleanDllCache",
         "图纸默认勾选"
@@ -1393,6 +1442,9 @@ Page sysprepPage(const config::Config& cfg)
 
     Group net;
     net.id = "Gb_Sysprep_Netset";
+    // DFM 里这两个是独立标签，之前没建 —— 「域用户」「用户密码」两格只剩输入框
+    net.fields.push_back(makeInfo("Lab_Domain_user", "", "域用户："));
+    net.fields.push_back(makeInfo("Lab_Domain_pw", "", "用户密码："));
     net.caption = "网络类";
     const bool joinDomain = !cfg.sysprep.domain.empty();
     net.fields.push_back(makeRadio(
@@ -1408,11 +1460,11 @@ Page sysprepPage(const config::Config& cfg)
         makeEdit("Ed_Domain_name", "域名", cfg.sysprep.domain, "sysprep.domain", "DFM: Ed_Domain_name")
     );
     net.fields.push_back(makeEdit(
-        "Ed_Domain_user", "域用户", cfg.sysprep.domainUser, "sysprep.domainUser", "DFM: Ed_Domain_user"
+        "Ed_Domain_user", "域用户:", cfg.sysprep.domainUser, "sysprep.domainUser", "DFM: Ed_Domain_user"
     ));
     net.fields.push_back(makeEdit(
         "Ed_Domain_pw",
-        "域密码",
+        "用户密码:",
         cfg.sysprep.domainPassword,
         "sysprep.domainPassword",
         "授权新增字段；界面上以掩码显示"
@@ -1431,7 +1483,7 @@ Page sysprepPage(const config::Config& cfg)
     ));
     server.fields.push_back(makeRadio(
         "Rb_EverySer",
-        "每服务器,同时连接数",
+        "每服务器,同时连接数：",
         cfg.sysprep.perServerLicensing,
         "sysprep.perServerLicensing",
         "授权新增字段"
@@ -2322,15 +2374,25 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
             "Lab_DeployTip",
             "Lab_DeployResolution",
             "Lab_DeployMul",
+            // 以下 7 项是 DFM 的 MlSkinTabSheet4 里本来就有、早前没建的
+            "Cb_PicType",
+            "Btn_Open_Pic",
+            "Lab_PicSpeed",
+            "Lab_PicTime",
+            "Lab_DeployFontcolour",
+            "Btn_DeployFontcolour",
+            "Cb_DeployTitle",
         };
     }
     if (pageId == "sysprep")
     {
         return {
-            "Btn_Syspreprun",    "Cb_Uninstalldriver", "Cb_LoadSrsDrv", "Cb_Createnewsid", "Rb_Sysprep_Type1",
-            "Cb_Cutdesktopfile", "Cb_Cleanjunkfiles",  "Cb_Dllcache",   "Cb_AutoLogon",    "Ed_LogonPassword",
-            "Se_LogonCount",     "Rb_WorkGroup",       "Rb_Domain",     "Ed_WorkGroup",    "Ed_Domain_name",
-            "Ed_Domain_user",    "Ed_Domain_pw",       "Rb_EveryOne",   "Rb_EverySer",     "Se_Serconut",
+            "Btn_Syspreprun",   "Btn_Sysprepaset",    "Lab_AfterSysprep",  "Lab_Domain_user",
+            "Lab_Domain_pw",    "Cb_Uninstalldriver", "Cb_LoadSrsDrv",     "Cb_Createnewsid",
+            "Rb_Sysprep_Type1", "Cb_Cutdesktopfile",  "Cb_Cleanjunkfiles", "Cb_Dllcache",
+            "Cb_AutoLogon",     "Ed_LogonPassword",   "Se_LogonCount",     "Rb_WorkGroup",
+            "Rb_Domain",        "Ed_WorkGroup",       "Ed_Domain_name",    "Ed_Domain_user",
+            "Ed_Domain_pw",     "Rb_EveryOne",        "Rb_EverySer",       "Se_Serconut",
             "Cb_AfterSysprep",
         };
     }

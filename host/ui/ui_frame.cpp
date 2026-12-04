@@ -1483,7 +1483,26 @@ public:
                         }
                         else
                         {
+                            // 第一列按表头文字实测宽度定，别写死 56 ——
+                            // 9pt 宋体下「运行计划」四个字就装不下，会被截成「运行…」
                             widths[0] = 56;
+                            {
+                                HDC dc = ::GetDC(list.m_hWnd);
+                                if (dc != nullptr)
+                                {
+                                    HGDIOBJ previous = ::SelectObject(dc, list.GetFont());
+                                    SIZE extent = {};
+                                    const std::wstring header = toWide(field.columns[0]);
+                                    if (::GetTextExtentPoint32W(
+                                            dc, header.c_str(), static_cast<int>(header.size()), &extent
+                                        ) != 0)
+                                    {
+                                        widths[0] = (std::max)(56, static_cast<int>(extent.cx) + 18);
+                                    }
+                                    ::SelectObject(dc, previous);
+                                    ::ReleaseDC(list.m_hWnd, dc);
+                                }
+                            }
                             widths[1] = 150;
                             const int rest = total - widths[0] - widths[1];
                             const int others = count - 2;
@@ -2008,6 +2027,85 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
             RECT client = {};
             ::GetClientRect(panel->m_hWnd, &client);
             panel->layout(client.right, client.bottom, false);
+        }
+    }
+    else if (action == "advancedSettings")
+    {
+        // 冒烟必须早早退出：TMFFUN 是模态窗体，一开就卡住冒烟脚本的驱动循环
+        // （实测：--ui-smoke-test 挂在第一条命令上不再往下走）。
+        // 和 --repair / 部署一样，冒烟下只记意图。
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）已记录打开高级设置的意图");
+            return;
+        }
+        // DFM 里「高级设置(&A)」是 TMlSkinColorButton。SC 点它打开 TMFFUN 总窗体；
+        // 我们已经有 tmffun.cpp（18 个页签），这里直接调起来，别让它点了没反应。
+        const int initialTab = osp::ui::tmffunTabIndex("MlSkinTabSheet3");
+        if (osp::ui::showTmffunDialog(m_hWnd, cfg, initialTab))
+        {
+            configDirty = true;
+            refreshStatus();
+        }
+    }
+    else if (action == "pickDeployImage" || action == "pickFontColor")
+    {
+        // GetOpenFileNameW 是系统模态对话框，冒烟下一打开就再也回不来。
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）已记录选择文件的意图");
+            return;
+        }
+        const bool isImage = action == "pickDeployImage";
+        const wchar_t* filter =
+            isImage ? L"图片文件\0*.bmp;*.jpg;*.png\0所有文件\0*.*\0\0" : L"所有文件\0*.*\0\0";
+        wchar_t path[MAX_PATH] = {};
+        OPENFILENAMEW dialog = {};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = m_hWnd;
+        dialog.lpstrFilter = filter;
+        dialog.lpstrFile = path;
+        dialog.nMaxFile = MAX_PATH;
+        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (isImage)
+        {
+            dialog.lpstrTitle = L"选择部署背景图片";
+        }
+        if (::GetOpenFileNameW(&dialog) != 0)
+        {
+            // 图片路径直接写回 Ed_PicPath；取色按钮本身要的是颜色值，
+            // 选文件没意义，这里只说明现状（颜色输入框仍是手填）。
+            if (isImage)
+            {
+                // 写回模型而不是直接 SetWindowText：模型是唯一真相，
+                // 面板重建时会从模型取文字，只改控件会被下次重建冲掉。
+                // 这个文件里只有 toWide，没有 toUtf8；路径要存成 UTF-8 才能进 cfg.json
+                const int need = ::WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+                std::string utf8(need > 0 ? static_cast<std::size_t>(need - 1) : 0, '\0');
+                if (need > 1)
+                {
+                    ::WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8.data(), need, nullptr, nullptr);
+                }
+                cfg.deploy.backgroundImage = utf8;
+                if (panel != nullptr)
+                {
+                    panel->rebuild();
+                    RECT client = {};
+                    ::GetClientRect(panel->m_hWnd, &client);
+                    panel->layout(client.right, client.bottom, false);
+                }
+                configDirty = true;
+                setStatus("已选择部署背景图片");
+            }
+        }
+        else if (!isImage)
+        {
+            osp::ui::showMessageDialog(
+                m_hWnd,
+                "取色器还没接上系统的 ChooseColor 对话框。\n\n"
+                "现在可以：直接在「部署文字颜色」输入框里填 #RRGGBB，或留空用默认色。",
+                osp::ui::MessageKind::Info
+            );
         }
     }
     else if (action == "srsRun")

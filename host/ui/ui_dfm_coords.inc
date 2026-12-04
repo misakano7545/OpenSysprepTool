@@ -66,6 +66,10 @@ inline constexpr DfmCoord kDfmCoords[] = {
     {"tasks", "Gb_Tasklist", "Sed_WaitTime", 469, 299, 90, 26, true},
     {"tasks", "Gb_Tasklist", "", 3, 3, 794, 375, true},
     {"deploy", "Gb_DeploySet", "Ed_PicPath", 119, 11, 322, 26, true},
+    {"deploy", "Gb_DeploySet", "Btn_Open_Pic", 447, 11, 75, 27, true},
+    {"deploy", "Gb_DeploySet", "Lab_PicSpeed", 528, 16, 106, 21, true},
+    {"deploy", "Gb_DeploySet", "Lab_PicTime", 695, 16, 26, 21, true},
+    {"deploy", "Gb_DeploySet", "Cb_PicType", 14, 11, 99, 26, true},
     {"deploy", "Gb_DeploySet", "Ed_PicSpeed", 640, 11, 49, 26, true},
     {"deploy", "Gb_DeploySet", "Lab_DeployResolution", 11, 85, 102, 21, true},
     {"deploy", "Gb_DeploySet", "Cb_DeployResolution", 119, 78, 97, 26, true},
@@ -73,10 +77,13 @@ inline constexpr DfmCoord kDfmCoords[] = {
     {"deploy", "Gb_DeploySet", "Ed_DeployResolution_Height", 309, 78, 69, 26, true},
     {"deploy", "Gb_DeploySet", "Cb_Skipoobe", 14, 122, 102, 17, true},
     {"deploy", "Gb_DeploySet", "Cb_AddUser", 273, 122, 154, 17, true},
+    {"deploy", "Gb_DeploySet", "Lab_DeployFontcolour", 384, 85, 90, 21, true},
     {"deploy", "Gb_DeploySet", "Ed_DeployFontcolour", 536, 80, 78, 26, true},
+    {"deploy", "Gb_DeploySet", "Btn_DeployFontcolour", 620, 81, 87, 27, true},
     {"deploy", "Gb_DeploySet", "Btn_DisableVmrun", 433, 122, 153, 17, true},
     {"deploy", "Gb_DeploySet", "Cb_Tampering", 599, 122, 116, 17, true},
     {"deploy", "Gb_DeploySet", "Cb_Admin", 119, 122, 148, 17, true},
+    {"deploy", "Gb_DeploySet", "Cb_DeployTitle", 14, 51, 243, 17, true},
     {"deploy", "Gb_DeploySet", "Ed_DeployTitle", 263, 44, 444, 26, true},
     {"deploy", "Gb_DeploySet", "", 36, 20, 725, 173, true},
     {"deploy", "Gb_DeployModular", "", 36, 199, 725, 162, true},
@@ -90,7 +97,9 @@ inline constexpr DfmCoord kDfmCoords[] = {
     {"sysprep", "Gb_Sysprep_Netset", "Rb_WorkGroup", 3, 14, 65, 17, true},
     {"sysprep", "Gb_Sysprep_Netset", "Rb_Domain", 169, 14, 67, 17, true},
     {"sysprep", "Gb_Sysprep_Netset", "Ed_Domain_name", 238, 9, 97, 26, true},
+    {"sysprep", "Gb_Sysprep_Netset", "Lab_Domain_user", 352, 14, 64, 20, true},
     {"sysprep", "Gb_Sysprep_Netset", "Ed_Domain_user", 418, 9, 97, 26, true},
+    {"sysprep", "Gb_Sysprep_Netset", "Lab_Domain_pw", 534, 14, 76, 20, true},
     {"sysprep", "Gb_Sysprep_Netset", "Ed_Domain_pw", 616, 9, 97, 26, true},
     {"sysprep", "Gb_Sysprep_Netset", "Ed_WorkGroup", 70, 9, 75, 26, true},
     {"sysprep", "Gb_Sysprep_Ser", "Rb_EveryOne", 3, 12, 118, 17, true},
@@ -113,6 +122,6 @@ inline constexpr DfmCoord kDfmCoords[] = {
 // tasks 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
 //   Lab_Tasktype、Lab_RunPlan、Lab_RunWait、Lab_RunMode、Lab_RunAfter、Lab_RunPath、Pl_RunPlan、Btn_RunPlan1、Btn_RunPlan2、Btn_RunPlan3、Btn_RunPlan4、Btn_RunPlan5、Bar2、Bar1、Lab_WaitTime_S、Lab_WaitTime
 // deploy 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
-//   Btn_Open_Pic、Lab_PicSpeed、Lab_PicTime、Cb_PicType、Lab_DeployResolutionX、Lab_DeployFontcolour、Pan_DeployFontcolour、Btn_DeployFontcolour、Cb_DeployTitle、Lv_DeployModular、Bar_Dm1、Bar_Dm2
+//   Lab_DeployResolutionX、Pan_DeployFontcolour、Lv_DeployModular、Bar_Dm1、Bar_Dm2
 // sysprep 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
-//   Rb_Sysprep_Type2、Rb_Sysprep_Type3、Lab_Domain_user、Lab_Domain_pw
+//   Rb_Sysprep_Type2、Rb_Sysprep_Type3
