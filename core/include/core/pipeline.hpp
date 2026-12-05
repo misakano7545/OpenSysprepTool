@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "core/config.hpp"
+#include "core/deploy_install.hpp"
 #include "core/prepare.hpp"
 #include "core/sysinfo.hpp"
 #include "core/sysprep.hpp"
@@ -61,6 +62,13 @@ struct Options
     // 这两步在 Vista+ 上要么不适用、要么做了没效果，所以默认关闭；
     // 打开前会先导出一份注册表备份，动作全部进回滚日志。
     bool allowRiskySteps = false;
+    // 工序 12 铺完组件后要不要真跑一次 osptd 证明能起来。单测里关掉，
+    // 因为测试机上没有装好的 osptd.exe；真实封装永远开着。
+    bool skipRuntimeVerify = false;
+    // 目标机的盘符表。部署发生在**另一台机器**上，路径解析必须靠这份模拟表，
+    // 不能用本机枚举 —— 否则计划里的 D:\ 到了目标机可能根本没有 D 盘。
+    bool hasInjectedDrives = false;
+    runplan::DriveTable injectedDrives;
 
     // 应答文件的交付位置。空 = <SystemRoot>\Panther\unattend.xml。
     // 无论这里填什么，都会同时在 %TEMP% 里留一份并把它交给 /unattend:（与 SC 同构：
@@ -100,6 +108,7 @@ struct Report
     prepare::Plan preparePlan;
     prepare::ExecResult prepareResult;
     sysprep::RunResult sysprep;
+    runtime::InstallResult runtime;
     std::string journalPath;
 };
 

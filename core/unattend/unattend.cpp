@@ -1,5 +1,6 @@
 #include "core/unattend.hpp"
 
+#include "core/deploy_install.hpp"
 #include "core/oem.hpp"
 
 #include <pugixml.hpp>
@@ -560,6 +561,16 @@ GenResult generate(const osp::config::Config& cfg)
                 commands.commandLines.push_back(buildCommandLine(task));
                 commands.descriptions.emplace_back(task.phase);
             }
+        }
+
+        // 部署运行时钩子：工序 12 把 osptd.exe + 运行计划铺到 System32\osp，
+        // 这里挂一条登录命令把它拉起来（SC 的 ScTasks.exe /Logon 就是这个位置）。
+        // 指向启动器而不是 osptd 本体 —— 钩子在通用化之前就写进应答文件，
+        // 组件却是之后才铺的；万一封装在工序 8 之后失败，启动器会静默退出。
+        if (cfg.deploy.installRuntime)
+        {
+            commands.commandLines.push_back(osp::runtime::hookCommandLine());
+            commands.descriptions.emplace_back("启动部署运行时");
         }
 
         // 宽带连接（SC 的 Rb_Show_nc「倒计时创建[有界面]」）：首次进桌面时弹创建向导。

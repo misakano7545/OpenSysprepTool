@@ -523,7 +523,8 @@ TEST_CASE("phase landing matches the documented logon semantics")
         settingsFor(doc.child("unattend"), "oobeSystem", "Microsoft-Windows-Shell-Setup");
     REQUIRE(component);
 
-    // 登录时 -> FirstLogonCommands：设备管理器 1 条 + runPlan 中 logon 阶段 0 条 = 1
+    // 登录时 -> FirstLogonCommands：设备管理器 1 条 + 部署运行时钩子 1 条 +
+    // runPlan 中 logon 阶段 0 条 = 2。钩子默认开启（SC 的工序 12 本来就会铺组件）。
     int firstLogonCount = 0;
     int expectedOrder = 1;
     for (pugi::xml_node command : component.child("FirstLogonCommands").children("SynchronousCommand"))
@@ -532,7 +533,7 @@ TEST_CASE("phase landing matches the documented logon semantics")
         CHECK(command.child("Order").text().as_int() == expectedOrder);
         ++expectedOrder;
     }
-    CHECK(firstLogonCount == 1);
+    CHECK(firstLogonCount == 2);
 
     // 进桌面 -> LogonCommands：runPlan 中 desktop 阶段 1 条
     int logonCount = 0;
@@ -585,7 +586,7 @@ TEST_CASE("logon phase tasks land in FirstLogonCommands, not LogonCommands")
         ++firstLogon;
         (void)command;
     }
-    CHECK(firstLogon == 2); // devmgmt.msc + at-logon.exe
+    CHECK(firstLogon == 3); // devmgmt.msc + 部署运行时钩子 + at-logon.exe
 
     int logonCommands = 0;
     for (pugi::xml_node command : component.child("LogonCommands").children("AsynchronousCommand"))

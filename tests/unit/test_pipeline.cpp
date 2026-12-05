@@ -54,6 +54,9 @@ pipeline::Options cleanOptions()
     // 那是正确的拦截，但这里要测的是别的路径，所以给一个合法名字。
     options.cfg.systemInfo.computerName = "OSPT-TEST";
     options.cfg.systemInfo.computerNameMode = "fixed";
+    // 工序 12 默认关闭：单测跑在开发机上，不该往真实的 System32\osp 里铺东西。
+    // 工序 12 自己的行为由 test_deploy_install.cpp 用临时根目录覆盖。
+    options.cfg.deploy.installRuntime = false;
     // 不让工序 8 真的碰 sysprep.exe。
     // 这里给一个**不存在**的程序，而不是 cmd.exe：cmd.exe 收到 /generalize 这类
     // 非法开关时会停在交互提示上读 stdin，测试进程就永远不返回（实测挂住过一次）。

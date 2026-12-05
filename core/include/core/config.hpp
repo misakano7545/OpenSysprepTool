@@ -171,6 +171,10 @@ struct DeploySettings
     std::string hijackTip;            // 被劫持时弹给用户的提示（SA_Lab_ShowTip）
     bool hijackShowTip = true;        // SA_Swb_Showbox：被劫持时是否弹提示（关 = 只记录不弹窗）
     bool enableAdministrator = false; // 开启 administrator（Cb_Admin）
+    // 封装时把部署组件（osptd.exe + 运行计划）铺到目标机的 System32\osp 下，
+    // 并在应答文件里挂一条登录钩子把它们拉起来。SC 的工序 12 就是这个动作，
+    // 所以默认开启；关掉它等于「封装出一个没有部署能力的母盘」。
+    bool installRuntime = true;
 };
 
 struct SysprepSettings

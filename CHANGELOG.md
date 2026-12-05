@@ -7,6 +7,29 @@
 
 ### Added
 
+- **工序 12「正在加载部署组件」补齐等价实现**（`core/runtime/deploy_install.cpp`）：
+  SC 铺的是它自家十几个 exe（`ScDeploy.exe` / `ScTasks.exe` / 进度条 / 语言包），
+  我们的等价物是 `osptd.exe` + 运行计划 + 一个启动器，铺到
+  `C:\Windows\System32\osp\`：
+  ```
+  osptd.exe            部署运行时
+  osp-deploy.cmd       启动器（缺文件时静默 exit 0）
+  run\runplan.json     运行计划 + 五个阶段脚本
+  ```
+  应答文件里加一条 `FirstLogonCommands` 钩子（与 SC 的 `ScTasks.exe /Logon` 同位置），
+  指向启动器而不是 osptd 本体 —— 钩子在工序 4 就写进应答文件，组件却是工序 12 才铺；
+  封装中途失败时启动器会静默跳过，不会让目标机首次登录弹「找不到文件」
+  - **「加载」不等于「拷贝」**：铺完真的跑一次装好的 `osptd.exe --version`，
+    退出码非 0 就把工序 12 判失败。只拷文件不算数
+  - 新增配置 `deploy.installRuntime`（默认 true，与 SC 一致）；
+    关掉它等于封装出没有部署能力的母盘，工序 12 会写明是配置关闭的
+  - `ospt --pack --drives <json>` 可注入目标机的盘符表：部署发生在**另一台机器**上，
+    用本机枚举的盘符去解析路径，到了目标机可能根本没有那个盘
+- **干净母盘上跑通完整封装（工序 4/7/8/12 全部完成）**：`--pack --execute` 一轮里
+  sysprep 退出码 0、写出 `Sysprep_succeeded.tag`，随后铺 8 个文件 / 574 KB 到
+  `C:\Windows\System32\osp`，拉起校验实测输出 `osptd 0.1.2`。
+  报告 `ok=true`，交付的 `Panther\unattend.xml` 里钩子在场
+
 - **闸门工序（1/3/6/9）从「不执行」改成「有依据的判定」**（`core/sysprep/stepprobe.cpp`）：
   这四步以前在工序表里只写一句「高风险改写，默认不执行」，既不说明为什么，
   也不说明这台机器需不需要。现在运行时取证（`ospt --gates`）逐条给结论：

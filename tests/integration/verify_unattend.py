@@ -622,8 +622,12 @@ def verify_logon_landing(components: list[tuple[str, str, ET.Element]],
     desktop_tasks = [t for t in run_plan if t.get("phase") == "desktop"]
     device_manager = 1 if cfg.get("firstLogon", {}).get("runDeviceManager") else 0
 
-    expected_sync = len(logon_tasks) + device_manager
-    check("FirstLogonCommands 条数与输入一致（设备管理器 + 登录时）",
+    # 部署运行时钩子：deploy.installRuntime 默认 true（SC 的工序 12 本来就会铺组件）,
+    # 它会在 FirstLogonCommands 里多占一条。配置里显式关掉时才不出现。
+    runtime_hook = 1 if cfg.get("deploy", {}).get("installRuntime", True) else 0
+
+    expected_sync = len(logon_tasks) + device_manager + runtime_hook
+    check("FirstLogonCommands 条数与输入一致（设备管理器 + 部署运行时钩子 + 登录时）",
           len(sync_commands) == expected_sync,
           f"xml={len(sync_commands)} cfg={expected_sync}")
     check("LogonCommands 条数与输入一致（进桌面）",
@@ -649,6 +653,24 @@ def verify_logon_landing(components: list[tuple[str, str, ET.Element]],
     if device_manager:
         check("设备管理器命令落在 FirstLogonCommands",
               any("devmgmt.msc" in line for line in sync_lines),
+              ", ".join(line.strip() for line in sync_lines))
+
+    # 部署运行时钩子：必须指向 System32\osp\osp-deploy.cmd（启动器），而不是 osptd 本体。
+    # 钩子在通用化之前就写进应答文件，组件却是工序 12 才铺的 —— 指向启动器才能在
+    # 「组件没铺上」时静默退出，而不是让目标机首次登录弹「找不到文件」。
+    if runtime_hook:
+        hook_lines = [line for line in sync_lines if "osp-deploy.cmd" in line]
+        check("部署运行时钩子落在 FirstLogonCommands 且指向启动器",
+              len(hook_lines) == 1,
+              ", ".join(line.strip() for line in sync_lines))
+        if hook_lines:
+            line = hook_lines[0]
+            check("钩子用 %SystemRoot% 展开而不是写死盘符", "%SystemRoot%" in line, line)
+            check("钩子带 if exist 保护（组件没铺上时不报错）", "if exist" in line, line)
+            check("钩子不直接调用 osptd.exe", "osptd.exe" not in line, line)
+    else:
+        check("配置关掉 installRuntime 后不应出现部署运行时钩子",
+              not any("osp-deploy.cmd" in line for line in sync_lines),
               ", ".join(line.strip() for line in sync_lines))
 
 

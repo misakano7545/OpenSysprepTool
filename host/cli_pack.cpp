@@ -1,4 +1,5 @@
 #include "core/config.hpp"
+#include "core/runplan.hpp"
 #include "core/pipeline.hpp"
 #include "core/stepprobe.hpp"
 #include "core/win7.hpp"
@@ -70,6 +71,7 @@ int runPackCommandLine(int argc, char** argv)
     std::string unattendOverride;
     std::string after;
     std::string image;
+    std::string drivesPath;
     bool dryRun = false;
     bool execute = false;
     bool force = false;
@@ -171,6 +173,16 @@ int runPackCommandLine(int argc, char** argv)
             after = v;
             ++i;
         }
+        else if (arg == "--drives")
+        {
+            const char* v = value(i, "--drives");
+            if (v == nullptr)
+            {
+                return 2;
+            }
+            drivesPath = v;
+            ++i;
+        }
         else if (arg == "--image")
         {
             const char* v = value(i, "--image");
@@ -234,6 +246,25 @@ int runPackCommandLine(int argc, char** argv)
     options.force = force;
     options.oobe = !audit;
     options.allowRiskySteps = allowRisky;
+    if (!drivesPath.empty())
+    {
+        // 部署发生在另一台机器上：盘符表必须是目标机的，不能用本机枚举
+        std::ifstream drivesIn(osp::win7::pathFromUtf8(drivesPath), std::ios::binary);
+        if (!drivesIn)
+        {
+            std::printf("打不开盘符表: %s\n", drivesPath.c_str());
+            return 1;
+        }
+        std::string drivesText((std::istreambuf_iterator<char>(drivesIn)), std::istreambuf_iterator<char>());
+        drivesIn.close();
+        std::string drivesError;
+        if (!osp::runplan::parseDriveTable(drivesText, options.injectedDrives, drivesError))
+        {
+            std::printf("盘符表解析失败: %s\n", drivesError.c_str());
+            return 1;
+        }
+        options.hasInjectedDrives = true;
+    }
     options.image = image;
     options.unattendPath = unattendOverride;
     options.journalPath = journalPath;

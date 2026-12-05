@@ -105,6 +105,7 @@ json encode(const Config& cfg)
         {"hijackTip", dp.hijackTip},
         {"hijackShowTip", dp.hijackShowTip},
         {"enableAdministrator", dp.enableAdministrator},
+        {"installRuntime", dp.installRuntime},
     };
 
     const auto& sp = cfg.sysprep;
@@ -338,6 +339,7 @@ ParseResult fromJson(const std::string& text)
                 }
             }
             cfg.deploy.enableAdministrator = dp.value("enableAdministrator", false);
+            cfg.deploy.installRuntime = dp.value("installRuntime", true);
         }
 
         if (j.contains("sysprep"))

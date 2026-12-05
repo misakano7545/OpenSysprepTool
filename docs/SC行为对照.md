@@ -611,3 +611,66 @@ SC 的工序 1/3/6/9 全部是 XP/2003 时代的动作。以前我们在工序�
 所以「封装过的机器不能再封」不是机器坏了，是 generalize 的固有行为 ——
 `D:\vmhost\Win10\` 那台被封过三次的机器永远修不好，就是这个原因。
 母盘要反复用，必须每次回退快照或重装。
+
+### 11.6 工序 12「正在加载部署组件」的等价实现
+
+SC 在这一步把十几个 exe（`ScDeploy.exe`、`ScTasks.exe`、进度条、语言包…）铺到
+目标机的 System32 与 AppPatch 下，再靠应答文件里的两个钩子（`ScTasks.exe /Reg`、
+`/Logon`）把它们拉起来。本工具没有那一堆 exe，等价物只有两个：
+
+| 我们的组件 | 对应 SC 的什么 |
+|---|---|
+| `osptd.exe` | `ScDeploy.exe` + `ScDeployWorker.exe`（部署主程序） |
+| `run\runplan.json` + 五个阶段脚本 | `ScTasks.exe` 消费的任务表 |
+| `osp-deploy.cmd` | `ScTasks.exe /Logon`（登录时的自启动入口） |
+
+铺设位置与内容（`core/runtime/deploy_install.cpp`）：
+
+```
+C:\Windows\System32\osp\
+    osptd.exe            部署运行时（从 ospt.exe 同目录拷来）
+    osp-deploy.cmd       启动器（缺文件时静默 exit 0）
+    run\runplan.json     运行计划
+    run\{preinstall,install,postinstall,desktop,logon}.cmd
+```
+
+应答文件里挂的钩子（`oobeSystem` → `FirstLogonCommands`，与 SC 的 `/Logon` 同位置）：
+
+```xml
+<SynchronousCommand wcm:action="add">
+  <CommandLine>cmd /c "if exist %SystemRoot%\System32\osp\osp-deploy.cmd call %SystemRoot%\System32\osp\osp-deploy.cmd"</CommandLine>
+  <Description>启动部署运行时</Description>
+  <Order>1</Order>
+</SynchronousCommand>
+```
+
+**为什么不直接调 osptd**：钩子在工序 4 就写进应答文件了，组件却是工序 12 才铺的。
+一旦封装在工序 8 之后失败（比如 generalize 报 `0x80073cf2`），盘上就没有这些文件，
+而钩子还在。指向启动器 + `if exist` 保护，目标机首次登录时才会**静默跳过**而不是弹
+「找不到文件」。这条由 `verify_unattend.py` 的四条检查守着。
+
+**「加载」不等于「拷贝」**：铺完会**真的跑一次**装好的 `osptd.exe --version`，
+退出码非 0 就把整个工序 12 判失败。只拷文件不算数。
+
+配置开关：`deploy.installRuntime`（默认 true，与 SC 一致）。关掉它等于
+「封装出一个没有部署能力的母盘」，`--pack` 会在工序 12 写明是配置关闭的。
+
+#### 实测（2026-12-05，干净母盘 Win10 Education 22H2）
+
+```
+工序 12 [完成] 已铺 8 个文件 / 574 KB 到 C:\Windows\System32\osp
+  osptd:   C:\Windows\System32\osp\osptd.exe
+  运行计划: C:\Windows\System32\osp\run
+  启动器:  C:\Windows\System32\osp\osp-deploy.cmd
+  拉起校验通过（osptd --version）：
+    osptd 0.1.2
+    source: https://github.com/misakano7545/OpenSysprepTool
+    license: GPL-3.0
+```
+
+同一轮里工序 4/7/8 也都是完成（sysprep 退出码 0、写出 `Sysprep_succeeded.tag`），
+所以这是一个**完整封装**：四条流水线全部落地，产物里既有通用化完成的系统，
+也有部署能力和拉起钩子。
+
+> 一处刻意的策略：工序 12 失败会让整次封装报 `ok=false`，即使 sysprep 已经成功。
+> 理由是这样封出来的是「通用化了但不会部署」的半成品，报成功等于骗人。

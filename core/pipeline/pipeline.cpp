@@ -1,5 +1,6 @@
 #include "core/pipeline.hpp"
 
+#include "core/deploy_install.hpp"
 #include "core/stepprobe.hpp"
 #include "core/unattend.hpp"
 #include "core/win7.hpp"
@@ -154,13 +155,14 @@ bool writeTextFile(const std::string& utf8Path, const std::string& text, std::st
 // 它们改写存储控制器 / HAL，失败会留下无法引导的系统。
 enum class Exec
 {
-    Gate,     // 高风险改写，默认不执行
-    Drivers,  // 工序 2：卸载第三方驱动包（prepare 的一个子集）
-    Unattend, // 工序 4：生成并落盘应答文件
-    Settings, // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
-    Sysprep,  // 工序 8：真执行 sysprep.exe
-    Junk,     // 工序 13：清理临时文件与封装前清理
-    Missing,  // 本版本没有等价实现
+    Gate,        // 高风险改写，默认不执行
+    Drivers,     // 工序 2：卸载第三方驱动包（prepare 的一个子集）
+    Unattend,    // 工序 4：生成并落盘应答文件
+    Settings,    // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
+    Sysprep,     // 工序 8：真执行 sysprep.exe
+    Junk,        // 工序 13：清理临时文件与封装前清理
+    DeployFiles, // 工序 12：把部署组件（osptd + 运行计划）铺到目标机
+    Missing,     // 本版本没有等价实现
 };
 
 Exec execOf(const std::string& id)
@@ -184,6 +186,10 @@ Exec execOf(const std::string& id)
     if (id == "clearJunkFiles")
     {
         return Exec::Junk;
+    }
+    if (id == "addDeployFiles")
+    {
+        return Exec::DeployFiles;
     }
     if (id == "changeHdc" || id == "changeStandardPc" || id == "clearDllCache" || id == "setHal")
     {
@@ -209,11 +215,6 @@ std::string missingReason(const std::string& id)
     {
         return "SC 这一步调整的是它自己驱动包里的驱动，本工具没有驱动包，"
                "第三方驱动的卸载走工序 2";
-    }
-    if (id == "addDeployFiles")
-    {
-        return "部署组件（osptd.exe + runplan.json）由 --deploy-smoke-test / 部署流程铺设，"
-               "本版本不在封装时自动铺到目标机";
     }
     return "本版本没有等价实现";
 }
@@ -518,6 +519,26 @@ Report plan(const Options& options)
             stage.state = StageState::Skipped;
             stage.detail = missingReason(stage.id);
             break;
+        case Exec::DeployFiles: {
+            // 预览：只报「铺到哪、铺什么」，不真拷。
+            const std::string target = runtime::defaultTargetDir();
+            if (!options.cfg.deploy.installRuntime)
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "配置关闭了「铺设部署组件」（deploy.installRuntime=false）";
+            }
+            else if (target.empty())
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "推不出 SystemRoot，无法确定铺设位置";
+            }
+            else
+            {
+                stage.state = StageState::Pending;
+                stage.detail = "将把 osptd.exe + 运行计划铺到 " + target;
+            }
+            break;
+        }
         case Exec::Drivers: {
             const auto picked = pickActions(report.preparePlan, {"sysprep.uninstallDriver."}, {});
             stage.state = picked.empty() ? StageState::Skipped : StageState::Pending;
@@ -841,6 +862,67 @@ Report run(const Options& options, const ProgressFn& onStage)
             continue;
         }
 
+        if (exec == Exec::DeployFiles)
+        {
+            // 工序 12：把部署组件铺到目标机。
+            // SC 这一步在工序 8 之后（sysprep 用 /quit，返回后还能写盘），我们也放在这里：
+            // 应急答文件里的钩子已在工序 4 写好，这里铺的正是钩子要调的文件。
+            if (!options.cfg.deploy.installRuntime)
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "配置关闭了「铺设部署组件」（deploy.installRuntime=false）";
+                notify(stage);
+                continue;
+            }
+
+            runtime::InstallOptions installOptions;
+            installOptions.verify = !options.skipRuntimeVerify;
+            if (options.hasInjectedDrives)
+            {
+                installOptions.drives = options.injectedDrives;
+                installOptions.drivesInjected = true;
+            }
+
+            const runtime::InstallResult installed = runtime::install(options.cfg, installOptions);
+            report.runtime = installed;
+            if (!installed.ok)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = installed.error;
+                failed = true;
+                notify(stage);
+                continue;
+            }
+
+            stage.state = StageState::Ok;
+            stage.detail = "已铺 " + std::to_string(installed.files.size()) + " 个文件 / " +
+                std::to_string(installed.totalBytes / 1024ULL) + " KB 到 " + installed.targetDir;
+            stage.lines.push_back("osptd: " + installed.osptdPath);
+            stage.lines.push_back("运行计划: " + installed.planDir);
+            stage.lines.push_back("启动器: " + installed.launcherPath);
+            if (installed.verified)
+            {
+                stage.lines.push_back("拉起校验通过（osptd --version）：");
+                std::size_t begin = 0;
+                while (begin < installed.verifyOutput.size())
+                {
+                    const std::size_t end = installed.verifyOutput.find('\n', begin);
+                    if (end == std::string::npos)
+                    {
+                        break;
+                    }
+                    stage.lines.push_back("  " + installed.verifyOutput.substr(begin, end - begin));
+                    begin = end + 1;
+                }
+            }
+            for (const std::string& warning : installed.warnings)
+            {
+                report.warnings.push_back(warning);
+            }
+            notify(stage);
+            continue;
+        }
+
         // 兜底：没挂执行器的步不许悄悄算通过
         stage.state = StageState::Skipped;
         stage.detail = "本版本没有等价实现";
@@ -915,6 +997,28 @@ std::string toJson(const Report& report)
     root["prepareApplied"] = report.prepareResult.applied;
     root["prepareFailed"] = report.prepareResult.failed;
 
+    json rt;
+    rt["ok"] = report.runtime.ok;
+    rt["attempted"] = !report.runtime.targetDir.empty();
+    rt["error"] = report.runtime.error;
+    rt["targetDir"] = report.runtime.targetDir;
+    rt["osptdPath"] = report.runtime.osptdPath;
+    rt["planDir"] = report.runtime.planDir;
+    rt["launcherPath"] = report.runtime.launcherPath;
+    rt["verified"] = report.runtime.verified;
+    rt["verifyOutput"] = report.runtime.verifyOutput;
+    rt["totalBytes"] = report.runtime.totalBytes;
+    json files = json::array();
+    for (const runtime::InstalledFile& file : report.runtime.files)
+    {
+        json item;
+        item["path"] = file.path;
+        item["size"] = file.size;
+        files.push_back(std::move(item));
+    }
+    rt["files"] = std::move(files);
+    root["runtime"] = std::move(rt);
+
     json sp;
     sp["attempted"] = report.sysprep.attempted;
     sp["ok"] = report.sysprep.ok;
@@ -953,6 +1057,16 @@ std::string textReport(const Report& report)
         {
             out += "        " + line + "\n";
         }
+    }
+
+    // 部署组件
+    if (report.runtime.ok)
+    {
+        out += "\n部署组件\n";
+        out += "  目录      : " + report.runtime.targetDir + "\n";
+        out += "  文件      : " + std::to_string(report.runtime.files.size()) + " 个 / " +
+            std::to_string(report.runtime.totalBytes / 1024ULL) + " KB\n";
+        out += "  拉起校验  : " + std::string(report.runtime.verified ? "通过" : "未做") + "\n";
     }
 
     if (!report.blockers.empty())
