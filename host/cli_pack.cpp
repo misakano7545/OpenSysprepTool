@@ -72,6 +72,7 @@ int runPackCommandLine(int argc, char** argv)
     std::string after;
     std::string image;
     std::string drivesPath;
+    std::string driverPack;
     bool dryRun = false;
     bool execute = false;
     bool force = false;
@@ -193,6 +194,16 @@ int runPackCommandLine(int argc, char** argv)
             image = v;
             ++i;
         }
+        else if (arg == "--driver-pack")
+        {
+            const char* v = value(i, "--driver-pack");
+            if (v == nullptr)
+            {
+                return 2;
+            }
+            driverPack = v;
+            ++i;
+        }
         else if (arg.size() > 2 && arg[0] == '-' && arg[1] == '-')
         {
             std::printf("unknown option: %s\n", arg.c_str());
@@ -243,6 +254,11 @@ int runPackCommandLine(int argc, char** argv)
 
     osp::pipeline::Options options;
     options.cfg = parsed.config;
+    if (!driverPack.empty())
+    {
+        // 命令行覆盖配置文件：--driver-pack 优先
+        options.cfg.sysprep.driverPackPath = driverPack;
+    }
     options.force = force;
     options.oobe = !audit;
     options.allowRiskySteps = allowRisky;

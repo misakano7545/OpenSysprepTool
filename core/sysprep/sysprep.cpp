@@ -782,7 +782,7 @@ std::vector<Step> sequence()
          "todo",
          "删除 Enum\\*_HAL 键属破坏性改写，需先确认目标机可引导"},
         {10, "loadSrsDrivers", "正在加载磁盘控制器扩展驱动", "LoadsrsDrivers", "done", ""},
-        {11, "loadMsDrivers", "正在调整系统驱动", "LoadmsDrivers", "partial", ""},
+        {11, "loadMsDrivers", "正在调整系统驱动", "LoadmsDrivers", "done", "在线注入驱动包（srs/ 与 vmd/），按目标架构过滤" },
         {12, "addDeployFiles", "正在加载部署组件", "AddDeployfiles", "partial", ""},
         {13, "clearJunkFiles", "正在清理系统临时文件", "ClearJunkfiles", "done", ""},
     };

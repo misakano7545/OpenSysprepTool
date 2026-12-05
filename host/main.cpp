@@ -36,6 +36,8 @@ int runRepair(int argc, char** argv);
 int runRollbackCommandLine(int argc, char** argv);
 // 定义在 cli_pack.cpp（封装全流程编排）
 int runPackCommandLine(int argc, char** argv);
+// 定义在 cli_drv.cpp（工序 11 的独立入口）
+int runAdjustDriversCommandLine(int argc, char** argv);
 int runPrepareSelfTest();
 
 } // namespace osp::host
@@ -244,6 +246,11 @@ void printUsage()
     std::printf("  ospt --pack <cfg.json> [--dry-run|--execute] [--after quit|reboot|shutdown]\n");
     std::printf(
         "                                                    全流程封装：体检 → 设置 → 应答文件 → sysprep\n"
+    );
+    std::printf("  ospt --pack <cfg.json> --driver-pack <目录>        工序 11 注入 OpenSysprepDriver 的驱动包\n");
+    std::printf("  ospt --adjust-drivers --pack <目录> [--dry-run|--execute] [--report <json>]\n");
+    std::printf(
+        "                                                    单独跑工序 11：把驱动包注入运行中的系统\n"
     );
     std::printf("  ospt --prepare <cfg.json> [--dry-run|--execute] [--report <json>] [--journal <json>]\n");
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");
@@ -1412,7 +1419,8 @@ int main(int argc, char** argv)
     }
     const bool operation = argc >= 2 &&
         (std::strcmp(argv[1], "--inject-drivers") == 0 || std::strcmp(argv[1], "--sysprep") == 0 ||
-         std::strcmp(argv[1], "--pack") == 0 || std::strcmp(argv[1], "--execute") == 0);
+         std::strcmp(argv[1], "--pack") == 0 || std::strcmp(argv[1], "--adjust-drivers") == 0 ||
+         std::strcmp(argv[1], "--execute") == 0);
     const bool prepareOperation = argc >= 2 &&
         (std::strcmp(argv[1], "--prepare") == 0 || std::strcmp(argv[1], "--rollback") == 0 ||
          std::strcmp(argv[1], "--repair") == 0);
@@ -1529,6 +1537,11 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--pack") == 0)
     {
         return osp::host::runPackCommandLine(argc - 1, argv + 1);
+    }
+
+    if (std::strcmp(arg, "--adjust-drivers") == 0)
+    {
+        return osp::host::runAdjustDriversCommandLine(argc, argv);
     }
 
     if (std::strcmp(arg, "--gates") == 0)

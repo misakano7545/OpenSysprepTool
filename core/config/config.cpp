@@ -114,6 +114,7 @@ json encode(const Config& cfg)
         {"generateNewSid", sp.generateNewSid},
         {"uninstallDrivers", sp.uninstallDrivers},
         {"loadSrsDrivers", sp.loadSrsDrivers},
+        {"driverPackPath", sp.driverPackPath},
         {"transferDesktopFiles", sp.transferDesktopFiles},
         {"cleanTemp", sp.cleanTemp},
         {"cleanDllCache", sp.cleanDllCache},
@@ -349,6 +350,7 @@ ParseResult fromJson(const std::string& text)
             cfg.sysprep.generateNewSid = sp.value("generateNewSid", true);
             cfg.sysprep.uninstallDrivers = sp.value("uninstallDrivers", false);
             cfg.sysprep.loadSrsDrivers = sp.value("loadSrsDrivers", false);
+            cfg.sysprep.driverPackPath = sp.value("driverPackPath", std::string{});
             cfg.sysprep.transferDesktopFiles = sp.value("transferDesktopFiles", false);
             cfg.sysprep.cleanTemp = sp.value("cleanTemp", false);
             cfg.sysprep.cleanDllCache = sp.value("cleanDllCache", false);

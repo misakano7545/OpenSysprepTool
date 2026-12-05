@@ -19,6 +19,8 @@ add_library(osp_core STATIC
   dism/dism.cpp
   srsinject/srsinject.cpp
   sysprep/sysprep.cpp
+  # 工序 11 新增：把驱动包注入运行中的系统（在线注入，不走 RegLoadKey）
+  drvpack/drvpack.cpp
   # M9 新增：注册表 RAII 与封装前设置应用
   regio/regio.cpp
   prepare/prepare.cpp

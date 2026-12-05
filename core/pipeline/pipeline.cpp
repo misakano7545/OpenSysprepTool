@@ -1,6 +1,7 @@
 #include "core/pipeline.hpp"
 
 #include "core/deploy_install.hpp"
+#include "core/drvpack.hpp"
 #include "core/stepprobe.hpp"
 #include "core/unattend.hpp"
 #include "core/win7.hpp"
@@ -157,6 +158,7 @@ enum class Exec
 {
     Gate,        // 高风险改写，默认不执行
     Drivers,     // 工序 2：卸载第三方驱动包（prepare 的一个子集）
+    DriverPack,  // 工序 11：把驱动包注入运行中的系统（在线注入）
     Unattend,    // 工序 4：生成并落盘应答文件
     Settings,    // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
     Sysprep,     // 工序 8：真执行 sysprep.exe
@@ -170,6 +172,10 @@ Exec execOf(const std::string& id)
     if (id == "removeDrivers")
     {
         return Exec::Drivers;
+    }
+    if (id == "loadMsDrivers")
+    {
+        return Exec::DriverPack;
     }
     if (id == "writeUnattend")
     {
@@ -210,11 +216,6 @@ std::string missingReason(const std::string& id)
     {
         return "SRS 磁盘控制器扩展驱动是离线注入（ospt --inject-drivers --srs），"
                "需要先挂载目标映像再注入，不属于在线封装流程";
-    }
-    if (id == "loadMsDrivers")
-    {
-        return "SC 这一步调整的是它自己驱动包里的驱动，本工具没有驱动包，"
-               "第三方驱动的卸载走工序 2";
     }
     return "本版本没有等价实现";
 }
@@ -546,6 +547,40 @@ Report plan(const Options& options)
                                           : "将卸载 " + std::to_string(picked.size()) + " 个第三方驱动包";
             break;
         }
+        case Exec::DriverPack: {
+            if (options.cfg.sysprep.driverPackPath.empty())
+            {
+                stage.state = StageState::Skipped;
+                stage.detail =
+                    "没有配置驱动包（sysprep.driverPackPath 为空）。本工具不内置驱动，"
+                    "要跑这一步请指向 OpenSysprepDriver 的克隆目录：ospt --pack --driver-pack <目录>";
+                break;
+            }
+            report.driverPlan = drvpack::plan(options.cfg.sysprep.driverPackPath);
+            if (!report.driverPlan.ok)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = "驱动包不可用：" + report.driverPlan.error;
+                break;
+            }
+            stage.state = StageState::Pending;
+            stage.detail = "将注入 " + std::to_string(report.driverPlan.packageCount) + " 个包 / " +
+                std::to_string(report.driverPlan.sysFileCount) + " 个 .sys / " +
+                std::to_string(report.driverPlan.serviceCount) + " 个服务 / " +
+                std::to_string(report.driverPlan.cddCount) + " 条 CDD" +
+                (report.driverPlan.infPackageCount > 0
+                     ? "，" + std::to_string(report.driverPlan.infPackageCount) + " 个标准 INF 包"
+                     : std::string()) +
+                (report.driverPlan.foreignSysFiles > 0
+                     ? "；" + std::to_string(report.driverPlan.foreignSysFiles) + " 个 .sys 架构不符（" +
+                         drvpack::archId(report.driverPlan.arch) + " 目标），将跳过"
+                     : std::string());
+            for (const std::string& warning : report.driverPlan.warnings)
+            {
+                report.warnings.push_back("驱动包：" + warning);
+            }
+            break;
+        }
         case Exec::Unattend:
             stage.state = generated.ok ? StageState::Pending : StageState::Failed;
             stage.detail =
@@ -698,6 +733,57 @@ Report run(const Options& options, const ProgressFn& onStage)
         {
             stage.state = StageState::Skipped;
             stage.detail = missingReason(stage.id);
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::DriverPack)
+        {
+            if (options.cfg.sysprep.driverPackPath.empty())
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "没有配置驱动包（sysprep.driverPackPath 为空），本步不做";
+                notify(stage);
+                continue;
+            }
+            if (!report.driverPlan.ok)
+            {
+                report.driverPlan = drvpack::plan(options.cfg.sysprep.driverPackPath);
+            }
+            if (!report.driverPlan.ok)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = "驱动包不可用：" + report.driverPlan.error;
+                failed = true;
+                notify(stage);
+                continue;
+            }
+
+            report.driverResult = drvpack::apply(report.driverPlan);
+            stage.lines = report.driverResult.log;
+            for (const std::string& warning : report.driverResult.warnings)
+            {
+                report.warnings.push_back("驱动包：" + warning);
+            }
+
+            if (!report.driverResult.ok)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = report.driverResult.error;
+                failed = true;
+            }
+            else
+            {
+                stage.state = StageState::Ok;
+                stage.detail = "注入 " + std::to_string(report.driverResult.copied) + " 个 .sys（" +
+                    std::to_string(report.driverResult.unchanged) + " 个已是最新）、" +
+                    std::to_string(report.driverResult.servicesWritten) + " 条服务键、" +
+                    std::to_string(report.driverResult.cddWritten) + " 条 CDD 键" +
+                    (report.driverResult.packagesAdded > 0
+                         ? "、" + std::to_string(report.driverResult.packagesAdded) + " 个 INF 包"
+                         : std::string()) +
+                    "；" + report.driverResult.verifySummary;
+            }
             notify(stage);
             continue;
         }
@@ -1019,6 +1105,29 @@ std::string toJson(const Report& report)
     rt["files"] = std::move(files);
     root["runtime"] = std::move(rt);
 
+    json drv;
+    drv["planned"] = report.driverPlan.ok;
+    drv["error"] = report.driverPlan.error;
+    drv["packRoot"] = report.driverPlan.packRoot;
+    drv["sysDrive"] = report.driverPlan.sysDrive;
+    drv["driversDir"] = report.driverPlan.driversDir;
+    drv["controlSets"] = report.driverPlan.controlSets;
+    drv["packageCount"] = report.driverPlan.packageCount;
+    drv["sysFileCount"] = report.driverPlan.sysFileCount;
+    drv["serviceCount"] = report.driverPlan.serviceCount;
+    drv["cddCount"] = report.driverPlan.cddCount;
+    drv["infPackageCount"] = report.driverPlan.infPackageCount;
+    drv["applied"] = report.driverResult.ok;
+    drv["copied"] = report.driverResult.copied;
+    drv["unchanged"] = report.driverResult.unchanged;
+    drv["servicesWritten"] = report.driverResult.servicesWritten;
+    drv["cddWritten"] = report.driverResult.cddWritten;
+    drv["packagesAdded"] = report.driverResult.packagesAdded;
+    drv["packagesFailed"] = report.driverResult.packagesFailed;
+    drv["verify"] = report.driverResult.verifySummary;
+    drv["applyError"] = report.driverResult.error;
+    root["driverPack"] = std::move(drv);
+
     json sp;
     sp["attempted"] = report.sysprep.attempted;
     sp["ok"] = report.sysprep.ok;
@@ -1056,6 +1165,29 @@ std::string textReport(const Report& report)
         for (const std::string& line : stage.lines)
         {
             out += "        " + line + "\n";
+        }
+    }
+
+    // 驱动包（工序 11）
+    if (report.driverPlan.ok)
+    {
+        out += "\n驱动包（工序 11）\n";
+        out += "  来源      : " + report.driverPlan.packRoot + "\n";
+        out += "  规模      : " + std::to_string(report.driverPlan.packageCount) + " 个包 / " +
+            std::to_string(report.driverPlan.sysFileCount) + " 个 .sys / " +
+            std::to_string(report.driverPlan.serviceCount) + " 个服务 / " +
+            std::to_string(report.driverPlan.cddCount) + " 条 CDD\n";
+        out += "  落点      : " + report.driverPlan.driversDir + "\n";
+        if (report.driverResult.ok)
+        {
+            out += "  执行      : 写入 " + std::to_string(report.driverResult.copied) + " 个 .sys、服务键 " +
+                std::to_string(report.driverResult.servicesWritten) + " 条、CDD 键 " +
+                std::to_string(report.driverResult.cddWritten) + " 条\n";
+            out += "  读回校验  : " + report.driverResult.verifySummary + "\n";
+        }
+        else if (!report.driverResult.error.empty())
+        {
+            out += "  执行失败  : " + report.driverResult.error + "\n";
         }
     }
 

@@ -183,6 +183,9 @@ struct SysprepSettings
     bool generateNewSid = true;
     bool uninstallDrivers = false;
     bool loadSrsDrivers = false;
+    // 工序 11「调整系统驱动」用的驱动包根（OpenSysprepDriver 克隆目录，含 srs/ 与 vmd/）。
+    // 留空 = 没有驱动包，工序 11 会明确跳过并写清原因，而不是假装做过。
+    std::string driverPackPath;
     bool transferDesktopFiles = false;
     bool cleanTemp = false;
     bool cleanDllCache = false;

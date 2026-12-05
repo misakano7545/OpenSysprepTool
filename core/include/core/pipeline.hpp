@@ -22,6 +22,7 @@
 
 #include "core/config.hpp"
 #include "core/deploy_install.hpp"
+#include "core/drvpack.hpp"
 #include "core/prepare.hpp"
 #include "core/sysinfo.hpp"
 #include "core/sysprep.hpp"
@@ -109,6 +110,8 @@ struct Report
     prepare::ExecResult prepareResult;
     sysprep::RunResult sysprep;
     runtime::InstallResult runtime;
+    drvpack::Plan driverPlan;     // 工序 11 的计划（预览态就是最终产物）
+    drvpack::Result driverResult; // 工序 11 的执行与读回校验
     std::string journalPath;
 };
 

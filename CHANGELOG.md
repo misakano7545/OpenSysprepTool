@@ -7,6 +7,13 @@
 
 ### Fixed
 
+- **工序 11 第一版把 32 位驱动塞进 64 位系统，直接把母盘封成起不来**：`srs/` 下 51 个
+  `.sys` 的 PE 头 Machine 全是 `0x014c`（i386），复制进 `System32\drivers` 并注册成
+  boot-start 服务后，重启停在 `0xc0000359`（`STATUS_INVALID_IMAGE_WIN_32`），
+  屏幕点名 `\Windows\system32\drivers\nvgts.sys`。现在按 PE 头过滤架构（不符的不复制、
+  不注册、连它的服务键与 CDD 一并跳过），并且**不再覆盖已存在的服务键**
+  （ACPI / isapnp / pciide 这些 in-box 服务被换成 XP 时代参数是另一条封坏路径），
+  指向不存在服务的悬空 CDD 也一并丢弃
 - **「开启 Administrator」原来在封装前执行，等于白做**：实测
   `net user Administrator /active:yes` 确实能启用账户（`帐户启用 No → Yes`），
   但 `sysprep /generalize` 跑完又变回 **No** —— 通用化会把它禁回去。
@@ -17,6 +24,12 @@
 
 ### Added
 
+- **工序 11「正在调整系统驱动」补齐等价实现**（`core/drvpack` + `host/cli_drv.cpp`）：
+  把驱动包（OpenSysprepDriver 的 `srs/` 与 `vmd/`）**在线注入运行中的系统** ——
+  复制 `.sys`、写 `Services` 与 `CriticalDeviceDatabase`、标准 INF 包走 pnputil，
+  写完逐个键读回校验。`sysprep.driverPackPath` 配置或 `--driver-pack <目录>` 指定包；
+  也可以单独跑 `ospt --adjust-drivers --pack <目录> --dry-run|--execute`。
+  已实测在同一台干净母盘上跑通完整封装（`ok=true`、tag 已生成、工序 12 拉起 osptd 0.1.2）
 - **工序 12「正在加载部署组件」补齐等价实现**（`core/runtime/deploy_install.cpp`）：
   SC 铺的是它自家十几个 exe（`ScDeploy.exe` / `ScTasks.exe` / 进度条 / 语言包），
   我们的等价物是 `osptd.exe` + 运行计划 + 一个启动器，铺到

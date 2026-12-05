@@ -127,7 +127,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | 8 | 执行 sysprep | `core/sysprep`（557 行，NT6 命令行 + `-reseal` 之类参数由 `buildCommandLine` 拼） | 🟡 只 plan，未 execute |
 | 9 | 处理 HAL | — | ⬜ |
 | 10 | 加载 SRS | `core/srsinject`（1399 行，模式 A/B）、`ospt --inject-drivers` | ✅ |
-| 11 | 调整系统驱动 | `core/dism`（505 行） | 🟡 |
+| 11 | 调整系统驱动 | `core/drvpack`（在线注入）+ `core/srsinject` 的解析 | ✅ |
 | 12 | 加载部署组件 | `core/deploy`（687 行，跑 runplan）+ `host/ui/deploy_runner` | 🟡 无组件铺设 |
 | 13 | 清理临时文件 | `core/prepare` 的"封装清理"组 | ✅ |
 
@@ -525,7 +525,7 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 | 8 执行 sysprep | `sysprep::run()` | 判定只看 `Sysprep_succeeded.tag`，退出码 0 但没 tag 算失败 |
 | 9 清 HAL | 跳过 | 删 `Enum\*_HAL` 键属破坏性改写 |
 | 10 加载 SRS | 跳过 | 属离线注入（`--inject-drivers --srs`），不属于在线封装流程 |
-| 11 调整系统驱动 | 跳过 | SC 调的是它自己驱动包里的驱动，我们没有驱动包 |
+| 11 调整系统驱动 | `core/drvpack`（在线注入） | 配了 `sysprep.driverPackPath`（OpenSysprepDriver 克隆目录）才跑；未配则明确跳过并给出命令 |
 | 12 加载部署组件 | 跳过 | 部署件由 `--deploy-smoke-test` / 部署流程铺设 |
 | 13 清理临时文件 | `prepare` 的 `封装前清理` 与 `sysprep.cleanTemp.*` | 配置未开启则跳过 |
 
@@ -745,3 +745,127 @@ ImageState  IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE
 通用化之后客户机被封印，vmrun 客户机操作全部失效，离线挂载 SAM 读 `F` 值
 又被 SAM 的保护挡住。这一环靠的是「命令在 specialize 里、而 specialize 之后
 没有别的步骤会再禁用它」这个推理，不是实测。
+
+### 11.8 工序 11「调整系统驱动」的等价实现（含一次真的把母盘封坏）
+
+之前这一步标的是「跳过：SC 调的是它自己驱动包里的驱动，我们没有驱动包」。驱动包
+2026-10-24 就已经入库（`https://github.com/misakano7545/OpenSysprepDriver`，
+93 文件 / 12.7 MB），这条理由不再成立，所以补了实现。
+
+#### SC 那边能确定到什么程度
+
+| 证据 | 内容 |
+|---|---|
+| 语言文件 | 工序 11 文案 `LoadmsDrivers=正在调整系统驱动`（工序 10 是「…扩展驱动」） |
+| 动态日志 | `[Sysprep.Systemsettings] Driver`、`[Sysprep.Systemsettings] Driver Path` |
+| 静态字符串 | `UpdateDriverForPlugAndPlayDevicesW`、`devcon.pdb`（devcon 式 SetupAPI 调用） |
+| 驱动包结构 | `srs/` 10 家厂商 + `MS/`（in-box 集合，679 条 CDD / 119 条 Services）+ `vmd/`（Intel RST VMD 标准 INF 包） |
+
+能确定的只到这里：SC 在这一步确实在碰驱动，且它有 devcon 式安装 PnP 驱动的能力。
+「哪一批驱动、写哪些键」没能逐条还原（Delphi 方法表 + 96 MB 映像，成本高于收益），
+所以下面的映射是**推定**，不是实测：
+
+- 工序 10 文案点名「扩展驱动」→ 厂商 SRS 包（`srs/<厂商>/<序号>`）
+- 工序 11 文案只说「系统驱动」→ 驱动包里那块系统自带集合（`srs/MS`）+ 标准 INF 包（`vmd/`）
+
+本工具的做法是把**整个包**按架构注入（厂商包 + MS 包 + vmd 的 INF），比 SC 的两分更粗，
+方向上只会更全。差异记在这里，不写成「与 SC 完全一致」。
+
+#### 机制：在线注入，不挂 hive
+
+`srsinject` 面向离线映像，第一步是 RegLoadKey 挂 `<映像>\Windows\System32\config\SYSTEM`。
+在线封装时系统正在跑，目标 hive 就是 `HKLM\SYSTEM`，既挂不上也不需要挂，所以执行路径另写
+（`core/drvpack`）：
+
+1. 复制 `<包>\drivers\*.sys` → `%SystemRoot%\System32\drivers\`（内容一致则跳过；32 位进程要关掉 WOW64 重定向）
+2. 写 `HKLM\SYSTEM\ControlSet00x\Services\<name>`（Type / Start / ImagePath…）
+3. 写 `HKLM\SYSTEM\ControlSet00x\Control\CriticalDeviceDatabase\<硬件ID>`
+4. 标准 INF 包走 pnputil（Win8+ `/add-driver … /install`，Win7 `-i -a`）
+5. 读回校验：逐个键 RegOpenKeyEx、逐个文件探测
+
+对现场存在的**每一个** `ControlSet00x` 都写一遍：Drv.reg 只声明 001，而当前控制集
+可能是 001 也可能是别的，写多不会坏事、漏写会。
+
+#### 第一次跑就把母盘封坏了（实测，2026-12-05）
+
+第一版是「整包照写」：50 个 `.sys` 全拷、62 条服务键、797 条 CDD、2 个 INF。
+执行本身全部成功：
+
+```
+RESULT: OK （复制 50 / 已最新 0 / 服务键 62 / CDD 键 797 / INF 包 2）
+读回校验: 服务键 91/91 可读、CDD 键 1552/1552 可读、.sys 50/50 就位
+```
+
+重启之后这台 Win10 直接进恢复环境：
+
+```
+恢复
+你的电脑/设备需要修复
+无法加载操作系统，原因是关键系统驱动程序丢失或包含错误。
+文件：\Windows\system32\drivers\nvgts.sys
+错误代码：0xc0000359
+```
+
+`0xc0000359` = `STATUS_INVALID_IMAGE_WIN_32`。查驱动包的 PE 头：
+
+```
+D:\dev\OpenSysprepDriver\srs\**\*.sys   51 个，Machine 字段全部 0x014c（IMAGE_FILE_MACHINE_I386）
+```
+
+**SC 的 `srs/` 整包都是 32 位 XP/2003 时代的驱动。** 在 64 位系统上把它们当
+`Start=0` 的 boot-start 服务注册，内核引导时真的去装载这些 32 位镜像，第一个撞上的
+`nvgts.sys` 就把引导打断了。SC 自己对 64 位目标是另一套（`FUNK.exe` 里的 `FUND`
+就是 x64 的 in-box 切片，本仓库按「in-box 驱动目标机本来就有」的理由没有收）。
+
+#### 修法三条
+
+1. **按架构过滤**：读 `.sys` 的 PE 头 Machine，与目标架构不符的不复制、不注册；
+   它的服务键与指向它的 CDD 条目一并跳过。目标架构取 `GetNativeSystemInfo`
+   （`--arch auto|x86|x64|arm64` 可覆盖）。
+2. **不覆盖已有服务键**：ACPI / isapnp / pciide 这些 in-box 服务被换成 XP 时代的
+   `Start` / `Group` / `ImagePath` 是另一条明确的封坏路径（计划里 14 条会命中）。
+   本工具只补「本机没有的」，本机已有的一律不动，并在报告里写明跳过多少条。
+3. **丢掉悬空的 CDD**：硬件 ID 指向的服务在本机既不存在、本包也不提供时，这条 CDD
+   不写 —— 悬空的设备→服务映射会把目标机设备绑到不存在的服务上（本次丢掉 783 条）。
+
+#### 修复后的实测
+
+同样的母盘、同样的驱动包，64 位目标：
+
+```
+"arch": "x64",
+"foreignSysFiles": 50,        // 50 个 .sys 全是 i386，全部跳过
+"existingServicesSkipped": 14, // ACPI / isapnp / pciide / SiSRaid2 … 不覆盖
+"danglingCddDropped": 783,
+"sysFileCount": 0, "serviceKeys": 48, "cddKeys": 769, "infPackageCount": 2
+```
+
+执行与读回：
+
+```
+RESULT: OK （复制 0 / 已最新 0 / 服务键 48 / CDD 键 769 / INF 包 2）
+读回校验: 服务键 48/48 可读、CDD 键 769/769 可读、.sys 0/0 就位
+```
+
+重启后系统正常进入锁屏（VMware Tools 正常，49 个进程），`LastBootUpTime` 就是重启时刻；
+`ControlSet001\Control\CriticalDeviceDatabase` 实数 734 个键（769 条写入里有 35 条是
+大小写不同的同一个键，注册表大小写不敏感），`ACPI` / `isapnp` / `pciide` 的服务键保持原样。
+
+完整封装流程里跑一次（`ospt --pack … --execute --driver-pack <包>`）：
+
+```
+工序 11 [ok]   注入 0 个 .sys、48 条服务键、769 条 CDD 键、2 个 INF 包；读回全对
+工序 8  [ok]   退出码 0 且已生成 Sysprep_succeeded.tag
+工序 12 [ok]   已铺 8 个文件 / 573 KB 到 C:\Windows\System32\osp（osptd --version 通过）
+工序 13 [ok]   执行 2 条动作
+ok=true
+```
+
+#### 结论与边界
+
+- 64 位目标上，这批驱动**什么都不注入**（0 个 .sys、0 条自有服务），只补 CDD 与 INF。
+  这是如实的：包里没有 64 位厂商驱动，硬塞进去就是上面那个 0xc0000359。
+- 32 位目标（XP/2003/Win7 x86）才是这批驱动的用武之地，架构过滤在那种机器上会放行。
+  该场景本轮**没有实测**（手边没有 32 位母盘）。
+- 驱动包里没有 `.inf`/`.cat` 的裸 `.sys` 永远走不了 DISM，只能注册表绑定注入；
+  `vmd/` 的两个 Intel RST VMD 版本是标准 INF 包，走 pnputil。
