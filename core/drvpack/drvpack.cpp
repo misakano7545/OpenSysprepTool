@@ -574,7 +574,7 @@ void planSrs64(Plan& plan)
             op.from = toUtf8(file);
             const std::string relative = toUtf8(file.lexically_relative(win7::pathFromUtf8(system32)));
             op.to = join(plan.systemRoot, "System32\\" + relative);
-            plan.srs64Bytes += fs::file_size(file, code);
+            plan.srs64Bytes += static_cast<std::size_t>(fs::file_size(file, code));
             plan.copies.push_back(std::move(op));
         }
         plan.srs64FileCount = plan.copies.size();
