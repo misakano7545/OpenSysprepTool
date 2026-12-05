@@ -173,7 +173,7 @@ int runAdjustDriversCommandLine(int argc, char** argv)
             std::printf(
                 "RESULT: DRY-RUN OK  （srs64：%zu 个文件 / %zu KB / %zu 条 CDD；标准 INF 包 %zu 个）\n",
                 plan.srs64FileCount,
-                plan.srs64Bytes / 1024ULL,
+                static_cast<std::size_t>(plan.srs64Bytes / 1024ULL),
                 plan.srs64CddKeys,
                 plan.infPackageCount
             );
