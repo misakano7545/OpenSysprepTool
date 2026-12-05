@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **「开启 Administrator」原来在封装前执行，等于白做**：实测
+  `net user Administrator /active:yes` 确实能启用账户（`帐户启用 No → Yes`），
+  但 `sysprep /generalize` 跑完又变回 **No** —— 通用化会把它禁回去。
+  原来这一步挂在「封装前设置」里，报告显示退出码 0、实际结果被抹掉。
+  现在改由应答文件 `specialize` 的 `RunSynchronous` 下发（通用化之后、
+  OOBE 之前、每台目标机各跑一次），封装前设置那边改为 `deferred` 并写明原因。
+  机制本身确认过：就是改 SAM 里 `...-500` 那个内置账户的禁用位，不新建账户
+
 ### Added
 
 - **工序 12「正在加载部署组件」补齐等价实现**（`core/runtime/deploy_install.cpp`）：

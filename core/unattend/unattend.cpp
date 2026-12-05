@@ -461,6 +461,19 @@ GenResult generate(const osp::config::Config& cfg)
             }
         }
 
+        // 启用内置 Administrator 必须放在 specialize，不能放在封装前。
+        //
+        // 实测（2026-12-05，Win10 22H2 母盘）：封装前执行 `net user Administrator /active:yes`
+        // 确实能把账户启用（确认过 Enabled=True），但 sysprep /generalize 跑完又变回
+        // 「帐户启用 No」。也就是说在母盘上先启用会被通用化抹掉。
+        //
+        // specialize 在通用化之后、OOBE 之前、每台目标机各跑一次，时序才是对的 ——
+        // 也正好对应 SC 把这个复选框放在「部署过程」页而不是封装页。
+        if (cfg.deploy.enableAdministrator)
+        {
+            commands.push_back("net user Administrator /active:yes");
+        }
+
         for (const auto& task : cfg.runPlan)
         {
             if (task.phase == "postinstall")

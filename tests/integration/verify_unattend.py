@@ -701,9 +701,21 @@ def verify_run_synchronous(components: list[tuple[str, str, ET.Element]],
     if sysprep_cfg.get("autoLogon") and not (sysprep_cfg.get("autoLogonPassword") or ""):
         winlogon_commands = 4 if int(sysprep_cfg.get("autoLogonCount", 1)) > 0 else 3
 
-    expected = len(post_install) + winlogon_commands
+    # 启用内置 Administrator 也走 specialize（实测封装前启用会被 generalize 抹掉），
+    # 单独计一条。
+    admin_commands = 1 if cfg.get("deploy", {}).get("enableAdministrator") else 0
+
+    expected = len(post_install) + winlogon_commands + admin_commands
     check("RunSynchronous 条数与输入一致", len(commands) == expected,
-          f"xml={len(commands)} cfg={expected}（其中 Winlogon 注入 {winlogon_commands} 条）")
+          f"xml={len(commands)} cfg={expected}（Winlogon {winlogon_commands} 条"
+          f" + Administrator {admin_commands} 条）")
+
+    admin_lines = [c for c in commands
+                   if (c.findtext(f"{{{NS}}}Path") or c.findtext("Path") or "")
+                   .strip() == "net user Administrator /active:yes"]
+    check("启用 Administrator 落在 specialize RunSynchronous",
+          len(admin_lines) == admin_commands,
+          f"命中 {len(admin_lines)} 条，期望 {admin_commands} 条")
 
     if winlogon_commands:
         paths = []

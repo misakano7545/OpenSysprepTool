@@ -616,6 +616,47 @@ TEST_CASE("run synchronous commands are emitted for the postinstall phase only")
     CHECK(count == 1);
 }
 
+TEST_CASE("启用内置 Administrator 落在 specialize RunSynchronous，而不是封装前")
+{
+    // 为什么必须是 specialize：实测（2026-12-05，Win10 22H2）封装前执行
+    // net user Administrator /active:yes 确实启用了账户，但 sysprep /generalize
+    // 跑完又变回「帐户启用 No」。specialize 在通用化之后、OOBE 之前、每台目标机各一次。
+    osp::config::Config cfg = sampleConfig();
+    cfg.deploy.enableAdministrator = true;
+
+    const auto generated = osp::unattend::generate(cfg);
+    REQUIRE(generated.ok);
+    pugi::xml_document doc = parseOk(generated.xml);
+
+    pugi::xml_node component =
+        settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Deployment");
+    REQUIRE(component);
+
+    std::vector<std::string> paths;
+    for (pugi::xml_node command : component.child("RunSynchronous").children("RunSynchronousCommand"))
+    {
+        paths.emplace_back(command.child("Path").text().as_string());
+    }
+    REQUIRE(paths.size() == 2); // Administrator 指令 + postinstall 那条
+    // 先启用账户，再跑部署任务（Order 从 1 递增，管理员指令排在前面）
+    CHECK(paths[0] == "net user Administrator /active:yes");
+    CHECK(paths[1] == "C:\\drivers\\setup.exe /quiet");
+
+    // 反过来：不勾选时一条都不能有
+    osp::config::Config off = sampleConfig();
+    off.deploy.enableAdministrator = false;
+    const auto offGenerated = osp::unattend::generate(off);
+    REQUIRE(offGenerated.ok);
+    pugi::xml_document offDoc = parseOk(offGenerated.xml);
+    pugi::xml_node offComponent =
+        settingsFor(offDoc.child("unattend"), "specialize", "Microsoft-Windows-Deployment");
+    REQUIRE(offComponent);
+    for (pugi::xml_node command : offComponent.child("RunSynchronous").children("RunSynchronousCommand"))
+    {
+        CHECK(std::string(command.child("Path").text().as_string()) != "net user Administrator /active:yes");
+    }
+}
+
 TEST_CASE("network location maps to the documented values")
 {
     const auto generated = osp::unattend::generate(sampleConfig());

@@ -215,7 +215,6 @@ def main() -> int:
         "optimization.closeRebootDialog.reasonUi",
         "optimization.pageFileTarget",
         "firstLogon.syncIeFavorites",
-        "deploy.enableAdministrator",
         "sysprep.transferDesktopFiles",
         "sysprep.cleanTemp.user",
         "sysprep.cleanTemp.windows",
@@ -239,9 +238,14 @@ def main() -> int:
     check("文件防篡改不再是推迟项", "deploy.verifyIntegrity" not in deferred)
     # 卸载本机驱动在 B9 落地（pnputil 动作），也不该再出现在推迟清单
     check("卸载本机驱动不再是推迟项", "sysprep.uninstallDrivers" not in deferred)
+    # 启用内置 Administrator 不能在封装前做：实测 sysprep /generalize 会把它又禁回去。
+    # 改由应答文件的 specialize RunSynchronous 下发，所以这里必须显式列为推迟项并写明原因。
+    check("启用 Administrator 移到 specialize（封装前不做）",
+          "deploy.enableAdministrator" in deferred)
     for field in (
         "firstLogon.syncIeHomepage",
         "sysprep.loadSrsDrivers",
+        "deploy.enableAdministrator",
     ):
         check(f"推迟项写明原因: {field}", field in deferred)
 

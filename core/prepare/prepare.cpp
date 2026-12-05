@@ -2476,23 +2476,16 @@ Plan build(const config::Config& cfg, const Options& options)
     // ------------------------------------------------------------ 部署设置
     if (cfg.deploy.enableAdministrator)
     {
-        if (opt.windowsDir.empty())
-        {
-            plan.warnings.push_back("无法确定 %SystemRoot%，已跳过启用 Administrator");
-        }
-        else
-        {
-            Action action;
-            action.kind = ActionKind::RunCommand;
-            action.id = "deploy.enableAdministrator";
-            action.group = "部署设置";
-            action.title = "启用内置 Administrator 账户";
-            action.sourceField = "deploy.enableAdministrator";
-            action.program = joinPath(opt.windowsDir, "System32\\net.exe");
-            action.arguments = "user Administrator /active:yes";
-            action.note = "只启用账户，不设置密码；账户状态不写入回滚日志";
-            plan.actions.push_back(std::move(action));
-        }
+        // 这一项**不能**在封装前做。实测（2026-12-05，Win10 22H2）：
+        // 封装前 `net user Administrator /active:yes` 确实启用了（Enabled=True），
+        // 但 sysprep /generalize 之后又变回「帐户启用 No」—— 通用化会把它抹掉。
+        // 正确时序是 specialize（通用化之后、OOBE 之前，每台目标机各一次），
+        // 所以改由 unattend 的 RunSynchronous 下发，见 core/unattend/unattend.cpp。
+        defer(
+            "deploy.enableAdministrator",
+            "封装前启用会被 sysprep /generalize 抹掉；已改由应答文件的 specialize "
+            "RunSynchronous 下发，在目标机上执行"
+        );
     }
 
     if (cfg.deploy.blockVirtualMachine)

@@ -674,3 +674,74 @@ C:\Windows\System32\osp\
 
 > 一处刻意的策略：工序 12 失败会让整次封装报 `ok=false`，即使 sysprep 已经成功。
 > 理由是这样封出来的是「通用化了但不会部署」的半成品，报成功等于骗人。
+
+### 11.7 「开启 Administrator」的时序：封装前做会被通用化抹掉
+
+SC 把这个复选框（`Cb_Admin`「开启Administrator」）放在**部署过程**页
+（`MlSkinTabSheet4`），不是封装页。实测下来这个位置是对的。
+
+#### 机制本身：确实是「把禁用改成启用」
+
+`net user Administrator /active:yes` 就是改 SAM 里 `\SAM\Domains\Account\Users\000001F4`
+的 `F` 值中的账户控制位（`ACCOUNTDISABLED = 0x0002`），不新建账户 —— 内置账户
+SID `...-500` 在装机时就有。这一点在母盘上连续验证过：
+
+```
+封装前   net user Administrator  →  帐户启用 No     Get-LocalUser.Enabled = False
+执行     net user Administrator /active:yes        （退出码 0）
+之后     net user Administrator  →  帐户启用 Yes    Get-LocalUser.Enabled = True
+```
+
+同一次查询里还能看到：内置 Administrator 已经在 `Administrators` 组里、
+`PasswordLastSet` 为空（**没有密码**）、`LimitBlankPasswordUse = 0x1`。
+最后这一条很重要 —— 空密码账户只能**本机控制台**登录，走网络（含 `vmrun`、
+RDP）会被拒。这不是本工具的缺陷，是 Windows 的默认策略。
+
+#### 但「封装前启用」是无效的
+
+实测（2026-12-05，干净母盘 Win10 Education 22H2），第一次是把这步放在
+「封装前设置」里跑的，报告里明确记着：
+
+```
+工序 7 [完成] 执行 2 条动作
+  执行  C:\Windows\System32\net.exe user Administrator /active:yes  → 退出码 0
+工序 8 [完成] 退出码 0 且已生成 Sysprep_succeeded.tag
+```
+
+通用化成功之后再去查：
+
+```
+帐户启用    No
+ImageState  IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE
+```
+
+**sysprep /generalize 会把启用的 Administrator 又禁回去。** 第二次单独做对照
+（先启用→确认 Yes，再只跑 sysprep /generalize）结果相同：跑完变回 No。
+
+#### 修法：挪到 specialize
+
+`specialize` 在通用化之后、OOBE 之前、**每台目标机各跑一次**，时序才对。
+所以改成由应答文件下发：
+
+```xml
+<settings pass="specialize">
+  <component name="Microsoft-Windows-Deployment">
+    <RunSynchronous>
+      <RunSynchronousCommand wcm:action="add">
+        <Order>1</Order>
+        <Path>net user Administrator /active:yes</Path>
+      </RunSynchronousCommand>
+    </RunSynchronous>
+  </component>
+</settings>
+```
+
+封装前设置那边同步改成 `deferred`，写明「封装前启用会被 generalize 抹掉，
+改由应答文件在目标机上执行」，不给用户一个做了等于没做的动作。
+
+已核对到的最远处：封装产出盘的 `C:\Windows\Panther\unattend.xml` 里
+`<Path>net user Administrator /active:yes</Path>` 确实在 specialize 段。
+**「OOBE 走完之后账户到底是什么状态」这一环还没实机读到** ——
+通用化之后客户机被封印，vmrun 客户机操作全部失效，离线挂载 SAM 读 `F` 值
+又被 SAM 的保护挡住。这一环靠的是「命令在 specialize 里、而 specialize 之后
+没有别的步骤会再禁用它」这个推理，不是实测。

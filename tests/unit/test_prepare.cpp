@@ -152,8 +152,10 @@ TEST_CASE("prepare: cleanup fields become file and command actions")
     REQUIRE(plan.ok);
 
     const osp::prepare::Action* admin = findAction(plan, "deploy.enableAdministrator");
-    REQUIRE(admin != nullptr);
-    CHECK(admin->arguments == "user Administrator /active:yes");
+    // 封装前**不能**做这一项：实测 sysprep /generalize 会把启用的 Administrator 又禁回去。
+    // 它改由 unattend 的 specialize RunSynchronous 下发，这里必须显式进 deferred。
+    CHECK(admin == nullptr);
+    CHECK(hasDeferred(plan, "deploy.enableAdministrator"));
 
     const osp::prepare::Action* desktop = findAction(plan, "sysprep.transferDesktopFiles");
     REQUIRE(desktop != nullptr);
