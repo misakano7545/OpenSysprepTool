@@ -24,6 +24,12 @@
 
 ### Added
 
+- **工序 11 补上 64 位目标的另一半（`srs64`）**：SC 给 x64 准备的 `FUND` 包已解出
+  （口令在 `ScSRS.exe` 代码区 `0x204d0a`，38 字符），入库为 `OpenSysprepDriver/srs64/`
+  （201 文件 / 20.6 MB：`win7x64srs.reg` + 27 个 DriverStore 包 + 65 个 amd64 驱动）。
+  目标 x64 时 `drvpack` 改走这条：包交给 `pnputil /add-driver /install`（`FileRepository`
+  的 ACL 只给 SYSTEM，直接拷会被拒），`.sys`/`.dll` 按原布局拷贝，注册表只导 980 条 CDD。
+  `Control\Class` 的 2 条 `LowerFilters` 默认不写 —— 过滤驱动要等 PnP 装包后才存在
 - **工序 11「正在调整系统驱动」补齐等价实现**（`core/drvpack` + `host/cli_drv.cpp`）：
   把驱动包（OpenSysprepDriver 的 `srs/` 与 `vmd/`）**在线注入运行中的系统** ——
   复制 `.sys`、写 `Services` 与 `CriticalDeviceDatabase`、标准 INF 包走 pnputil，

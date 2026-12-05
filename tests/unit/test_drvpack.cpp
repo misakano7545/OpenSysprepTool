@@ -307,6 +307,68 @@ TEST_CASE("架构过滤：32 位驱动不能塞进 64 位系统（实测 0xc0000
     }
 }
 
+TEST_CASE("srs64：x64 目标走 DriverStore 铺树 + 只导 CDD，Class 过滤器不写")
+{
+    const std::filesystem::path root = makeTempDir("osp-drvpack-srs64");
+    writeUtf16(
+        root / "srs64" / "win7x64srs.reg",
+        {
+            "Windows Registry Editor Version 5.00",
+            R"([HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Control\CriticalDeviceDatabase\*NVRAID20])",
+            R"("Service"="nvrd64")",
+            R"("DriverPackageId"="nvrd64.inf_amd64_neutral_47389fb7dbed30ad")",
+            "",
+            R"([HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Control\Class\{4D36E967-E325-11CE-BFC1-08002BE10318}])",
+            R"("LowerFilters"=hex(7):69,00,61,00,53,00,74,00,6f,00,72,00,46,00,00,00,00,00)",
+        }
+    );
+    writeSys(root / "srs64" / "System32" / "drivers" / "nvrd64.sys", 0x8664);
+    writeBinary(
+        root / "srs64" / "System32" / "DriverStore" / "FileRepository" / "nvrd64.inf_amd64_neutral_x" /
+            "nvrd64.inf",
+        "[Version]\n"
+    );
+
+    const drvpack::Plan x64 = drvpack::plan(
+        pathUtf8(root), "C:\\FakeWindows\\Windows", {"ControlSet001"}, drvpack::TargetArch::X64
+    );
+    REQUIRE(x64.ok);
+    CHECK(x64.useSrs64);
+    // DriverStore 下的包交给 pnputil（FileRepository 的 ACL 只给 SYSTEM，直接拷会被拒）
+    CHECK(x64.srs64FileCount == 1); // 只有 System32\drivers\nvrd64.sys 要拷
+    CHECK(x64.srs64InfCount == 1);  // nvrd64.inf 走 pnputil
+    CHECK(x64.srs64CddKeys == 1);
+    CHECK(x64.srs64ClassSkipped == 1);
+
+    bool hasDriver = false;
+    for (const srsinject::CopyOp& op : x64.copies)
+    {
+        CHECK(op.to.rfind("C:\\FakeWindows\\Windows\\System32\\", 0) == 0);
+        CHECK(op.to.find("DriverStore") == std::string::npos);
+        if (op.to.find("System32\\drivers\\nvrd64.sys") != std::string::npos)
+        {
+            hasDriver = true;
+        }
+    }
+    CHECK(hasDriver);
+    REQUIRE(x64.packages.size() == 1);
+    CHECK(x64.packages[0].inf.find("nvrd64.inf") != std::string::npos);
+    CHECK(x64.packages[0].commandLine.find("pnputil") != std::string::npos);
+
+    // 只写 CDD，不写 Class 过滤器
+    REQUIRE(x64.regOps.size() == 1);
+    CHECK(x64.regOps[0].kind == "cdd");
+    CHECK(x64.regOps[0].apiPath.find("CriticalDeviceDatabase") != std::string::npos);
+    CHECK(x64.regOps[0].apiPath.find("*NVRAID20") != std::string::npos);
+
+    // x86 目标不碰 srs64
+    const drvpack::Plan x86 = drvpack::plan(
+        pathUtf8(root), "C:\\FakeWindows\\Windows", {"ControlSet001"}, drvpack::TargetArch::X86
+    );
+    CHECK_FALSE(x86.useSrs64);
+    CHECK(x86.srs64CddKeys == 0);
+}
+
 TEST_CASE("计划不成立时 apply 拒绝执行")
 {
     drvpack::Plan broken;

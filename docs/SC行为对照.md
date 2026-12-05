@@ -525,7 +525,7 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 | 8 执行 sysprep | `sysprep::run()` | 判定只看 `Sysprep_succeeded.tag`，退出码 0 但没 tag 算失败 |
 | 9 清 HAL | 跳过 | 删 `Enum\*_HAL` 键属破坏性改写 |
 | 10 加载 SRS | 跳过 | 属离线注入（`--inject-drivers --srs`），不属于在线封装流程 |
-| 11 调整系统驱动 | `core/drvpack`（在线注入） | 配了 `sysprep.driverPackPath`（OpenSysprepDriver 克隆目录）才跑；未配则明确跳过并给出命令 |
+| 11 调整系统驱动 | `core/drvpack`（在线注入） | 配了 `sysprep.driverPackPath`（OpenSysprepDriver 克隆目录）才跑。x86 目标走 `srs/`（写 Services + CDD），x64 目标走 `srs64/`（pnputil 装包 + 只写 CDD）；未配则明确跳过并给出命令 |
 | 12 加载部署组件 | 跳过 | 部署件由 `--deploy-smoke-test` / 部署流程铺设 |
 | 13 清理临时文件 | `prepare` 的 `封装前清理` 与 `sysprep.cleanTemp.*` | 配置未开启则跳过 |
 
@@ -869,3 +869,106 @@ ok=true
   该场景本轮**没有实测**（手边没有 32 位母盘）。
 - 驱动包里没有 `.inf`/`.cat` 的裸 `.sys` 永远走不了 DISM，只能注册表绑定注入；
   `vmd/` 的两个 Intel RST VMD 版本是标准 INF 包，走 pnputil。
+
+### 11.9 64 位目标的那一半：`srs64`（Win7 x64 SRS）
+
+§11.8 结尾写着「64 位目标上这批驱动什么都不注入」，因为 `srs/` 整包是 i386。当时说
+SC 对 64 位另有 `FUND`，而那份被「目标机本来就有」的理由排除了。**这个排除是错的**：
+`FUND` 不只是驱动仓库切片，它还带 `win7x64srs.reg` —— 980 条 CDD 绑定。有它，
+这批文件就是一套完整的 x64 SRS 包。
+
+驱动包现在已解出并入库（`OpenSysprepDriver` 的 `srs64/`），口令与结构见
+`docs/驱动集说明.md` 第 10 节。
+
+#### 注入方式：包走 pnputil，文件走拷贝
+
+第一版按 SC 的布局把 `System32/DriverStore/FileRepository/<pkg>` 整个目录拷过去，实测：
+
+```
+建目录失败：C:\Windows\System32\DriverStore\FileRepository\3ware10k.inf_amd64_neutral_9713bf310c80715a
+（Access is denied.）
+```
+
+`FileRepository` 的 ACL 只给 `NT AUTHORITY\SYSTEM`，提到管理员也是拒绝访问
+（同一台机器上 `System32\drivers` 与 `System32` 都是可写的，只有 DriverStore 不行）。
+
+改成：
+
+1. `System32/DriverStore/FileRepository/<pkg>/*.inf` → `pnputil /add-driver <inf> /install`
+   （Windows 自己把包装进 DriverStore 并登记，`DriverPackageId` 才对得上）
+2. `System32/drivers/*.sys`、`System32/*.dll`、`wdcfg.exe` → 按原布局拷到 `System32`
+3. `win7x64srs.reg` 的 CDD 条目 → 写到现场每个 `ControlSet00x`
+
+`win7x64srs.reg` 里还有 2 条 `Control\Class` 的 `LowerFilters`（把 `iaStorF` / `IaNVMe`
+挂到 CDROM 与 DiskDrive 类上）。**这两条默认不写**：过滤驱动要等 PnP 装包后才存在，
+先挂一个不存在的过滤器会让整类设备起不来 —— 和 §11.8 那次 0xc0000359 是同一类错误。
+报告里会写明跳过了几条。
+
+#### 实测（2026-12-06，干净母盘 Win10 Education 22H2 x64）
+
+```
+srs64 铺设：55 个文件 / 8516 KB → C:\Windows\System32
+srs64 驱动包：33 个 INF 交给 pnputil
+srs64 CDD：写 980 条（目标已有、跳过 0 条；Class 过滤器跳过 2 条）
+标准 INF 包：35 个（33 个 srs64 + 2 个 vmd）
+读回校验: 服务键 0/0 可读、CDD 键 980/980 可读、.sys 55/55 就位
+RESULT: OK （铺文件 55 / 已最新 0 / 服务键 0 / CDD 键 980 / INF 包 31）
+```
+
+重启后：
+
+```
+BOOT=03:20:31 NOW=03:21:31        ← 重启后一分钟，系统正常起来了
+CDD-COUNT   980
+*NVRAID20 → nvrd64
+FILEREPO    703 个目录（含 nvrd64.inf_amd64_47389fb7dbed30ad、nvstor64、nvraid、iastor、jraid_i、mvs94xx）
+pnputil /enum-drivers 能看到 iastor.inf / iastorac.inf / iastorvd.inf×2 / jraid_i.inf / mvs94xx.inf / nvrd64.inf
+System32\drivers 下 nvrd64.sys / iaStorA.sys / jraid.sys / mv91cons.sys 都在
+```
+
+**引导没被破坏**，这一点是这次改动里最要紧的验收项 —— §11.8 那次就是在这台机器上
+把母盘封成起不来的。
+
+#### 完整封装流程里跑一遍（2026-12-06 04:02，干净母盘 `clean-mother`）
+
+```
+ospt --pack C:\osp\pack_fresh.json --execute --driver-pack C:\osp\drvpack --after quit
+```
+
+```
+工序 4  [ok]  已交付 C:\Users\dev\AppData\Local\Temp\OsptSysprep.xml
+工序 7  [ok]  执行 2 条动作
+工序 8  [ok]  退出码 0 且已生成 Sysprep_succeeded.tag        setuperrTail 为空
+工序 11 [ok]  铺设 srs64：55 个文件、CDD 980 条、31 个 INF 包
+              服务键 0/0 可读、CDD 键 980/980 可读、.sys 55/55 就位
+工序 12 [ok]  已铺 8 个文件 / 573 KB 到 C:\Windows\System32\osp
+工序 13 [ok]  执行 2 条动作
+ok=true
+```
+
+`Sysprep_succeeded.tag` 0 字节，`2026/12/06 04:02`。**工序 11 与工序 8/12/13 在
+同一次封装里全部 ok** —— 注入 27 个驱动包不会让通用化失败。
+
+> 取证方式：通用化成功即封印，`vmrun` 客户机操作全部失效（`Error: 未知错误`，
+> 而 `checkToolsState` 仍报 `running` 不可信）。所以报告是客机自己 `curl -X POST`
+> 到宿主 `:8099` 传出来的，不是事后读盘 —— 见 `hypervisor-vm-automation` 技能。
+
+#### 踩到的两个环境坑（与代码无关，但会让人误判）
+
+1. `mother-clean` 快照**不是**通用化之前的状态。在它上面跑封装，工序 8 必失败
+   `0x80073cf2`（`Microsoft.BingSearch ... not provisioned for all users`），
+   查 `Get-AppxPackage` 报 `0x80070002` —— 正是「这套安装已经通用化过」的特征。
+   换 `clean-mother` 快照（`Get-AppxPackage` 返回 1、`setuperr.log` 0 行）之后一次通过。
+2. `System32\DriverStore\FileRepository` 的 ACL 只给 `NT AUTHORITY\SYSTEM`，
+   提权到管理员 `mkdir` 仍报「拒绝访问」；同一台机器上 `System32\drivers` 与
+   `System32` 都可写。这就是第 1 步必须走 pnputil 的直接原因。
+
+#### 一个要记住的边界
+
+`Services` 键**不会**在这一步出现（实测 `SERVICES` 查询为空）。这不是漏做：
+CDD 只负责「这个硬件 ID 该用哪个包」，服务要等 PnP 真的枚举到对应设备、
+从 `DriverStore` 装包时才由 INF 建出来。SC 也是这个行为 —— 它的 `win7x64srs.reg`
+里一条 `Services` 都没有。
+
+所以验证方式不能是「查服务键存不存在」，只能查三件事：包进没进 DriverStore、
+CDD 键在不在、`.sys` 落没落地。

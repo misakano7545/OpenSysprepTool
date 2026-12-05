@@ -168,12 +168,25 @@ int runAdjustDriversCommandLine(int argc, char** argv)
 
     if (dryRun)
     {
-        std::printf(
-            "RESULT: DRY-RUN OK  （%zu 个 .sys / %zu 条服务键 / %zu 条 CDD 键）\n",
-            plan.sysFileCount,
-            plan.serviceKeys,
-            plan.cddKeys
-        );
+        if (plan.useSrs64)
+        {
+            std::printf(
+                "RESULT: DRY-RUN OK  （srs64：%zu 个文件 / %zu KB / %zu 条 CDD；标准 INF 包 %zu 个）\n",
+                plan.srs64FileCount,
+                plan.srs64Bytes / 1024ULL,
+                plan.srs64CddKeys,
+                plan.infPackageCount
+            );
+        }
+        else
+        {
+            std::printf(
+                "RESULT: DRY-RUN OK  （%zu 个 .sys / %zu 条服务键 / %zu 条 CDD 键）\n",
+                plan.sysFileCount,
+                plan.serviceKeys,
+                plan.cddKeys
+            );
+        }
         return 0;
     }
     if (!execute)
@@ -200,13 +213,24 @@ int runAdjustDriversCommandLine(int argc, char** argv)
         return 1;
     }
     std::printf(
-        "RESULT: OK  （复制 %zu / 已最新 %zu / 服务键 %zu / CDD 键 %zu / INF 包 %zu）\n",
+        "RESULT: OK  （铺文件 %zu / 已最新 %zu / 服务键 %zu / CDD 键 %zu / INF 包 %zu）\n",
         result.copied,
         result.unchanged,
         result.servicesWritten,
         result.cddWritten,
         result.packagesAdded
     );
+    if (plan.useSrs64)
+    {
+        std::printf(
+            "        srs64：%zu 个文件按原布局铺到 %s；CDD 写 %zu 条（跳过已有 %zu、Class 过滤器 %zu）\n",
+            plan.srs64FileCount,
+            plan.systemRoot.c_str(),
+            plan.srs64CddKeys,
+            plan.srs64CddSkipped,
+            plan.srs64ClassSkipped
+        );
+    }
     return 0;
 }
 

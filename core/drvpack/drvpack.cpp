@@ -514,6 +514,141 @@ std::string serviceFileNameOf(const srsinject::RegistryOp& op)
     return std::string();
 }
 
+// srs64/（Win7 x64 SRS）的计划：
+//   1. srs64/System32/** 按原布局铺到 <SystemRoot>\System32\**
+//   2. win7x64srs.reg 里的 CriticalDeviceDatabase 逐条落到现场每个 ControlSet
+//   3. Control\Class 的 LowerFilters 默认不写 —— 它们把 iaStorF / IaNVMe 这类过滤驱动
+//      挂到 CDROM 与 DiskDrive 类上，而服务键要等 PnP 装包才建得出来。挂一个不存在的
+//      过滤器会让整类设备起不来，比不挂危险得多（同一台母盘已经栽过一次 0xc0000359）。
+void planSrs64(Plan& plan)
+{
+    const std::string system32 = join(plan.srs64Root, "System32");
+    const std::string store = join(system32, "DriverStore");
+    const std::string regPath = join(plan.srs64Root, "win7x64srs.reg");
+
+    std::error_code code;
+    if (fs::is_directory(win7::pathFromUtf8(system32), code))
+    {
+        std::vector<fs::path> files;
+        for (fs::recursive_directory_iterator it(win7::pathFromUtf8(system32), code), end; it != end;
+             it.increment(code))
+        {
+            if (code)
+            {
+                break;
+            }
+            std::error_code typeCode;
+            if (it->is_regular_file(typeCode))
+            {
+                files.push_back(it->path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+
+        const fs::path storePath = win7::pathFromUtf8(store);
+        const std::string tool = system32Tool(plan.systemRoot, "pnputil.exe");
+        const bool modern = modernPnputil();
+
+        for (const fs::path& file : files)
+        {
+            // DriverStore 下的包不能直接拷：FileRepository 的 ACL 只给 SYSTEM，
+            // 提权到管理员也是「拒绝访问」（实测）。改成交给 pnputil 装，
+            // 由 Windows 自己把包放进 DriverStore 并建好 Services。
+            const bool inStore = file.lexically_relative(storePath).string().rfind("..", 0) != 0;
+            const std::string ext = lowerAscii(toUtf8(file.extension()));
+            if (inStore)
+            {
+                if (ext == ".inf")
+                {
+                    PackageCommand command;
+                    command.inf = toUtf8(file);
+                    command.syntax = modern ? "add-driver" : "legacy";
+                    command.commandLine = pnputilCommand(tool, command.inf, modern);
+                    plan.packages.push_back(std::move(command));
+                    ++plan.srs64InfCount;
+                }
+                continue;
+            }
+
+            srsinject::CopyOp op;
+            op.from = toUtf8(file);
+            const std::string relative = toUtf8(file.lexically_relative(win7::pathFromUtf8(system32)));
+            op.to = join(plan.systemRoot, "System32\\" + relative);
+            plan.srs64Bytes += fs::file_size(file, code);
+            plan.copies.push_back(std::move(op));
+        }
+        plan.srs64FileCount = plan.copies.size();
+    }
+
+    if (!fileExists(regPath))
+    {
+        plan.warnings.push_back("srs64/ 里没有 win7x64srs.reg，只铺文件、不绑 CDD：" + regPath);
+        return;
+    }
+
+    const srsinject::RegFile parsed = srsinject::parseRegFile(regPath);
+    if (!parsed.ok)
+    {
+        plan.warnings.push_back("解析 win7x64srs.reg 失败：" + parsed.error);
+        return;
+    }
+
+    const std::string hklm = "HKEY_LOCAL_MACHINE\\";
+    for (const srsinject::RegKey& key : parsed.keys)
+    {
+        std::string relative = key.path;
+        if (relative.rfind(hklm, 0) == 0)
+        {
+            relative = relative.substr(hklm.size());
+        }
+        if (relative.rfind("SYSTEM\\", 0) != 0)
+        {
+            continue; // 不属于 SYSTEM hive，在线注入无从下手
+        }
+        if (key.deleted)
+        {
+            continue;
+        }
+        if (relative.find("\\Control\\Class\\") != std::string::npos)
+        {
+            ++plan.srs64ClassSkipped;
+            continue;
+        }
+        if (relative.find("CriticalDeviceDatabase") == std::string::npos)
+        {
+            continue;
+        }
+
+        for (const std::string& controlSet : plan.controlSets)
+        {
+            RegistryOp op;
+            op.apiPath = retargetControlSet(relative, controlSet);
+            op.displayPath = "HKLM\\" + op.apiPath;
+            op.kind = "cdd";
+            const std::size_t pos = op.apiPath.find_last_of('\\');
+            op.subject = pos == std::string::npos ? op.apiPath : op.apiPath.substr(pos + 1);
+            op.values = key.values;
+            op.existed = keyExists(op.apiPath);
+            if (op.existed)
+            {
+                ++plan.srs64CddSkipped;
+                continue;
+            }
+            ++plan.srs64CddKeys;
+            plan.regOps.push_back(std::move(op));
+        }
+    }
+
+    if (plan.srs64ClassSkipped > 0)
+    {
+        plan.warnings.push_back(
+            "srs64 的 " + std::to_string(plan.srs64ClassSkipped) +
+            " 条 Control\\Class 过滤器未写：它们依赖 PnP 装包后才存在的过滤驱动，"
+            "先挂上去会让整类设备起不来"
+        );
+    }
+}
+
 std::string jsonDump(const nlohmann::json& value)
 {
     return value.dump(2) + "\n";
@@ -612,6 +747,7 @@ Plan plan(
         result.error = "推不出 SystemRoot";
         return result;
     }
+    result.systemRoot = root;
     result.driversDir = join(root, "System32\\drivers");
     // srsinject 的 image 参数是「Windows 目录的上一级」，不是盘符。
     // 传 C:\Windows 时两者等价，但不能写死 root.substr(0,2) —— 传别的路径会算错。
@@ -669,24 +805,38 @@ Plan plan(
         result.infRoot = vmdCandidate;
     }
 
+    // srs64/：SC 给 64 位目标的另一套（Win7 x64 驱动仓库切片 + CDD 绑定）。
+    // 64 位目标上优先用它，此时不再碰 srs/ —— 那批是 i386，混进来就是 0xc0000359。
+    const std::string srs64Candidate = join(result.packRoot, "srs64");
+    if (result.arch == TargetArch::X64 && fs::is_directory(win7::pathFromUtf8(srs64Candidate), code))
+    {
+        result.srs64Root = srs64Candidate;
+        result.useSrs64 = true;
+    }
+    else if (result.arch == TargetArch::X64)
+    {
+        result.warnings.push_back("目标 x64，但包里没有 srs64/：只有 vmd/ 的 INF 包可用。"
+                                  "srs/ 那批是 32 位驱动，不会注入");
+    }
+
     RedirectGuard guard;
 
     // 注册表绑定式（srs/）：复用 srsinject 的解析与包扫描，只借它算出来的动作表。
     srsinject::Plan offline;
-    if (!result.srsRoot.empty())
+    if (!result.srsRoot.empty() && !result.useSrs64)
     {
         offline = srsinject::plan(result.sysDrive, result.srsRoot, kOnlineMount);
     }
 
     const std::vector<std::string> infFiles = scanInfPackages(result.infRoot, result.warnings);
 
-    if (!offline.ok && infFiles.empty())
+    if (!offline.ok && infFiles.empty() && !result.useSrs64)
     {
         result.error =
             offline.error.empty() ? ("在 " + result.packRoot + " 下没找到可注入的驱动") : offline.error;
         return result;
     }
-    if (!offline.ok && !infFiles.empty())
+    if (!offline.ok && !infFiles.empty() && !result.useSrs64)
     {
         result.warnings.push_back(
             "注册表绑定式的 srs/ 一个包都没解析出来（" + offline.error + "），本次只装标准 INF 包"
@@ -820,6 +970,12 @@ Plan plan(
         result.sysFileCount = result.copies.size();
     }
 
+    // ---- srs64/（Win7 x64 SRS）：整棵 System32 树按原布局铺过去，注册表只导 CDD
+    if (result.useSrs64)
+    {
+        planSrs64(result);
+    }
+
     for (const std::string& dropped : droppedServices)
     {
         serviceNames.erase(dropped);
@@ -848,6 +1004,14 @@ std::string toJson(const Plan& plan)
     json root;
     root["packRoot"] = plan.packRoot;
     root["srsRoot"] = plan.srsRoot;
+    root["srs64Root"] = plan.srs64Root;
+    root["useSrs64"] = plan.useSrs64;
+    root["srs64FileCount"] = plan.srs64FileCount;
+    root["srs64Bytes"] = plan.srs64Bytes;
+    root["srs64InfCount"] = plan.srs64InfCount;
+    root["srs64CddKeys"] = plan.srs64CddKeys;
+    root["srs64CddSkipped"] = plan.srs64CddSkipped;
+    root["srs64ClassSkipped"] = plan.srs64ClassSkipped;
     root["infRoot"] = plan.infRoot;
     root["sysDrive"] = plan.sysDrive;
     root["driversDir"] = plan.driversDir;
@@ -912,6 +1076,11 @@ std::string dryRunReport(const Plan& plan)
     std::string out;
     out += "驱动包：" + plan.packRoot + "\n";
     out += "  注册表绑定式 srs/：" + (plan.srsRoot.empty() ? std::string("（无）") : plan.srsRoot) + "\n";
+    if (!plan.srs64Root.empty())
+    {
+        out += "  Win7 x64 SRS srs64/：" + plan.srs64Root +
+            (plan.useSrs64 ? "（本次使用）" : "（目标不是 x64，未使用）") + "\n";
+    }
     out += "  标准 INF 包 vmd/：" + (plan.infRoot.empty() ? std::string("（无）") : plan.infRoot) + "\n";
     out += "目标系统：" + plan.sysDrive + "（驱动目录 " + plan.driversDir + "，架构 " + archId(plan.arch) +
         "）\n";
@@ -921,12 +1090,22 @@ std::string dryRunReport(const Plan& plan)
         sets += (sets.empty() ? "" : ", ") + controlSet;
     }
     out += "控制集：" + sets + "\n";
+    if (plan.useSrs64)
+    {
+        out += "srs64 铺设：" + std::to_string(plan.srs64FileCount) + " 个文件 / " +
+            std::to_string(plan.srs64Bytes / 1024ULL) + " KB → " + join(plan.systemRoot, "System32") + "\n";
+        out += "srs64 驱动包：" + std::to_string(plan.srs64InfCount) +
+            " 个 INF 交给 pnputil（DriverStore 的 ACL 只给 SYSTEM，直接拷会被拒）\n";
+        out += "srs64 CDD：写 " + std::to_string(plan.srs64CddKeys) + " 条（目标已有、跳过 " +
+            std::to_string(plan.srs64CddSkipped) + " 条；Class 过滤器跳过 " +
+            std::to_string(plan.srs64ClassSkipped) + " 条）\n";
+    }
     if (plan.foreignSysFiles > 0)
     {
         out += "架构不符被跳过：" + std::to_string(plan.foreignSysFiles) + " 个 .sys、" +
             std::to_string(plan.foreignServices) + " 个服务（" + archId(plan.arch) + " 目标）\n";
     }
-    out += "包 / 文件 / 服务 / CDD：" + std::to_string(plan.packageCount) + " / " +
+    out += "srs/ 包 / 文件 / 服务 / CDD：" + std::to_string(plan.packageCount) + " / " +
         std::to_string(plan.sysFileCount) + " / " + std::to_string(plan.serviceCount) + " / " +
         std::to_string(plan.cddCount) + "\n";
     out += "注册表写入：服务键 " + std::to_string(plan.serviceKeys) + " 条、CDD 键 " +
@@ -988,30 +1167,7 @@ Result apply(const Plan& plan)
         );
     }
 
-    // ---- 2. 注册表
-    for (const RegistryOp& op : plan.regOps)
-    {
-        std::string error;
-        if (!registryWriteKey(op, error))
-        {
-            result.error = error;
-            return result;
-        }
-        if (op.kind == "services")
-        {
-            ++result.servicesWritten;
-        }
-        else if (op.kind == "cdd")
-        {
-            ++result.cddWritten;
-        }
-        result.log.push_back(
-            std::string(op.existed ? "覆盖 " : "新建 ") + op.displayPath + "（" +
-            std::to_string(op.values.size()) + " 个值）"
-        );
-    }
-
-    // ---- 3. 标准 INF 包（装不上只记警告：目标机没有这类设备是正常情况）
+    // ---- 2. 驱动包（pnputil）（装不上只记警告：目标机没有这类设备是正常情况）
     for (const PackageCommand& command : plan.packages)
     {
         std::uint32_t code = 0;
@@ -1031,6 +1187,40 @@ Result apply(const Plan& plan)
         }
         ++result.packagesAdded;
         result.log.push_back("pnputil 装入 " + command.inf);
+    }
+
+    // ---- 3. 注册表（CDD 绑定）
+    // srs64 的 CDD 靠 DriverPackageId 指向 DriverStore 里的包；包一个都没装进去，
+    // 这些绑定就是悬空的，写了只会把设备指到不存在的服务上。
+    const bool skipBinding = plan.useSrs64 && !plan.packages.empty() && result.packagesAdded == 0;
+    if (skipBinding)
+    {
+        result.warnings.push_back("srs64 的驱动包一个都没装进 DriverStore，跳过全部 CDD 绑定");
+    }
+    for (const RegistryOp& op : plan.regOps)
+    {
+        if (skipBinding)
+        {
+            break;
+        }
+        std::string error;
+        if (!registryWriteKey(op, error))
+        {
+            result.error = error;
+            return result;
+        }
+        if (op.kind == "services")
+        {
+            ++result.servicesWritten;
+        }
+        else if (op.kind == "cdd")
+        {
+            ++result.cddWritten;
+        }
+        result.log.push_back(
+            std::string(op.existed ? "覆盖 " : "新建 ") + op.displayPath + "（" +
+            std::to_string(op.values.size()) + " 个值）"
+        );
     }
 
     // ---- 4. 读回校验

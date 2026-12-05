@@ -564,6 +564,22 @@ Report plan(const Options& options)
                 break;
             }
             stage.state = StageState::Pending;
+            if (report.driverPlan.useSrs64)
+            {
+                stage.detail = "将铺设 srs64（Win7 x64 SRS）：" +
+                    std::to_string(report.driverPlan.srs64FileCount) + " 个文件 / " +
+                    std::to_string(report.driverPlan.srs64Bytes / 1024ULL) + " KB → " +
+                    report.driverPlan.systemRoot + "；CDD 绑定 " +
+                    std::to_string(report.driverPlan.srs64CddKeys) + " 条" +
+                    (report.driverPlan.srs64ClassSkipped > 0
+                         ? "；Class 过滤器 " + std::to_string(report.driverPlan.srs64ClassSkipped) +
+                             " 条不写（依赖 PnP 装包后的过滤驱动）"
+                         : std::string()) +
+                    (report.driverPlan.infPackageCount > 0
+                         ? "；另装 " + std::to_string(report.driverPlan.infPackageCount) + " 个标准 INF 包"
+                         : std::string());
+                break;
+            }
             stage.detail = "将注入 " + std::to_string(report.driverPlan.packageCount) + " 个包 / " +
                 std::to_string(report.driverPlan.sysFileCount) + " 个 .sys / " +
                 std::to_string(report.driverPlan.serviceCount) + " 个服务 / " +
@@ -771,6 +787,17 @@ Report run(const Options& options, const ProgressFn& onStage)
                 stage.state = StageState::Failed;
                 stage.detail = report.driverResult.error;
                 failed = true;
+            }
+            else if (report.driverPlan.useSrs64)
+            {
+                stage.state = StageState::Ok;
+                stage.detail = "铺设 srs64：" + std::to_string(report.driverResult.copied) + " 个文件（" +
+                    std::to_string(report.driverResult.unchanged) + " 个已是最新）、CDD " +
+                    std::to_string(report.driverResult.cddWritten) + " 条" +
+                    (report.driverResult.packagesAdded > 0
+                         ? "、" + std::to_string(report.driverResult.packagesAdded) + " 个 INF 包"
+                         : std::string()) +
+                    "；" + report.driverResult.verifySummary;
             }
             else
             {

@@ -72,8 +72,10 @@ struct Plan
     std::string error;
 
     std::string packRoot;                 // 驱动包根（OpenSysprepDriver）
-    std::string srsRoot;                  // <根>\srs，注册表绑定式
+    std::string srsRoot;                  // <根>\srs，注册表绑定式（x86）
+    std::string srs64Root;                // <根>\srs64，Win7 x64 SRS 切片（DriverStore + CDD 绑定）
     std::string infRoot;                  // <根>\vmd，标准 INF 包
+    std::string systemRoot;               // C:\Windows
     std::string sysDrive;                 // C:
     std::string driversDir;               // C:\Windows\System32\drivers
     std::vector<std::string> controlSets; // 现场存在的 ControlSet00x
@@ -101,7 +103,15 @@ struct Plan
     std::size_t cddCount = 0;     // 唯一 CDD 硬件 ID
     std::size_t cddKeys = 0;
     std::size_t infPackageCount = 0;
-    std::size_t existingKeys = 0; // 计划时已经存在的键（会被覆盖）
+    // srs64（Win7 x64 SRS）：整棵 System32 树按原布局铺到目标，注册表只导 CDD。
+    bool useSrs64 = false;          // 目标 x64 且包里有 srs64/ 时走这条
+    std::size_t srs64FileCount = 0; // 要铺的文件数
+    std::size_t srs64Bytes = 0;
+    std::size_t srs64InfCount = 0;     // 交给 pnputil 的 INF 包个数
+    std::size_t srs64CddKeys = 0;      // 写下去的 CDD 键条数
+    std::size_t srs64CddSkipped = 0;   // 目标已有、不覆盖
+    std::size_t srs64ClassSkipped = 0; // Class LowerFilters：默认不动
+    std::size_t existingKeys = 0;      // 计划时已经存在的键（会被覆盖）
 };
 
 // 枚举现场存在的 HKLM\SYSTEM\ControlSet00x（001..010），升序。
