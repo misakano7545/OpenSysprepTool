@@ -247,7 +247,9 @@ void printUsage()
     std::printf(
         "                                                    全流程封装：体检 → 设置 → 应答文件 → sysprep\n"
     );
-    std::printf("  ospt --pack <cfg.json> --driver-pack <目录>        工序 11 注入 OpenSysprepDriver 的驱动包\n");
+    std::printf(
+        "  ospt --pack <cfg.json> --driver-pack <目录>        工序 11 注入 OpenSysprepDriver 的驱动包\n"
+    );
     std::printf("  ospt --adjust-drivers --pack <目录> [--dry-run|--execute] [--report <json>]\n");
     std::printf(
         "                                                    单独跑工序 11：把驱动包注入运行中的系统\n"
