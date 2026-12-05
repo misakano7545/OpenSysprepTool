@@ -524,8 +524,8 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 | 7 系统配置 | `prepare` 的五个组 | 系统信息 / 系统优化 / 首次进桌面 / 部署设置 / OEM |
 | 8 执行 sysprep | `sysprep::run()` | 判定只看 `Sysprep_succeeded.tag`，退出码 0 但没 tag 算失败 |
 | 9 清 HAL | 跳过 | 删 `Enum\*_HAL` 键属破坏性改写 |
-| 10 加载 SRS | 跳过 | 属离线注入（`--inject-drivers --srs`），不属于在线封装流程 |
-| 11 调整系统驱动 | `core/drvpack`（在线注入） | 配了 `sysprep.driverPackPath`（OpenSysprepDriver 克隆目录）才跑。x86 目标走 `srs/`（写 Services + CDD），x64 目标走 `srs64/`（pnputil 装包 + 只写 CDD）；未配则明确跳过并给出命令 |
+| 10 加载 SRS | `core/drvpack`（`Set::VendorSrs`） | 按目标架构与 NT 版本选包：x64 → `srs64/`，x86 → `srs/`，x64 无 `srs64/` 时退回 `srs/` 并逐个过滤架构；没有包 → `No Support`（跳过，不报失败） |
+| 11 调整系统驱动 | `core/drvpack`（`Set::SystemDrivers`） | 标准 INF 包 `vmd/`；x86 目标再加 `srs/MS` 那一块 in-box 集合。与工序 10 不重叠，不重复注入 |
 | 12 加载部署组件 | 跳过 | 部署件由 `--deploy-smoke-test` / 部署流程铺设 |
 | 13 清理临时文件 | `prepare` 的 `封装前清理` 与 `sysprep.cleanTemp.*` | 配置未开启则跳过 |
 
@@ -972,3 +972,87 @@ CDD 只负责「这个硬件 ID 该用哪个包」，服务要等 PnP 真的枚�
 
 所以验证方式不能是「查服务键存不存在」，只能查三件事：包进没进 DriverStore、
 CDD 键在不在、`.sys` 落没落地。
+
+### 11.10 工序 10「正在加载磁盘控制器扩展驱动」：按 OS 版本选包
+
+§11.8 与 §11.9 解决的是「同一批驱动装到哪种架构」。这一步解决的是另一半 ——
+**同一台机器该装哪一批**。
+
+#### SC 那边能确定到什么程度
+
+| 证据 | 内容 |
+|---|---|
+| 语言文件 | `LoadsrsDrivers=正在加载磁盘控制器扩展驱动`（工序 11 是「正在调整系统驱动」） |
+| 动态日志 | `[Sysprep.LoadsrsDrivers] Begin/End`、`Cmdline Nil \|`、`-ms\|` |
+| **分版** | `OS Win7 \|`、`OS Win8 \|`、`OS Win8.1 \|`、`OS Win10 \|` |
+| **不支持** | `No Support \|`、`not support OS>>` |
+
+`OS …` 那一串是它自己打的「这次按哪个版本选包」，`No Support` / `not support OS>>` 是
+「这个版本没有对应的包」。`-ms|` 是它传给内部驱动解包器的开关 —— 我们早前直接跑
+`ScSRS.exe -ms` 观察过，它带 UI 且会立刻退出（`start ""` 之后再查进程已经没了），
+拿不到可用的输出，所以这一步是照「看得到的证据 + 同一套注入机制」重建的，
+不是逐行翻译。
+
+#### 我们的映射
+
+| 目标 | 选哪个包 | 理由 |
+|---|---|---|
+| x64（NT6.1 起） | `srs64/` | 全部 67 个 `.sys` 都是 amd64，带 980 条 CDD 绑定 |
+| x64 但没有 `srs64/` | `srs/`，逐个读 PE 头只留 amd64 | 退而求其次；i386 一律跳过（否则 `0xc0000359`） |
+| x86（含 NT5 / XP / 2003） | `srs/` | XP/2003 时代那批 i386 驱动 |
+| 两个都没有 | 不装，标 `No Support` | 对应 SC 的 `No Support \|`，是跳过而不是失败 |
+
+`No Support` 这一档特意**不算失败**：SC 在同一位置也只是打日志继续跑。把它当失败会让
+「没配驱动包」或「包不全」的机器整次封装红掉，那是误伤。
+
+#### 与工序 11 的分工
+
+两步是同一套注入引擎，靠 `Set` 区分装哪一批：
+
+```
+工序 10  Set::VendorSrs      厂商存储控制器驱动：srs/ 或 srs64/
+工序 11  Set::SystemDrivers  系统驱动：vmd/ 的标准 INF 包；x86 再加 srs/MS 的 in-box 集合
+```
+
+`Set::All` 是 `ospt --adjust-drivers` 的默认档（一次装全，用来单独取证）。
+`test_drvpack` 有一条用例专门压「两套不重叠」：工序 10 的 `infPackageCount` 必须是 0，
+工序 11 的 `srs64CddKeys` 必须是 0，x86 上工序 11 只出现 `msInbox` 而不会出现 `demoSata`。
+
+**一处如实的差异**：我们的 `srs/` 没有按「厂商 / MS」拆成两个包（SC 是拆的），
+所以 x86 上工序 10 会把 `srs/MS` 一起带上。工序 11 在 x86 上再补 `srs/MS` 时，
+注入端按目标路径去重（`copiedTargets`），不会写两遍。
+
+#### 顺序：与工序 8 的先后仍未钉死
+
+SC 的日志证明不了 10/11 在 `RunSysprep` 之前还是之后 —— 那一次实跑没有留下带全序的
+日志。我们的编排器按工序号顺序执行，因此 10/11 落在工序 8（真调 sysprep）**之后**：
+
+- 好处：`/generalize` 自带的驱动清理与 Appx 校验已经跑完，不会再动我们刚注入的东西
+- 代价：注入发生在镜像已被封印之后。文件与注册表照样进盘，目标机首次启动时 CDD 仍生效
+- 实测：工序 8 ok（tag 已生成、`setuperrTail` 空）→ 工序 10/11 ok → 12/13 ok，`ok=true`
+
+这里不写成「与 SC 完全一致」，只写「按工序号顺序、实测可跑通」。
+
+#### 完整封装实测（2026-12-06 07:38，干净母盘 `clean-mother`，Win10 Education 22H2 x64）
+
+```
+工序 8  [ok]  退出码 0 且已生成 Sysprep_succeeded.tag        setuperrTail 为空
+工序 10 [ok]  铺设 srs64：55 个文件、CDD 980 条、29 个 INF 包
+工序 11 [ok]  0 个 .sys、0 条服务键、0 条 CDD 键、2 个 INF 包   ← 只有 vmd/，与 10 不重叠
+工序 12 [ok]  8 个文件 / 573 KB → C:\Windows\System32\osp
+工序 13 [ok]  执行 2 条动作
+ok=true   Sysprep_succeeded.tag 0 字节，2026/12/06 07:37
+```
+
+两套的 JSON 分开记，互不覆盖：
+
+```json
+"srsDrivers": {"set":"vendorSrs","srsChoice":"srs64","os":"Win10","useSrs64":true,
+               "copied":55,"cddWritten":980,"infPackageCount":33,"packagesAdded":29,"packagesFailed":4}
+"driverPack": {"set":"systemDrivers","srsChoice":"","os":"Win10","useSrs64":false,
+               "copied":0,"cddWritten":0,"infPackageCount":2,"packagesAdded":2,"packagesFailed":0}
+```
+
+`srsDrivers` 那 4 个装不上的 INF 是 `lsi_sas3` / `lsinodrv` / `mvsata` / `nvumi`
+（pnputil 返回 3758096962 = `SPAPI_E_NO_SUITABLE_DRIVER`：虚拟机里没有对应设备）。
+这不算失败：包已经进 DriverStore，等真机 PnP 枚举到设备时才会绑服务。

@@ -656,6 +656,66 @@ std::string jsonDump(const nlohmann::json& value)
 
 } // namespace
 
+const char* setId(Set set)
+{
+    switch (set)
+    {
+    case Set::VendorSrs:
+        return "vendorSrs";
+    case Set::SystemDrivers:
+        return "systemDrivers";
+    case Set::All:
+        break;
+    }
+    return "all";
+}
+
+OsTarget detectOsTarget()
+{
+    OsTarget target;
+    const win7::OsVersion version = win7::osVersion();
+    target.major = version.major;
+    target.minor = version.minor;
+    target.nt5 = version.major == 5;
+
+    if (version.major == 5)
+    {
+        // 5.1 = XP，5.2 = 2003 / XP x64
+        target.name = version.minor == 1 ? "XP" : "2003";
+    }
+    else if (version.major == 6)
+    {
+        switch (version.minor)
+        {
+        case 0:
+            target.name = "Vista";
+            break;
+        case 1:
+            target.name = "Win7";
+            break;
+        case 2:
+            target.name = "Win8";
+            break;
+        case 3:
+            target.name = "Win8.1";
+            break;
+        default:
+            target.name = "NT6." + std::to_string(version.minor);
+            break;
+        }
+    }
+    else if (version.major == 10)
+    {
+        // 10.0 同时是 Win10 与 Win11 —— 两者靠 build 分，而驱动包对它们是一样的
+        target.name = version.build >= 22000 ? "Win11" : "Win10";
+    }
+    else
+    {
+        target.name = "未知";
+    }
+    return target;
+}
+
 const char* archId(TargetArch arch)
 {
     switch (arch)
@@ -736,7 +796,8 @@ Plan plan(
     const std::string& packRoot,
     const std::string& systemRoot,
     const std::vector<std::string>& controlSets,
-    TargetArch arch
+    TargetArch arch,
+    Set set
 )
 {
     Plan result;
@@ -774,6 +835,8 @@ Plan plan(
         return result;
     }
     result.arch = arch == TargetArch::Auto ? detectArch() : arch;
+    result.set = set;
+    result.os = detectOsTarget();
     if (result.packRoot.empty())
     {
         result.error = "驱动包目录为空";
@@ -788,35 +851,68 @@ Plan plan(
         }
     }
 
-    // 包根既可以是 OpenSysprepDriver 的根（含 srs/ 与 vmd/），也可以直接给 srs/。
-    const std::string srsCandidate = join(result.packRoot, "srs");
-    const std::string vmdCandidate = join(result.packRoot, "vmd");
+    // 包根既可以是 OpenSysprepDriver 的根（含 srs/、srs64/、vmd/），也可以直接给 srs/。
     std::error_code code;
-    if (fs::is_directory(win7::pathFromUtf8(srsCandidate), code))
+    const std::string srsCandidate = join(result.packRoot, "srs");
+    const std::string srs64Candidate = join(result.packRoot, "srs64");
+    const std::string vmdCandidate = join(result.packRoot, "vmd");
+    const bool hasSrs = fs::is_directory(win7::pathFromUtf8(srsCandidate), code);
+    const bool hasSrs64 = fs::is_directory(win7::pathFromUtf8(srs64Candidate), code);
+    const bool hasVmd = fs::is_directory(win7::pathFromUtf8(vmdCandidate), code);
+    // 包根也可能直接就是 srs/ 本身（--srs 那种用法）：此时没有 srs/、srs64/、vmd/ 任何一个子目录。
+    const bool srsIsRoot = !hasSrs && !hasSrs64 && !hasVmd;
+
+    // 工序 10「磁盘控制器扩展驱动」：按目标架构与 NT 版本选包。
+    //   x64 且包里有 srs64/ → srs64/（Win7 x64 SRS 切片，全部 amd64）
+    //   x86（含 NT5）       → srs/（XP/2003 那批 i386）
+    //   x64 但没有 srs64/    → 退回 srs/，只注入其中 amd64 的那几个
+    // 选不到包不算失败 —— SC 在同样的位置打的是 No Support |，我们标 Skipped 并写清原因。
+    if (set != Set::SystemDrivers)
     {
-        result.srsRoot = srsCandidate;
+        if (result.arch == TargetArch::X64 && hasSrs64)
+        {
+            result.srs64Root = srs64Candidate;
+            result.useSrs64 = true;
+            result.srsChoice = "srs64";
+        }
+        else if (hasSrs || srsIsRoot)
+        {
+            result.srsRoot = hasSrs ? srsCandidate : result.packRoot;
+            result.srsChoice = "srs";
+            if (result.arch == TargetArch::X64)
+            {
+                result.warnings.push_back("目标 x64 但没有 srs64/：退回 srs/，只注入 amd64 的那几个，"
+                                          "i386 的全部跳过（塞进 64 位系统会 0xc0000359）");
+            }
+            else if (result.os.nt5)
+            {
+                result.warnings.push_back(
+                    "目标是 NT5（" + result.os.name +
+                    "）：用的是 srs/ 里的 i386 包，与 SC 的 OS Win7/Win8/Win10 分版不是同一套"
+                );
+            }
+        }
+        else
+        {
+            result.srsUnsupported = true;
+            result.warnings.push_back("驱动包里既没有 srs64/ 也没有 srs/：磁盘控制器扩展驱动这一套没有包可用"
+            );
+        }
     }
-    else
+    else if (result.arch == TargetArch::X86 && (hasSrs || srsIsRoot))
     {
-        result.srsRoot = result.packRoot;
-    }
-    if (fs::is_directory(win7::pathFromUtf8(vmdCandidate), code))
-    {
-        result.infRoot = vmdCandidate;
+        // 工序 11 在 x86 目标上补 srs/MS 那一块 in-box 集合（微软随 Windows 分发的驱动）。
+        // x64 上不补：srs/MS 也是 i386，srs64 里已经有等价物。
+        const std::string msCandidate = join(hasSrs ? srsCandidate : result.packRoot, "MS");
+        if (fs::is_directory(win7::pathFromUtf8(msCandidate), code))
+        {
+            result.srsRoot = msCandidate;
+        }
     }
 
-    // srs64/：SC 给 64 位目标的另一套（Win7 x64 驱动仓库切片 + CDD 绑定）。
-    // 64 位目标上优先用它，此时不再碰 srs/ —— 那批是 i386，混进来就是 0xc0000359。
-    const std::string srs64Candidate = join(result.packRoot, "srs64");
-    if (result.arch == TargetArch::X64 && fs::is_directory(win7::pathFromUtf8(srs64Candidate), code))
+    if (set != Set::VendorSrs && hasVmd)
     {
-        result.srs64Root = srs64Candidate;
-        result.useSrs64 = true;
-    }
-    else if (result.arch == TargetArch::X64)
-    {
-        result.warnings.push_back("目标 x64，但包里没有 srs64/：只有 vmd/ 的 INF 包可用。"
-                                  "srs/ 那批是 32 位驱动，不会注入");
+        result.infRoot = vmdCandidate;
     }
 
     RedirectGuard guard;
@@ -832,11 +928,18 @@ Plan plan(
 
     if (!offline.ok && infFiles.empty() && !result.useSrs64)
     {
+        if (set == Set::VendorSrs && result.srsUnsupported)
+        {
+            // 选包这一步就没选上，交给调用方按 Skipped 处理，不当作错误
+            result.warnings.push_back("本次没有可装的磁盘控制器扩展驱动");
+            result.ok = true;
+            return result;
+        }
         result.error =
             offline.error.empty() ? ("在 " + result.packRoot + " 下没找到可注入的驱动") : offline.error;
         return result;
     }
-    if (!offline.ok && !infFiles.empty() && !result.useSrs64)
+    if (!offline.ok && !infFiles.empty() && !result.useSrs64 && !result.srsRoot.empty())
     {
         result.warnings.push_back(
             "注册表绑定式的 srs/ 一个包都没解析出来（" + offline.error + "），本次只装标准 INF 包"
@@ -1016,6 +1119,11 @@ std::string toJson(const Plan& plan)
     root["sysDrive"] = plan.sysDrive;
     root["driversDir"] = plan.driversDir;
     root["arch"] = archId(plan.arch);
+    root["set"] = setId(plan.set);
+    root["os"] = plan.os.name;
+    root["osVersion"] = std::to_string(plan.os.major) + "." + std::to_string(plan.os.minor);
+    root["srsChoice"] = plan.srsChoice;
+    root["srsUnsupported"] = plan.srsUnsupported;
     root["foreignSysFiles"] = plan.foreignSysFiles;
     root["foreignServices"] = plan.foreignServices;
     root["existingServicesSkipped"] = plan.existingServicesSkipped;

@@ -188,8 +188,10 @@ TEST_CASE("sysprep 起不来或没生成成功标记时，工序 8 判失败而�
     std::filesystem::remove_all(dir, ec);
 }
 
-TEST_CASE("没有等价实现的四步要写明理由，不能只写「跳过」")
+TEST_CASE("这几步在本机不可执行时要写明理由，不能只写「跳过」")
 {
+    // 工序 5 确实没有等价实现；10/11 是「没配驱动包」；12 是「配置关了」。
+    // 三种原因都必须是具体的一句话，不许落到兜底文案。
     const pipeline::Report report = pipeline::plan(cleanOptions());
     for (const char* id : {"decodeSysprep", "loadSrsDrivers", "loadMsDrivers", "addDeployFiles"})
     {

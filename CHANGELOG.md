@@ -24,6 +24,14 @@
 
 ### Added
 
+- **工序 10「正在加载磁盘控制器扩展驱动」补齐等价实现**：与工序 11 共用同一套注入引擎，
+  由 `drvpack::Set` 区分「装哪一批」—— 工序 10 是厂商存储控制器驱动（`srs/` 或 `srs64/`），
+  工序 11 是系统驱动（`vmd/` 标准 INF；x86 再加 `srs/MS` 的 in-box 集合），两套不重叠。
+  选包按目标架构与 NT 版本：x64 → `srs64/`；x86（含 NT5）→ `srs/`；x64 无 `srs64/` 时
+  退回 `srs/` 并逐个读 PE 头只留 amd64；两个都没有则标 `No Support` 跳过（对应 SC 日志里的
+  `No Support |`，不算失败）。`ospt --adjust-drivers --set srs|system|all` 可单独跑任一档。
+  实测（干净母盘）：工序 10 铺 srs64 55 文件 / 980 CDD / 29 个 INF，工序 11 只装 vmd 的
+  2 个 INF；工序 8/10/11/12/13 全 ok，`ok=true`
 - **工序 11 补上 64 位目标的另一半（`srs64`）**：SC 给 x64 准备的 `FUND` 包已解出
   （口令在 `ScSRS.exe` 代码区 `0x204d0a`，38 字符），入库为 `OpenSysprepDriver/srs64/`
   （201 文件 / 20.6 MB：`win7x64srs.reg` + 27 个 DriverStore 包 + 65 个 amd64 驱动）。

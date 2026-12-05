@@ -54,6 +54,7 @@ int runAdjustDriversCommandLine(int argc, char** argv)
     std::string systemRoot;
     std::string reportPath;
     std::string archText = "auto";
+    std::string setText = "all";
     bool dryRun = false;
     bool execute = false;
 
@@ -90,6 +91,15 @@ int runAdjustDriversCommandLine(int argc, char** argv)
                 return 2;
             }
             systemRoot = v;
+        }
+        else if (arg == "--set")
+        {
+            const char* v = value("--set");
+            if (v == nullptr)
+            {
+                return 2;
+            }
+            setText = v;
         }
         else if (arg == "--arch")
         {
@@ -151,7 +161,22 @@ int runAdjustDriversCommandLine(int argc, char** argv)
         return 2;
     }
 
-    const osp::drvpack::Plan plan = osp::drvpack::plan(packRoot, systemRoot, {}, arch);
+    osp::drvpack::Set set = osp::drvpack::Set::All;
+    if (setText == "srs")
+    {
+        set = osp::drvpack::Set::VendorSrs; // 工序 10
+    }
+    else if (setText == "system")
+    {
+        set = osp::drvpack::Set::SystemDrivers; // 工序 11
+    }
+    else if (setText != "all")
+    {
+        std::printf("--set 只接受 all / srs / system，收到 %s\n", setText.c_str());
+        return 2;
+    }
+
+    const osp::drvpack::Plan plan = osp::drvpack::plan(packRoot, systemRoot, {}, arch, set);
     if (!plan.ok)
     {
         std::printf("%s\n", plan.error.c_str());
@@ -166,6 +191,14 @@ int runAdjustDriversCommandLine(int argc, char** argv)
         return 1;
     }
 
+    if (plan.srsUnsupported)
+    {
+        std::printf(
+            "No Support：目标 %s / %s 没有对应的磁盘控制器扩展驱动包\n",
+            osp::drvpack::archId(plan.arch),
+            plan.os.name.c_str()
+        );
+    }
     if (dryRun)
     {
         if (plan.useSrs64)

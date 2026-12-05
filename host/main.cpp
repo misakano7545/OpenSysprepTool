@@ -252,7 +252,7 @@ void printUsage()
     );
     std::printf("  ospt --adjust-drivers --pack <目录> [--dry-run|--execute] [--report <json>]\n");
     std::printf(
-        "                                                    单独跑工序 11：把驱动包注入运行中的系统\n"
+        "                                                    --set srs|system|all  按工序 10/11/全部注入\n"
     );
     std::printf("  ospt --prepare <cfg.json> [--dry-run|--execute] [--report <json>] [--journal <json>]\n");
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");

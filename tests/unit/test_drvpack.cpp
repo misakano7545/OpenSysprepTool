@@ -369,6 +369,152 @@ TEST_CASE("srs64：x64 目标走 DriverStore 铺树 + 只导 CDD，Class 过滤�
     CHECK(x86.srs64CddKeys == 0);
 }
 
+namespace {
+
+// 一套完整的驱动包骨架：srs/（x86 厂商 + MS）+ srs64/（Win7 x64）+ vmd/（标准 INF）
+void buildSplitPack(const std::filesystem::path& root)
+{
+    writeUtf16(
+        root / "srs" / "Demo" / "1" / "Drv.reg",
+        {
+            "Windows Registry Editor Version 5.00",
+            R"([HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Services\demoSata])",
+            R"("Type"=dword:00000001)",
+            R"("Start"=dword:00000000)",
+            R"("ImagePath"="system32\\drivers\\demoSata.sys")",
+        }
+    );
+    writeSys(root / "srs" / "Demo" / "1" / "drivers" / "demoSata.sys", 0x014c);
+
+    writeUtf16(
+        root / "srs" / "MS" / "Drv.reg",
+        {
+            "Windows Registry Editor Version 5.00",
+            R"([HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Services\msInbox])",
+            R"("Type"=dword:00000001)",
+            R"("Start"=dword:00000001)",
+            R"("ImagePath"="system32\\drivers\\msInbox.sys")",
+        }
+    );
+    writeSys(root / "srs" / "MS" / "drivers" / "msInbox.sys", 0x014c);
+
+    writeUtf16(
+        root / "srs64" / "win7x64srs.reg",
+        {
+            "Windows Registry Editor Version 5.00",
+            R"([HKEY_LOCAL_MACHINE\SYSTEM\ControlSet001\Control\CriticalDeviceDatabase\*NVRAID20])",
+            R"("Service"="nvrd64")",
+        }
+    );
+    writeSys(root / "srs64" / "System32" / "drivers" / "nvrd64.sys", 0x8664);
+
+    writeBinary(root / "vmd" / "intel" / "rstvmd" / "1.0" / "iaStorVD.inf", "[Version]\n");
+}
+
+} // namespace
+
+TEST_CASE("两套不重叠：工序 10 只装磁盘控制器，工序 11 只装系统驱动")
+{
+    const std::filesystem::path root = makeTempDir("osp-drvpack-split");
+    buildSplitPack(root);
+
+    // 工序 10（x64）：只走 srs64，不碰 vmd
+    const drvpack::Plan srs64Plan = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X64,
+        drvpack::Set::VendorSrs
+    );
+    REQUIRE(srs64Plan.ok);
+    CHECK(srs64Plan.set == drvpack::Set::VendorSrs);
+    CHECK(srs64Plan.srsChoice == "srs64");
+    CHECK(srs64Plan.useSrs64);
+    CHECK(srs64Plan.infPackageCount == 0); // 工序 11 的 vmd 不许跟过来
+
+    // 工序 11（x64）：只装 vmd，不碰 srs64
+    const drvpack::Plan sys64Plan = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X64,
+        drvpack::Set::SystemDrivers
+    );
+    REQUIRE(sys64Plan.ok);
+    CHECK(sys64Plan.set == drvpack::Set::SystemDrivers);
+    CHECK_FALSE(sys64Plan.useSrs64);
+    CHECK(sys64Plan.srs64CddKeys == 0);
+    CHECK(sys64Plan.infPackageCount == 1);
+
+    // 工序 10（x86）：用 srs/ 的厂商包
+    const drvpack::Plan srs86Plan = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X86,
+        drvpack::Set::VendorSrs
+    );
+    REQUIRE(srs86Plan.ok);
+    CHECK(srs86Plan.srsChoice == "srs");
+    // 我们的 srs/ 没按「厂商 / MS」拆成两个包（SC 是拆的），所以这一档会把
+    // Demo/1 和 MS 都带上；工序 11 在 x86 上再补 MS 时会去重，不会装两遍。
+    CHECK(srs86Plan.packageCount == 2);
+    CHECK(srs86Plan.infPackageCount == 0);
+
+    // 工序 11（x86）：补 srs/MS 的 in-box 集合，不重复厂商包
+    const drvpack::Plan sys86Plan = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X86,
+        drvpack::Set::SystemDrivers
+    );
+    REQUIRE(sys86Plan.ok);
+    CHECK(sys86Plan.packageCount == 1);
+    bool hasMs = false;
+    for (const drvpack::RegistryOp& op : sys86Plan.regOps)
+    {
+        if (op.apiPath.find("msInbox") != std::string::npos)
+        {
+            hasMs = true;
+        }
+        CHECK(op.apiPath.find("demoSata") == std::string::npos);
+    }
+    CHECK(hasMs);
+}
+
+TEST_CASE("No Support：x64 目标但没有 srs64/ 时，工序 10 明确不装而不是报错")
+{
+    const std::filesystem::path root = makeTempDir("osp-drvpack-nosupport");
+    // 只有 vmd/ 的标准 INF 包，既没有 srs64/ 也没有 srs/
+    writeBinary(root / "vmd" / "intel" / "rstvmd" / "1.0" / "iaStorVD.inf", "[Version]\n");
+
+    const drvpack::Plan plan = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X64,
+        drvpack::Set::VendorSrs
+    );
+    CHECK(plan.ok); // 选不上包不算失败，与 SC 的 No Support | 同义
+    CHECK(plan.srsUnsupported);
+    CHECK(plan.srsChoice.empty());
+    CHECK(plan.copies.empty());
+    CHECK_FALSE(plan.warnings.empty());
+}
+
+TEST_CASE("setId 与 OS 名字能直接进报告")
+{
+    CHECK(std::string(drvpack::setId(drvpack::Set::All)) == "all");
+    CHECK(std::string(drvpack::setId(drvpack::Set::VendorSrs)) == "vendorSrs");
+    CHECK(std::string(drvpack::setId(drvpack::Set::SystemDrivers)) == "systemDrivers");
+
+    const drvpack::OsTarget os = drvpack::detectOsTarget();
+    // 本机必然是 NT 系统，名字不能是空的
+    CHECK_FALSE(os.name.empty());
+    CHECK(os.major >= 5);
+}
+
 TEST_CASE("计划不成立时 apply 拒绝执行")
 {
     drvpack::Plan broken;

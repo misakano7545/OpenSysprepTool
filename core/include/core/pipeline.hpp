@@ -110,7 +110,9 @@ struct Report
     prepare::ExecResult prepareResult;
     sysprep::RunResult sysprep;
     runtime::InstallResult runtime;
-    drvpack::Plan driverPlan;     // 工序 11 的计划（预览态就是最终产物）
+    drvpack::Plan srsPlan; // 工序 10：磁盘控制器扩展驱动（srs/ 或 srs64/）
+    drvpack::Result srsResult;
+    drvpack::Plan driverPlan;     // 工序 11：系统驱动（vmd/ 标准 INF，x86 再加 srs/MS）
     drvpack::Result driverResult; // 工序 11 的执行与读回校验
     std::string journalPath;
 };

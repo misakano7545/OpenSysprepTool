@@ -42,6 +42,31 @@ enum class TargetArch
     Arm64,
 };
 
+// 工序 10 与工序 11 在 SC 里是两步（日志里分别叫 LoadsrsDrivers / Systemsettings.Driver），
+// 跑的是同一套注入引擎，差别在**装哪一套**。所以这里显式分出三档，
+// 免得两步各挂一次执行器时把同一批驱动装两遍。
+enum class Set
+{
+    All,           // --adjust-drivers 的默认：厂商 SRS + 系统驱动全装
+    VendorSrs,     // 工序 10「磁盘控制器扩展驱动」：srs/（x86）或 srs64/（x64）
+    SystemDrivers, // 工序 11「系统驱动」：vmd/ 的标准 INF 包；x86 目标再加 srs/MS 的 in-box 集合
+};
+
+const char* setId(Set set);
+
+// SC 的 LoadsrsDrivers 按 OS 版本选包 —— 它的日志里就是
+//   [Sysprep.LoadsrsDrivers] OS Win7 | / OS Win8 | / OS Win8.1 | / OS Win10 | / No Support | / not support OS>>
+// 我们按 NT 版本 + 架构映射：NT5 用 srs/（XP/2003 那批 i386），NT6.1 起 x64 用 srs64/、x86 用 srs/。
+struct OsTarget
+{
+    std::string name; // Win7 / Win8 / Win8.1 / Win10 / Win11 / XP / 2003 / 未知
+    std::uint32_t major = 0;
+    std::uint32_t minor = 0;
+    bool nt5 = false;
+};
+
+OsTarget detectOsTarget();
+
 const char* archId(TargetArch arch);
 TargetArch detectArch();
 // 读 PE 头的 Machine 字段（0x14c / 0x8664 / 0xaa64）；不是合法 PE 返回 0。
@@ -80,6 +105,10 @@ struct Plan
     std::string driversDir;               // C:\Windows\System32\drivers
     std::vector<std::string> controlSets; // 现场存在的 ControlSet00x
     TargetArch arch = TargetArch::Auto;   // 目标架构（Auto 已解析成实际值）
+    Set set = Set::All;                   // 本次装哪一套
+    OsTarget os;                          // 目标 OS（工序 10 据此选包）
+    std::string srsChoice;                // 工序 10 选中的包：srs / srs64 / 空
+    bool srsUnsupported = false;          // 目标 OS/架构没有对应的包（SC 的 No Support|）
     std::size_t foreignSysFiles = 0;      // 架构不符、被跳过的 .sys
     std::size_t foreignServices = 0;      // 因驱动被跳过而没注册的服务
     // 已经存在的服务键：默认不覆盖。封装工具往正在运行的系统里改写 ACPI / isapnp /
@@ -123,7 +152,8 @@ Plan plan(
     const std::string& packRoot,
     const std::string& systemRoot = std::string(),
     const std::vector<std::string>& controlSets = {},
-    TargetArch arch = TargetArch::Auto
+    TargetArch arch = TargetArch::Auto,
+    Set set = Set::All
 );
 
 std::string toJson(const Plan& plan);
