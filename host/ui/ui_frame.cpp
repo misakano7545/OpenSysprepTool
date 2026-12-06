@@ -2653,7 +2653,20 @@ LRESULT MainFrame::OnPackProgress(UINT, WPARAM, LPARAM lParam, BOOL&)
     {
         return 0;
     }
-    std::string text = "工序 " + std::to_string(stage->index) + "/13 " + stage->title;
+    // 执行顺序与工序号不同（工序 2 在 sysprep 之后跑），所以把「走到第几步」和
+    // 「这是工序几」分开写：进度按执行顺序数，工序号仍报 SC 的编号。
+    int step = 0;
+    const std::vector<std::string> order = osp::pipeline::executionOrder();
+    for (std::size_t i = 0; i < order.size(); ++i)
+    {
+        if (order[i] == stage->id)
+        {
+            step = static_cast<int>(i) + 1;
+            break;
+        }
+    }
+    std::string text =
+        "第 " + std::to_string(step) + "/13 步 · 工序 " + std::to_string(stage->index) + " " + stage->title;
     if (stage->state == osp::pipeline::StageState::Ok)
     {
         text += "  —— 完成";
