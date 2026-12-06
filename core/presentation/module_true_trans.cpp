@@ -60,6 +60,12 @@ public:
 private:
     static void paintGlass(HDC dc, const Scene& scene)
     {
+        if (scene.hasBackground)
+        {
+            // 有背景图时玻璃感来自图本身，只在文字区渐变压暗
+            paintScrim(dc, scene.width, scene.height, 45, RGB(16, 20, 28));
+            return;
+        }
         // DWM 玻璃已经透出桌面，这里只压一层很淡的蓝黑，保证文字可读；
         // 从上到下逐渐加深，模拟玻璃折射的纵向渐变。
         const int steps = 64;

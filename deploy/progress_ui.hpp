@@ -78,6 +78,13 @@ public:
     bool hasBackgroundImage() const;
     void paintBackground(HDC dc);
 
+    // 多图模式下按品牌挑图时命中的品牌键（"unknown" = 没用品牌子目录）。
+    // --preview-presentation 会把它打出来，验收脚本据此判断品牌目录真的生效了。
+    const std::string& backgroundBrand() const
+    {
+        return backgroundBrand_;
+    }
+
     // 把当前画面存成 24 位 BMP。
     // 验收需要它：CI 与锁屏会话里看不见窗口，只能靠「自己画出像素再存盘」证明
     // 页面真的渲染了，而不是「窗口建起来了但一片黑」。
@@ -119,6 +126,7 @@ private:
 
     // 背景图：多图模式下 imagePaths_ 里轮换，currentImage_ 是当前索引
     std::vector<std::string> imagePaths_;
+    std::string backgroundBrand_ = "unknown";
     std::size_t currentImage_ = 0;
     std::uint64_t lastSwitchTick_ = 0;
     void* gdiplusImage_ = nullptr; // GpImage*

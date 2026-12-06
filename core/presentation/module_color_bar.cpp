@@ -69,6 +69,12 @@ public:
 private:
     static void paintBase(HDC dc, const Scene& scene)
     {
+        if (scene.hasBackground)
+        {
+            // 背景图已经铺好，从 30% 起渐变压暗，彩色条与文字都读得清
+            paintScrim(dc, scene.width, scene.height, 30, RGB(16, 20, 28));
+            return;
+        }
         const RECT full = {0, 0, scene.width, scene.height};
         fillRectColor(dc, full, RGB(18, 22, 30));
         // 条所在高度铺一条与进度无关的暗晕，让彩色条跳出来

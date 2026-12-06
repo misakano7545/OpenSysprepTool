@@ -52,13 +52,7 @@ public:
         else
         {
             // 图铺满后，下半部压一条渐隐暗带（GDI 无 alpha，用逐行加深模拟）
-            const int top = scene.height * 62 / 100;
-            for (int y = top; y < scene.height; ++y)
-            {
-                const int depth = (y - top) * 100 / (scene.height - top + 1);
-                const RECT line = {0, y, scene.width, y + 1};
-                fillRectColor(dc, line, blendColor(RGB(16, 20, 26), RGB(8, 10, 14), depth));
-            }
+            paintScrim(dc, scene.width, scene.height, 62, RGB(16, 20, 26));
         }
 
         paintBar(dc, scene);

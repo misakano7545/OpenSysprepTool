@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cwchar>
 
 #include <windows.h>
@@ -195,6 +196,128 @@ bool hasContent(const Profile& profile)
 {
     return !profile.manufacturer.empty() || !profile.model.empty() || !profile.supportUrl.empty() ||
         !profile.supportPhone.empty() || !profile.supportHours.empty() || !profile.supportProvider.empty();
+}
+
+// ---------------------------------------------------------------- 品牌判定
+
+namespace {
+
+// 表就是 ScDeployBG 里那张硬编码 OEM 串表，顺序照抄，一条不多一条不少。
+// 竖着写成三列，改动时容易看出「哪条是哪个品牌」。
+const std::vector<BrandRule> kBrandRules = {
+    {"unknown", "Unknown", "Unknown"},
+    {"huawei", "HUAWEI", "HUAWEI"},
+    {"huawei", "Timi", "Timi"},
+    {"apple", "Apple Inc.", "Apple Inc."},
+    {"apple", "Apple", "Apple"},
+    {"microsoft", "Microsoft Corporation", "Microsoft Corporation"},
+    {"microsoft", "surface", "surface"},
+    {"microsoft", "Microsoft", "Microsoft"},
+    {"alienware", "Alienware", "Alienware"},
+    {"lenovo", "LENOVO", "LENOVO"},
+    {"lenovo", "LEGEND", "LEGEND"},
+    {"lenovo", "Lenovo", "Lenovo"},
+    {"acer", "Acer", "Acer"},
+    {"hasee", "HASEE Computer", "HASEE Computer"},
+    {"hasee", "Hasee Computer Co.,Ltd.", "Hasee Computer Co.,Ltd."},
+    {"hasee", "Hasee", "Hasee"},
+    {"hasee", "HASEE", "HASEE"},
+    {"terrans", "Terrans Force", "Terrans Force"},
+    {"haier", "Haier", "Haier"},
+    {"sony", "Sony", "Sony"},
+    {"thtf", "Thtf", "Thtf"},
+    {"thtf", "thtf", "thtf"},
+    {"vmware", "VmWare", "VmWare"},
+    {"vmware", "VMware, Inc.", "VMware, Inc."},
+    {"virtualbox", "innotek GmbH", "innotek GmbH"},
+    {"virtualbox", "VirtualBox", "VirtualBox"},
+    {"asus", "ASUSTeK COMPUTER INC.", "ASUSTeK COMPUTER INC."},
+    {"asus", "Asus", "Asus"},
+    {"dell", "Dell Inc.", "Dell Inc."},
+    {"dell", "Dell", "Dell"},
+    {"hp", "Hewlett-Packard", "Hewlett-Packard"},
+    {"hp", "HP", "HP"},
+    {"benq", "BenQ", "BenQ"},
+    {"gigabyte", "Gigabyte Technology Co., Ltd.", "Gigabyte Technology Co., Ltd."},
+    {"gigabyte", "Gigabyte", "Gigabyte"},
+    {"msi", "Micro-Star International Co., Ltd.", "Micro-Star International Co., Ltd."},
+    {"msi", "MSI", "MSI"},
+    {"foxconn", "Foxconn", "Foxconn"},
+    {"intel", "INTEL", "INTEL"},
+    {"samsung", "SAMSUNG ELECTRONICS CO., LTD.", "SAMSUNG ELECTRONICS CO., LTD."},
+    {"samsung", "SAMSUNG", "SAMSUNG"},
+    {"samsung", "Samsung", "Samsung"},
+    {"onda", "Onda Technology Corporation", "Onda Technology Corporation"},
+    {"onda", "Onda", "Onda"},
+    {"toshiba", "TOSHIBA", "TOSHIBA"},
+    {"toshiba", "Toshiba", "Toshiba"},
+    {"gateway", "Gateway", "Gateway"},
+    {"emachines", "eMachines", "eMachines"},
+};
+
+std::string lower(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return text;
+}
+
+} // namespace
+
+const std::vector<BrandRule>& brandRules()
+{
+    return kBrandRules;
+}
+
+std::string classifyBrandText(const std::string& manufacturer)
+{
+    if (manufacturer.empty())
+    {
+        return "unknown";
+    }
+    const std::string haystack = lower(manufacturer);
+    // 长串优先：先试最具体的（"Hasee Computer Co.,Ltd." 先于 "Hasee"），
+    // 否则 "HASEE Computer" 会被 "HASEE" 抢走，虽然品牌一样，但报告里想写具体的那条。
+    const BrandRule* best = nullptr;
+    for (const BrandRule& rule : kBrandRules)
+    {
+        if (std::string(rule.brand) == "unknown")
+        {
+            continue;
+        }
+        if (haystack.find(lower(rule.needle)) == std::string::npos)
+        {
+            continue;
+        }
+        if (best == nullptr || std::strlen(rule.needle) > std::strlen(best->needle))
+        {
+            best = &rule;
+        }
+    }
+    if (best == nullptr)
+    {
+        return "unknown";
+    }
+    return best->brand;
+}
+
+std::string classifyBrand(const BiosInfo& bios)
+{
+    // 先看 Manufacturer（SC 表里绝大多数就是这个字段），
+    // 再退到 ProductName / Version —— 有些机器 Manufacturer 写 "To Be Filled By O.E.M."，
+    // 真正的品牌只出现在型号里。
+    std::string brand = classifyBrandText(bios.manufacturer);
+    if (brand != "unknown")
+    {
+        return brand;
+    }
+    brand = classifyBrandText(bios.productName);
+    if (brand != "unknown")
+    {
+        return brand;
+    }
+    return classifyBrandText(bios.version);
 }
 
 DetectResult

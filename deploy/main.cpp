@@ -346,6 +346,8 @@ int runPreviewPresentation(int argc, char** argv)
         presentation.module.c_str(),
         presentation.background.c_str()
     );
+    // 多图模式会把「按品牌挑子目录」的结果打出来：验收脚本据此确认品牌目录生效
+    std::printf("背景品牌：%s\n", page.backgroundBrand().c_str());
     std::printf("RESULT: OK\n");
     return 0;
 }

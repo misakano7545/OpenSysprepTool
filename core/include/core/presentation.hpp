@@ -45,6 +45,9 @@ struct Scene
     std::string elapsed; // 已用时间，如 "00:42"
     bool showElapsed = true;
 
+    // 页面已经铺过背景图（ScDeployBG 的位置）。模块必须据此**跳过**自己的
+    // 全屏实底，否则背景永远被盖住 —— 这正是拆模块前的老问题。
+    bool hasBackground = false;
     bool hasFontColor = false;
     COLORREF fontColor = RGB(226, 232, 240);
 };
@@ -110,6 +113,11 @@ void drawTextAligned(
     HDC dc, const RECT& area, const std::wstring& text, COLORREF color, HFONT font, UINT flags
 );
 COLORREF blendColor(COLORREF from, COLORREF to, int percent);
+
+// 背景图上的可读性压暗（GDI 没有 alpha）：从 topRatio 处开始，逐行加深到 base。
+// 上半屏保持原图可见，文字区才压暗 —— 一块实心暗带会把图整片盖掉，
+// 那和「没有背景」在观感上没有区别。
+void paintScrim(HDC dc, int width, int height, int topPercent, COLORREF base);
 HFONT makeFont(HDC dc, int pointSize, int weight, const wchar_t* face);
 
 // UTF-8 -> UTF-16（模块里所有文案都是 UTF-8 字符串）

@@ -130,6 +130,70 @@ void drawTextAligned(
     ::SelectObject(dc, previous);
 }
 
+// 真·渐变遮罩：GDI 的 FillRect 没有 alpha，只会把图整片盖成实色。
+// 做法是造一张 1×span 的 32 位 DIB，逐行写 alpha，再用 AlphaBlend 铺上去。
+// msimg32 从 Win2000 就在，Win7 上稳。
+void paintScrim(HDC dc, int width, int height, int topPercent, COLORREF base)
+{
+    if (dc == nullptr || width <= 0 || height <= 0)
+    {
+        return;
+    }
+    const int top = height * std::max(0, std::min(100, topPercent)) / 100;
+    const int span = height - top;
+    if (span <= 0)
+    {
+        return;
+    }
+
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = 1;
+    info.bmiHeader.biHeight = -span; // 自上而下
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HDC memory = ::CreateCompatibleDC(dc);
+    if (memory == nullptr)
+    {
+        return;
+    }
+    HBITMAP strip = ::CreateDIBSection(memory, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (strip == nullptr || bits == nullptr)
+    {
+        ::DeleteDC(memory);
+        return;
+    }
+
+    auto* pixels = static_cast<std::uint8_t*>(bits);
+    for (int y = 0; y < span; ++y)
+    {
+        // 顶端几乎全透明，底端接近不透明；先缓后陡，文字区够黑、上沿不突兀
+        const int depth = y * 100 / span;
+        const int alpha = depth * depth / 100 * 255 / 100;
+        std::uint8_t* pixel = pixels + static_cast<std::size_t>(y) * 4;
+        pixel[0] = static_cast<std::uint8_t>(GetBValue(base));
+        pixel[1] = static_cast<std::uint8_t>(GetGValue(base));
+        pixel[2] = static_cast<std::uint8_t>(GetRValue(base));
+        pixel[3] = static_cast<std::uint8_t>(alpha > 235 ? 235 : alpha);
+    }
+
+    HGDIOBJ previous = ::SelectObject(memory, strip);
+    BLENDFUNCTION blend = {};
+    blend.BlendOp = AC_SRC_OVER;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+
+    // 1px 的条横向拉伸到整幅宽：AlphaBlend 支持源位图拉伸
+    ::AlphaBlend(dc, 0, top, width, span, memory, 0, 0, 1, span, blend);
+
+    ::SelectObject(memory, previous);
+    ::DeleteObject(strip);
+    ::DeleteDC(memory);
+}
+
 COLORREF blendColor(COLORREF from, COLORREF to, int percent)
 {
     const int p = std::max(0, std::min(100, percent));

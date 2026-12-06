@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include "core/oem.hpp"
 #include "core/win7.hpp"
 
 namespace osp::deploy {
@@ -468,7 +469,19 @@ void GraphProgressPage::loadImages()
 
     if (presentation_.background == "multi")
     {
-        imagePaths_ = listImages(presentation_.imagePath);
+        // SC 的 Lab_oemDeploy「遇品牌电脑则改变相应品牌部署图片」：
+        // 目录里再按品牌分子目录时，先挑本机品牌的那些图。
+        // 品牌判不出来或没有该目录，就退回目录本身（不多一层就少一层）。
+        backgroundBrand_ = osp::oem::classifyBrand(osp::oem::readBios());
+        if (backgroundBrand_ != "unknown")
+        {
+            const std::string branded = presentation_.imagePath + "\\" + backgroundBrand_;
+            imagePaths_ = listImages(branded);
+        }
+        if (imagePaths_.empty())
+        {
+            imagePaths_ = listImages(presentation_.imagePath);
+        }
     }
     else
     {
@@ -780,6 +793,9 @@ void GraphProgressPage::paint(HDC dc)
     scene.fontColor = presentation_.fontColor;
 
     PageBackground background(*this);
+    // 背景是页面级图层（SC 的 ScDeployBG 就在这里）：先铺背景，再让模块往上画。
+    // 模块通过 scene.hasBackground 知道自己不该再铺满屏实底。
+    scene.hasBackground = background.hasImage() && background.paint(dc, width_, height_);
     module_->paint(dc, scene, &background);
 }
 

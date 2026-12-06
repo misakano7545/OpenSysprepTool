@@ -63,4 +63,10 @@ target_compile_features(osp_core PUBLIC cxx_std_20)
 # 杀软状态走 WMI（root\SecurityCenter2），需要 COM 与 WMI 的运行库
 # advapi32：《ProductName》要从注册表读（RegGetValueW，Vista+）
 # netapi32：NetGetJoinInformation（体检的域加入检查）
-target_link_libraries(osp_core PRIVATE wbemuuid ole32 oleaut32 advapi32 netapi32 iphlpapi ws2_32 rasapi32 setupapi)
+target_link_libraries(
+    osp_core
+    PRIVATE wbemuuid ole32 oleaut32 advapi32 netapi32 iphlpapi ws2_32 rasapi32 setupapi
+            msimg32 gdi32 user32
+)
+# msimg32: AlphaBlend —— 背景图上的渐变压暗只能用带 alpha 的位图混合，
+# FillRect 没有 alpha，会把图整片盖成实色（Win2000 起系统自带）

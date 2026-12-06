@@ -84,6 +84,27 @@ struct DetectResult
     std::string error;
 };
 
+// SC 的品牌串表（ScDeployBG 里那张 49 条的硬编码 OEM 字符串表）。
+// 一个 struct 表 + 一条匹配规则，不涉及任何品牌素材：品牌键只是目录名与文件名，
+// 图片仍然由用户自己提供（宪章 §5 / §7：不搬运品牌资产）。
+struct BrandRule
+{
+    const char* brand;  // 规范化的品牌键，小写，用于目录/文件名
+    const char* needle; // BIOS 厂商/型号里应该出现的片段（大小写不敏感的子串）
+    const char* source; // SC 表里的原始字符串，便于与样本对照
+};
+
+// 返回 SC 那张表的全部规则（顺序即 SC 的顺序）
+const std::vector<BrandRule>& brandRules();
+
+// 按 BIOS 的 Manufacturer（必要时也看 ProductName / Version）判品牌。
+// 匹配不上返回 "unknown"。同一品牌有多个别名时（LENOVO / LEGEND / Lenovo），
+// 命中哪个都归到同一个品牌键。
+std::string classifyBrand(const BiosInfo& bios);
+
+// 只判一个字符串的品牌（给单测和「已经有厂商名」的调用方用）
+std::string classifyBrandText(const std::string& manufacturer);
+
 DetectResult
 detectFromSkinDir(const std::string& utf8SkinDir, const BiosInfo& bios, const std::string& language = "CHS");
 

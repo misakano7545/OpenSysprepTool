@@ -39,7 +39,7 @@ public:
 
     void paint(HDC dc, const Scene& scene, BackgroundSource* background) const override
     {
-        (void)background; // 四格模块不铺背景图，深色底就够（SC 的四格版本也是纯色）
+        (void)background; // 背景由页面统一铺（ScDeployBG 的位置），模块只压自己的暗带
         paintBase(dc, scene);
         paintCells(dc, scene);
         paintTexts(dc, scene);
@@ -48,6 +48,12 @@ public:
 private:
     static void paintBase(HDC dc, const Scene& scene)
     {
+        if (scene.hasBackground)
+        {
+            // 背景图已经铺好：从上 1/3 开始渐变压暗，上半屏仍看得见图
+            paintScrim(dc, scene.width, scene.height, 32, RGB(18, 24, 32));
+            return;
+        }
         const RECT full = {0, 0, scene.width, scene.height};
         fillRectColor(dc, full, RGB(22, 28, 38));
         // 顶部到 30% 一段稍亮的渐变，撑出层次，但不做成图片
