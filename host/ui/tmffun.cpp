@@ -116,6 +116,43 @@ int toInt(const std::string& text, int fallback)
         return fallback;
     }
 }
+// 倍数额是浮点（SC 的这两个框调 StrToFloat，「1.5 倍」是合法输入）
+double toDouble(const std::string& text, double fallback)
+{
+    if (text.empty())
+    {
+        return fallback;
+    }
+    try
+    {
+        return std::stod(text);
+    }
+    catch (...)
+    {
+        return fallback;
+    }
+}
+
+// 回填到编辑框：去掉多余的零，2.0 显示成 "2"、1.50 显示成 "1.5"
+std::string formatMultiplier(double value)
+{
+    if (value <= 0.0)
+    {
+        return std::string();
+    }
+    char buffer[32] = {};
+    std::snprintf(buffer, sizeof(buffer), "%.3f", value);
+    std::string text(buffer);
+    while (!text.empty() && text.back() == '0')
+    {
+        text.pop_back();
+    }
+    if (!text.empty() && text.back() == '.')
+    {
+        text.pop_back();
+    }
+    return text;
+}
 
 // ---------------------------------------------------------------- 配置读写
 //
@@ -293,12 +330,12 @@ BindResult readBinding(const std::string& path, const config::Config& cfg, std::
     }
     if (path == "optimization.pageFileMinMultiplier")
     {
-        out = std::to_string(cfg.optimization.pageFileMinMultiplier);
+        out = formatMultiplier(cfg.optimization.pageFileMinMultiplier);
         return BindResult::Ok;
     }
     if (path == "optimization.pageFileMaxMultiplier")
     {
-        out = std::to_string(cfg.optimization.pageFileMaxMultiplier);
+        out = formatMultiplier(cfg.optimization.pageFileMaxMultiplier);
         return BindResult::Ok;
     }
     if (path == "optimization.pageFileMinFixedMb")
@@ -479,12 +516,12 @@ writeBinding(const std::string& path, const std::string& text, bool flag, bool h
     }
     if (path == "optimization.pageFileMinMultiplier")
     {
-        cfg.optimization.pageFileMinMultiplier = toInt(text, 0);
+        cfg.optimization.pageFileMinMultiplier = toDouble(text, 0.0);
         return BindResult::Ok;
     }
     if (path == "optimization.pageFileMaxMultiplier")
     {
-        cfg.optimization.pageFileMaxMultiplier = toInt(text, 0);
+        cfg.optimization.pageFileMaxMultiplier = toDouble(text, 0.0);
         return BindResult::Ok;
     }
     if (path == "optimization.pageFileMinFixedMb")
@@ -1977,6 +2014,29 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
     if (error.find("最小倍数") == std::string::npos)
     {
         detail = "拦截了但原因写的是：" + error;
+        ::DestroyWindow(dialog);
+        return false;
+    }
+
+    // 倍数额必须接受小数：SC 的这两个框是浮点（1.5 倍是常见写法），
+    // 用 toInt 会把它悄悄截成 1 —— 那种「看着存了、其实少一半」的错最难查。
+    ::SetWindowTextW(minMult, L"1.5");
+    ::SetWindowTextW(maxMult, L"3");
+    if (!saveTab(state, pagefile, error))
+    {
+        detail = "小数倍数保存失败：" + error;
+        ::DestroyWindow(dialog);
+        return false;
+    }
+    if (state.cfg->optimization.pageFileMinMultiplier != 1.5)
+    {
+        detail = "小数倍数被截断了：存成 " + std::to_string(state.cfg->optimization.pageFileMinMultiplier);
+        ::DestroyWindow(dialog);
+        return false;
+    }
+    if (state.cfg->optimization.pageFileSizeMode != "multiplier")
+    {
+        detail = "保存倍数后模式不是 multiplier：" + state.cfg->optimization.pageFileSizeMode;
         ::DestroyWindow(dialog);
         return false;
     }

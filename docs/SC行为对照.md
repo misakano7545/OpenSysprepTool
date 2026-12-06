@@ -2478,3 +2478,86 @@ RESULT: OK（3 个动作已执行）
 单测   349 例 / 30,046 断言（新增 3 例：数据动作生成、源缺失时只改路径并告警、
        公共位置告警）
 ```
+
+### 11.26 虚拟内存大小：倍数额是浮点、PagingFiles 是两条、放不下要拦住
+
+这一栏（`Rb_PageFilevarValue` / `Rb_PageFileconstValue` + 四个数值框）之前标着 ⬜。
+代码里其实已经有倍数/固定值两条路，但和 SC 比缺三件事，而且缺的每一件都会让人「以为设了」。
+
+#### 三件事从哪看出来的
+
+反汇编 `ScDeploy` 主程序（`unpack/FUNM.exe`，因为真正落盘的是部署端，不是 sysprep 主程序）：
+
+```
+0x68be19  mov ecx, "MovePageFile_Type"      ; 读配置
+0x68be2e  mov edx, "2"                      ; 2 = 固定值 → 读 CMax / CLow
+0x68bedd  mov edx, "1"                      ; 1 = 倍数  → 读 VMax / VLow
+0x68bf6b  ...                               ; 都不是 → "PageFile_osauto"
+0x68bf61  call 0x68656c                     ; 交给 DiyPageFiles(drive, low, high, isFixed)
+```
+
+`0x68656c` 里依次是：
+
+```
+0x6865ca  log "[DiyPageFiles] Begin"
+0x6865dd  RegGetValue(HKLM, "...Memory Management", "PagingFiles")   ← 先读旧值
+0x6866c0  log "[DiyPageFiles] Cmdline Error!"                        ← 三个参数有空的就退出
+0x6867a0  call 0x684ddc                                              ← 算两个大小
+0x68684a  "SystemDrive" + "\pagefile.sys 2 2"  → list.Add(...)       ← 系统盘存根
+0x686868  list.Add(目标盘条目)
+0x6868c6  RegSetValueEx(HKLM, "...Memory Management", "PagingFiles", <列表>)  ← 写回
+```
+
+`0x684ddc`（算大小）的关键指令：
+
+```
+0x684faf  StrToFloat(high)            ; ← 浮点！不是 StrToInt
+0x684fbd  × 物理内存MB                 ; 0x6849d4 = GlobalMemoryStatus 总内存 /1024/1024
+0x684fe0  Round(...)                   ; 取整（Delphi Round = 四舍六入五成双）
+0x684f48  剩余空间 < 100 MB  → "The partition capacity is too small"
+0x684f86  物理内存  < 100 MB  → "Memory is too small | GOTO SmartPageFiles"
+0x684fff  最大值 >= 剩余空间 → "Less than maximum | <剩余> | <最大值>"，回退智能选盘
+```
+
+所以三件事是：
+
+1. **倍数额是浮点**（`StrToFloat`）。「物理内存的 1.5 倍」是 SC 支持的正常写法。
+2. **PagingFiles 写两条**：系统盘留 `C:\pagefile.sys 2 2` 的存根，第二条才是目标盘。
+   存根不是装饰：Windows 要求引导卷上有 pagefile，全搬走会让「系统属性→高级」报
+   「没有分页文件」，崩溃转储也无处可写。
+3. **放不下就不写**：算出来的最大值大于目标分区剩余空间时 SC 回退智能选盘。
+
+#### 我们改了什么
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| 倍数额类型 | `int`（1.5 被 `stoi` 截成 1，**静默**） | `double`，UI 用 `stod` 解析，回填去掉多余零（`2.0`→`2`、`1.50`→`1.5`） |
+| 取整 | 整数乘法（没有取整问题） | `std::nearbyint` —— 默认舍入模式 `FE_TONEAREST` 就是四舍六入五成双，与 Delphi `Round` 同语义 |
+| PagingFiles | 一条 | 两条（系统盘 2 MB 存根 + 目标盘）；**目标盘就是系统盘时只写一条**（同一个文件写两条是无效配置） |
+| 空间检查 | 没有 | 最大值 > 目标剩余 → 告警并跳过 |
+| 空间不够时 | —— | **不自动换盘**（SC 会静默回退智能选盘）。用户明确指定的盘被悄悄换掉比报错更糟，所以如实告警，要换就改配置 |
+
+`Options::pageFileFreeMb` 是为这条检查加的可注入值（-1 = 现场查 `GetDiskFreeSpaceExW`），
+和 `physicalMemoryMb`、`pagefileCandidates` 一样：断言不能依赖跑测试那台机器剩多少空间。
+
+#### 客机实测（Win10 22H2，3,071 MB 物理内存，只有 C: 是固定盘）
+
+```
+倍数 1.5 / 3   → PagingFiles = C:\pagefile.sys 4606 9213
+                 3071 × 1.5 = 4606.5 → 4606（五成双，偶数侧）；3071 × 3 = 9213
+固定值 2048 / 4096 → PagingFiles = C:\pagefile.sys 2048 4096
+固定值 10240 / 30720 → 不写，PagingFiles 保持上一条，输出：
+  [警告] 虚拟内存放不下：C:\ 剩余 16041 MB，而最大值要 30720 MB。已跳过（不自动换盘）
+还原 → PagingFiles = ?:\pagefile.sys（系统管理，原样）
+```
+
+同一台机器上「目标盘 = 系统盘」走的是单条分支，所以这里没有 2 MB 存根 ——
+双条分支由单测覆盖（`C:\pagefile.sys 2 2` + `D:\pagefile.sys 4096 8192`）。
+
+```
+单测   353 例 / 30,062 断言（新增：小数倍数 1.5/2.5、0.5 下限、五成双取整两例、
+       同盘不加存根、放不下跳过、放得下写两条）
+冒烟   400 项 0 失败 —— TMFFUN 页签冒烟里加了一条：往倍数框打 "1.5" 保存，
+       配置里必须是 1.5（用 toInt 会存成 1，这种「看着存了、其实少一半」最难查）
+verify_prepare 216 项（PagingFiles 断言改成两条）
+```

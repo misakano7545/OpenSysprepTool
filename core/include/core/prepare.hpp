@@ -139,6 +139,9 @@ struct Options
     // 物理内存 MB，供「虚拟内存按物理内存倍数」计算。0 = 现场取 GlobalMemoryStatusEx。
     // 做成可注入同样是为了让倍数换算能被单测钉住，不依赖跑测试那台机器的内存大小。
     int physicalMemoryMb = 0;
+    // 目标分区的剩余空间（MB），供「虚拟内存大小是否放得下」的检查用。
+    // -1 = 现场查询（GetDiskFreeSpaceExW）；单测注入固定值，断言才与机器无关。
+    int pageFileFreeMb = -1;
 
     // 工序 2「卸载本机驱动」用的设备表。空 = 现场用 SetupAPI 枚举；
     // 单测注入一份固定的设备表，才能钉住「按 HWID 归包 / 跳存储类 / 跳 boot-start」这几条规则，

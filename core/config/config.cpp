@@ -265,8 +265,8 @@ ParseResult fromJson(const std::string& text)
             cfg.optimization.pageFileSmart = op.value("pageFileSmart", true);
             cfg.optimization.pageFileDrive = op.value("pageFileDrive", std::string{});
             cfg.optimization.pageFileSizeMode = op.value("pageFileSizeMode", std::string{});
-            cfg.optimization.pageFileMinMultiplier = op.value("pageFileMinMultiplier", 0);
-            cfg.optimization.pageFileMaxMultiplier = op.value("pageFileMaxMultiplier", 0);
+            cfg.optimization.pageFileMinMultiplier = op.value("pageFileMinMultiplier", 0.0);
+            cfg.optimization.pageFileMaxMultiplier = op.value("pageFileMaxMultiplier", 0.0);
             cfg.optimization.pageFileMinFixedMb = op.value("pageFileMinFixedMb", 0);
             cfg.optimization.pageFileMaxFixedMb = op.value("pageFileMaxFixedMb", 0);
             cfg.optimization.sysTweaks = op.value("sysTweaks", std::vector<std::string>{});

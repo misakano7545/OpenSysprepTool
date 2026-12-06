@@ -153,7 +153,7 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | **智能转移我的文档**（智能 / 指定目录） | `Cb_MoveDocuments` + `Rb_SmartMoveDocuments` / `Rb_DiyMoveDocuments` | ✅ |
 | **智能转移 IE 收藏夹**（智能 / 指定目录） | `Cb_MoveFavorites` + `Rb_SmartMoveFavorites` / `Rb_DiyMoveFavorites` | ✅ |
 | 智能转移虚拟内存（智能 / 指定盘） | `Cb_MovePageFile` + `Rb_SmartMovePageFile` / `Rb_DiyMovePageFile` | ✅ |
-| **虚拟内存值（物理内存倍数 / 固定值）** | `Rb_PageFilevarValue` / `Rb_PageFileconstValue` + 四个数值框 | ⬜ |
+| **虚拟内存值（物理内存倍数 / 固定值）** | `Rb_PageFilevarValue` / `Rb_PageFileconstValue` + 四个数值框 | ✅ 倍数额是浮点（SC 用 StrToFloat，1.5 倍合法）；`lo/hi = Round(物理内存MB × 倍数)`；`PagingFiles` 写两条（系统盘 2 MB 存根 + 目标盘，同盘时只写一条）；放不下则告警并跳过（见 §11.26） |
 | 关闭笔记本小键盘 / 开启笔记本休眠 | `Cb_CloseKeypad` / `Cb_Dormancy` | ✅ |
 | **自动设置 IP**（固定 / 随机 / IP 段 + 掩码 / 网关 / DNS） | `Cb_AutoSetip` + `Rb_Setip` / `Rb_SetRandomip` / `Lab_Startip`… | ✅（随机模式=同 /24 取址；SC 原始算法未见，已在代码注释与本节写明） |
 | 联网安装缺失的硬件驱动 | `Cb_Driveinstall` | ⛔ 推广（驱动总裁），宪章 §7 |

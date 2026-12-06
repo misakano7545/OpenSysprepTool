@@ -226,7 +226,10 @@ def main() -> int:
     check("动作总数与 actionCount 一致", plan.get("actionCount") == len(actions), f"{plan.get('actionCount')} vs {len(actions)}")
 
     pagefile = next((item for item in actions if item.get("id") == "optimization.pageFileTarget"), None)
-    check("虚拟内存值按 PagingFiles 格式生成", pagefile is not None and pagefile.get("value") == "D:\\pagefile.sys 0 0", str(pagefile))
+    # SC 写两条：系统盘 2 MB 存根 + 目标盘条目（多字符串用 | 连接）
+    check("虚拟内存值按 PagingFiles 格式生成",
+          pagefile is not None and pagefile.get("value") == "C:\\pagefile.sys 2 2|D:\\pagefile.sys 0 0",
+          str(pagefile))
     check("虚拟内存标记需要重启", pagefile is not None and pagefile.get("requiresReboot") is True)
 
     deferred = {item.get("sourceField") for item in plan.get("deferred", [])}

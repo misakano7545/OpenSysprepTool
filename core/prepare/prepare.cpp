@@ -1723,6 +1723,19 @@ int detectPhysicalMemoryMb()
 
 } // namespace
 
+// 目标分区的剩余空间（MB）。SC 在部署时也做这件事：算出来的最大值放不下就不写
+// （日志 "Less than maximum | <剩余> | <最大值>"，然后回退到智能选盘）。
+// 返回 -1 表示查不到（盘符不存在 / 未就绪），调用方据此跳过这项检查。
+int freeSpaceMbForDrive(const std::string& drive)
+{
+    const std::filesystem::path path = osp::win7::pathFromUtf8(normalizeDir(drive));
+    ULARGE_INTEGER freeBytes{};
+    if (::GetDiskFreeSpaceExW(path.c_str(), &freeBytes, nullptr, nullptr) == 0)
+    {
+        return -1;
+    }
+    return static_cast<int>(freeBytes.QuadPart / (1024ull * 1024ull));
+}
 std::string pageFileSizeFields(const config::Optimization& opt, int physicalMemoryMb)
 {
     const std::string mode = opt.pageFileSizeMode.empty() ? "system" : opt.pageFileSizeMode;
@@ -1735,7 +1748,10 @@ std::string pageFileSizeFields(const config::Optimization& opt, int physicalMemo
 
     if (mode == "multiplier")
     {
-        if (opt.pageFileMinMultiplier <= 0 || opt.pageFileMaxMultiplier <= 0)
+        // SC 这一路是「物理内存(MB) × 倍数」，倍数取自 StrToFloat，允许 1.5 这种小数；
+        // 乘完再取整（Delphi 的 Round = 四舍六入五成双，这里用 nearbyint 对齐同一语义，
+        // 否则 1.5 倍在奇数 MB 上会差 1 MB）。
+        if (opt.pageFileMinMultiplier <= 0.0 || opt.pageFileMaxMultiplier <= 0.0)
         {
             return std::string();
         }
@@ -1747,9 +1763,17 @@ std::string pageFileSizeFields(const config::Optimization& opt, int physicalMemo
         {
             return std::string();
         }
-        const long long minMb = static_cast<long long>(physicalMemoryMb) * opt.pageFileMinMultiplier;
-        const long long maxMb = static_cast<long long>(physicalMemoryMb) * opt.pageFileMaxMultiplier;
-        return std::to_string(minMb) + " " + std::to_string(maxMb);
+        const double minMb =
+            std::nearbyint(static_cast<double>(physicalMemoryMb) * opt.pageFileMinMultiplier);
+        const double maxMb =
+            std::nearbyint(static_cast<double>(physicalMemoryMb) * opt.pageFileMaxMultiplier);
+        if (minMb < 1.0 || maxMb < 1.0)
+        {
+            // 倍数小到不足 1 MB：写进去只会让系统忽略这条 pagefile，不如如实报不完整
+            return std::string();
+        }
+        return std::to_string(static_cast<long long>(minMb)) + " " +
+            std::to_string(static_cast<long long>(maxMb));
     }
 
     if (mode == "fixed")
@@ -1979,9 +2003,31 @@ Plan build(const config::Config& cfg, const Options& options)
         }
 
         const std::string target = normalizeDir(rawTarget);
+        // 放不放得下：算出来的最大值必须小于目标分区剩余空间，否则这条 pagefile 建不出来。
+        // SC 在这种情况下回退智能选盘；我们**不换盘** —— 用户明确指定的盘被悄悄换掉比报错更糟，
+        // 所以如实告警并跳过（要换盘就显式改配置）。
+        int freeMb = -1;
+        if (hasDriveLetter(target) && !sizeFields.empty())
+        {
+            freeMb = options.pageFileFreeMb >= 0 ? options.pageFileFreeMb : freeSpaceMbForDrive(target);
+        }
+        const std::size_t space = sizeFields.find(' ');
+        long long wantMaxMb = 0;
+        if (space != std::string::npos)
+        {
+            wantMaxMb = std::atoll(sizeFields.c_str() + space + 1);
+        }
+        const bool doesNotFit = freeMb >= 0 && wantMaxMb > 0 && wantMaxMb > freeMb;
         if (!hasDriveLetter(target))
         {
             plan.warnings.push_back("虚拟内存目标不是盘符路径，已跳过：" + rawTarget);
+        }
+        else if (doesNotFit)
+        {
+            plan.warnings.push_back(
+                "虚拟内存放不下：" + target + " 剩余 " + std::to_string(freeMb) + " MB，而最大值要 " +
+                std::to_string(wantMaxMb) + " MB。已跳过（不自动换盘 —— 要换就改配置里的盘符）"
+            );
         }
         else if (sizeFields.empty())
         {
@@ -2006,7 +2052,18 @@ Plan build(const config::Config& cfg, const Options& options)
                 "PagingFiles",
                 "multiSz"
             );
-            action.multi = {target + "pagefile.sys " + sizeFields};
+            // SC 写的是**两条**多字符串（FUNM.exe 的 DiyPageFiles：先 Add(SystemDrive +
+            // "\pagefile.sys 2 2")，再 Add(目标盘条目)，然后把整个列表写进 PagingFiles）。
+            // 系统盘那条 2 MB 存根是有意义的：Windows 要求引导卷上有 pagefile，
+            // 全搬走会让「系统属性→高级→性能」报「没有分页文件」，崩溃转储也无处可写。
+            // 目标盘就是系统盘时不加存根 —— 同一个文件写两条是无效配置。
+            const std::string systemRoot = normalizeDir(options.systemDrive);
+            action.multi.clear();
+            if (lowerAscii(normalizeDir(target)) != lowerAscii(systemRoot))
+            {
+                action.multi.push_back(systemRoot + "pagefile.sys 2 2");
+            }
+            action.multi.push_back(target + "pagefile.sys " + sizeFields);
             action.requiresReboot = true;
             action.note = cfg.optimization.pageFileSizeMode == "multiplier"
                 ? "大小 = 物理内存 × 倍数"

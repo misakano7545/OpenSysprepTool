@@ -59,6 +59,28 @@ TEST_CASE("虚拟内存大小：按物理内存倍数换算")
     CHECK(osp::prepare::pageFileSizeFields(opt, 8192) == std::string("8192 16384"));
 }
 
+TEST_CASE("虚拟内存大小：倍数允许小数（SC 的这两个框是浮点）")
+{
+    osp::config::Optimization opt;
+    opt.pageFileSizeMode = "multiplier";
+    // 1.5 倍 / 2.5 倍，8 GB
+    opt.pageFileMinMultiplier = 1.5;
+    opt.pageFileMaxMultiplier = 2.5;
+    CHECK(osp::prepare::pageFileSizeFields(opt, 8192) == std::string("12288 20480"));
+
+    // 0.5 倍的下限也是合法的（小内存机器常见写法）
+    opt.pageFileMinMultiplier = 0.5;
+    opt.pageFileMaxMultiplier = 1.5;
+    CHECK(osp::prepare::pageFileSizeFields(opt, 8192) == std::string("4096 12288"));
+
+    // 取整与 SC 一致：Round(四舍六入五成双)。8193 × 1.5 = 12289.5 → 12290（偶数侧），
+    // 8195 × 1.5 = 12292.5 → 12292
+    opt.pageFileMinMultiplier = 1.5;
+    opt.pageFileMaxMultiplier = 1.5;
+    CHECK(osp::prepare::pageFileSizeFields(opt, 8193) == std::string("12290 12290"));
+    CHECK(osp::prepare::pageFileSizeFields(opt, 8195) == std::string("12292 12292"));
+}
+
 TEST_CASE("虚拟内存大小：倍数值不完整时返回空串，不猜")
 {
     osp::config::Optimization opt;
@@ -98,6 +120,98 @@ TEST_CASE("虚拟内存大小：认不出的模式不猜")
     CHECK(osp::prepare::pageFileSizeFields(opt, 16384).empty());
 }
 
+TEST_CASE("prepare: 目标盘就是系统盘时不再加 2 MB 存根")
+{
+    // 同一个 pagefile 写两条是无效配置（Windows 会忽略后一条）
+    osp::config::Config cfg;
+    cfg.optimization.pageFileSmart = false;
+    cfg.optimization.pageFileDrive = "C:";
+    cfg.optimization.pageFileSizeMode = "fixed";
+    cfg.optimization.pageFileMinFixedMb = 2048;
+    cfg.optimization.pageFileMaxFixedMb = 4096;
+
+    osp::prepare::Options options = osp::prepare::defaultOptions();
+    options.systemDrive = "C:\\";
+    options.physicalMemoryMb = 8192;
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+
+    const osp::prepare::Action* action = nullptr;
+    for (const osp::prepare::Action& item : plan.actions)
+    {
+        if (item.valueName == "PagingFiles")
+        {
+            action = &item;
+        }
+    }
+    REQUIRE(action != nullptr);
+    REQUIRE(action->multi.size() == 1);
+    CHECK(action->multi[0] == std::string("C:\\pagefile.sys 2048 4096"));
+}
+
+TEST_CASE("prepare: 目标分区放不下最大虚拟内存时告警并跳过，不悄悄换盘")
+{
+    osp::config::Config cfg;
+    cfg.optimization.pageFileSmart = false;
+    cfg.optimization.pageFileDrive = "D:";
+    cfg.optimization.pageFileSizeMode = "fixed";
+    cfg.optimization.pageFileMinFixedMb = 4096;
+    cfg.optimization.pageFileMaxFixedMb = 32768;
+
+    osp::prepare::Options options = osp::prepare::defaultOptions();
+    options.systemDrive = "C:\\";
+    options.physicalMemoryMb = 16384;
+    options.pageFileFreeMb = 8192; // D: 只剩 8 GB，要 32 GB
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+
+    bool wrote = false;
+    for (const osp::prepare::Action& item : plan.actions)
+    {
+        if (item.valueName == "PagingFiles")
+        {
+            wrote = true;
+        }
+    }
+    CHECK_FALSE(wrote);
+
+    bool warned = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("虚拟内存放不下") != std::string::npos)
+        {
+            warned = true;
+        }
+    }
+    CHECK(warned);
+}
+
+TEST_CASE("prepare: 放得下时正常写两条")
+{
+    osp::config::Config cfg;
+    cfg.optimization.pageFileSmart = false;
+    cfg.optimization.pageFileDrive = "D:";
+    cfg.optimization.pageFileSizeMode = "fixed";
+    cfg.optimization.pageFileMinFixedMb = 4096;
+    cfg.optimization.pageFileMaxFixedMb = 8192;
+
+    osp::prepare::Options options = osp::prepare::defaultOptions();
+    options.systemDrive = "C:\\";
+    options.physicalMemoryMb = 16384;
+    options.pageFileFreeMb = 102400;
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+
+    const osp::prepare::Action* action = nullptr;
+    for (const osp::prepare::Action& item : plan.actions)
+    {
+        if (item.valueName == "PagingFiles")
+        {
+            action = &item;
+        }
+    }
+    REQUIRE(action != nullptr);
+    REQUIRE(action->multi.size() == 2);
+    CHECK(action->multi[0] == std::string("C:\\pagefile.sys 2 2"));
+    CHECK(action->multi[1] == std::string("D:\\pagefile.sys 4096 8192"));
+}
 TEST_CASE("prepare: 指定盘符会生成带大小的 PagingFiles 动作")
 {
     osp::config::Config cfg;
@@ -119,11 +233,11 @@ TEST_CASE("prepare: 指定盘符会生成带大小的 PagingFiles 动作")
             continue;
         }
         found = true;
-        CHECK(action.multi.size() == 1);
-        if (!action.multi.empty())
-        {
-            CHECK(action.multi[0] == std::string("D:\\pagefile.sys 4096 8192"));
-        }
+        // SC 写两条：系统盘留 2 MB 存根（Windows 要求引导卷上有 pagefile），
+        // 第二条才是目标盘。少写存根会让「系统属性」报没有分页文件。
+        REQUIRE(action.multi.size() == 2);
+        CHECK(action.multi[0] == std::string("C:\\pagefile.sys 2 2"));
+        CHECK(action.multi[1] == std::string("D:\\pagefile.sys 4096 8192"));
     }
     CHECK(found);
 }
@@ -146,11 +260,11 @@ TEST_CASE("prepare: 只启用智能转移时大小为 0 0")
             continue;
         }
         found = true;
-        CHECK(action.multi.size() == 1);
+        // 系统盘存根 + 智能选到剩余最大的 E:
+        CHECK(action.multi.size() == 2);
         if (!action.multi.empty())
         {
-            // 智能选到剩余最大的 E:
-            CHECK(action.multi[0] == std::string("E:\\pagefile.sys 0 0"));
+            CHECK(action.multi.back() == std::string("E:\\pagefile.sys 0 0"));
         }
     }
     CHECK(found);
@@ -455,7 +569,7 @@ TEST_CASE("虚拟内存：指定了盘符但仍是智能转移时不静默忽略
     {
         if (action.valueName == "PagingFiles" && !action.multi.empty())
         {
-            usesSmart = action.multi[0].rfind("E:\\pagefile.sys", 0) == 0;
+            usesSmart = action.multi.back().rfind("E:\\pagefile.sys", 0) == 0;
         }
     }
     CHECK(usesSmart);

@@ -7,6 +7,25 @@
 
 ### Fixed
 
+- **虚拟内存大小（倍数 / 固定值）补齐 SC 的三件事**：之前倍数额是 `int`，`1.5` 会被
+  `stoi` 静默截成 `1`；`PagingFiles` 只写一条；也不检查目标分区放不放得下。
+  反汇编 `ScDeploy`（`unpack/FUNM.exe` 的 `DiyPageFiles`，0x68656c）后确认：
+
+  - 倍数额走 **StrToFloat**（0x684faf），「物理内存的 1.5 倍」是合法输入 → 配置改成 `double`，
+    UI 用 `stod` 解析、回填去掉多余零
+  - `lo/hi = Round(物理内存MB × 倍数)`，Delphi 的 Round 是四舍六入五成双 → 用 `std::nearbyint`
+    对齐（3071 × 1.5 = 4606.5 → 4606，客机实测就是这个数）
+  - `PagingFiles` 写**两条**：系统盘 `C:\pagefile.sys 2 2` 存根 + 目标盘条目。
+    存根不是装饰 —— 引导卷上没有 pagefile 会让「系统属性」报「没有分页文件」，崩溃转储也无处可写。
+    目标盘就是系统盘时只写一条（同一个文件两条是无效配置）
+  - 算出来的最大值大于目标分区剩余空间时**告警并跳过**（SC 会静默回退智能选盘；
+    用户明确指定的盘被悄悄换掉比报错更糟，所以这里只告警）。`Options::pageFileFreeMb` 可注入，
+    单测断言与机器剩余空间无关
+
+  客机（Win10 22H2，3071 MB）：倍数 1.5/3 → `C:\pagefile.sys 4606 9213`；固定 2048/4096 → 对应值；
+  固定 10240/30720 → 不写并输出「剩余 16041 MB，而最大值要 30720 MB」。
+  单测 353 例 / 30,062 断言；TMFFUN 页签冒烟新增「打 1.5 必须存成 1.5」。
+
 - **「同步封装前 IE 主页」不再降级为告警 —— 那条「Win10+ 拒绝写入 ACL」的结论是误判**：
   实测 Win10 22H2 与 Win11 上，`HKLM\SOFTWARE\Microsoft\Internet Explorer\Main`、
   已登录用户的 `HKCU\...\Internet Explorer\Main`、以及 `Default\NTUSER.DAT` 里的同一键，

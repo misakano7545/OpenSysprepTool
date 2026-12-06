@@ -104,8 +104,10 @@ TEST_CASE("prepare: optimization fields become explicit actions")
     const osp::prepare::Action* pageFile = findAction(plan, "optimization.pageFileTarget");
     REQUIRE(pageFile != nullptr);
     CHECK(pageFile->requiresReboot);
-    REQUIRE(pageFile->multi.size() == 1);
-    CHECK(pageFile->multi[0] == "D:\\pagefile.sys 0 0");
+    // 两条：系统盘 2 MB 存根 + 目标盘（SC 的 FUNM 就这么写）
+    REQUIRE(pageFile->multi.size() == 2);
+    CHECK(pageFile->multi[0] == "C:\\pagefile.sys 2 2");
+    CHECK(pageFile->multi[1] == "D:\\pagefile.sys 0 0");
 }
 
 TEST_CASE("prepare: unimplemented fields are reported with reasons")
@@ -612,8 +614,9 @@ TEST_CASE("prepare: 智能转移虚拟内存选剩余空间最大的分区")
         const osp::prepare::Action* action = findAction(plan, "optimization.autoPagefileDrive");
         REQUIRE(action != nullptr);
         CHECK(action->requiresReboot);
-        REQUIRE(action->multi.size() == 1);
-        CHECK(action->multi[0] == "E:\\pagefile.sys 0 0");
+        REQUIRE(action->multi.size() == 2);
+        CHECK(action->multi[0] == "C:\\pagefile.sys 2 2");
+        CHECK(action->multi[1] == "E:\\pagefile.sys 0 0");
     }
 
     // 并列时按盘符取前者，保证同样输入同样输出
@@ -628,7 +631,7 @@ TEST_CASE("prepare: 智能转移虚拟内存选剩余空间最大的分区")
         REQUIRE(plan.ok);
         const osp::prepare::Action* action = findAction(plan, "optimization.autoPagefileDrive");
         REQUIRE(action != nullptr);
-        CHECK(action->multi[0] == "D:\\pagefile.sys 0 0");
+        CHECK(action->multi.back() == "D:\\pagefile.sys 0 0");
     }
 
     // 没有别的固定磁盘：退回系统盘，并明确告警而不是静默失败
@@ -644,7 +647,7 @@ TEST_CASE("prepare: 智能转移虚拟内存选剩余空间最大的分区")
         const osp::prepare::Action* action = findAction(plan, "optimization.autoPagefileDrive");
         REQUIRE(action != nullptr);
         CHECK_FALSE(action->multi.empty());
-        CHECK(action->multi[0].find("pagefile.sys 0 0") != std::string::npos);
+        CHECK(action->multi.back().find("pagefile.sys 0 0") != std::string::npos);
     }
 }
 
@@ -662,7 +665,7 @@ TEST_CASE("prepare: 指定分区与智能转移同时开启时以指定为准并
     // 动作落在「指定分区」这条腿上
     const osp::prepare::Action* action = findAction(plan, "optimization.pageFileTarget");
     REQUIRE(action != nullptr);
-    CHECK(action->multi[0] == "F:\\pagefile.sys 0 0");
+    CHECK(action->multi.back() == "F:\\pagefile.sys 0 0");
     CHECK(findAction(plan, "optimization.autoPagefileDrive") == nullptr);
 
     bool warned = false;

@@ -85,13 +85,16 @@ struct Optimization
     //   Rb_PageFilevarValue   + Ed_PageFileVMinisize / Ed_PageFileVMaxsize
     //   Rb_PageFileconstValue + Ed_PageFileCMinisize / Ed_PageFileCMaxsize
     // 所以大小是要设的。不选任何单选时仍按 `0 0`（系统管理），与 SC 的默认一致。
-    bool pageFileSmart = true;     // Rb_SmartMovePageFile / Rb_DiyMovePageFile
-    std::string pageFileDrive;     // Cb_MovePageFileDrive，形如 "D:"
-    std::string pageFileSizeMode;  // system（默认）/ multiplier / fixed
-    int pageFileMinMultiplier = 0; // Ed_PageFileVMinisize：物理内存的倍数
-    int pageFileMaxMultiplier = 0; // Ed_PageFileVMaxsize
-    int pageFileMinFixedMb = 0;    // Ed_PageFileCMinisize：固定值（MB）
-    int pageFileMaxFixedMb = 0;    // Ed_PageFileCMaxsize
+    bool pageFileSmart = true;    // Rb_SmartMovePageFile / Rb_DiyMovePageFile
+    std::string pageFileDrive;    // Cb_MovePageFileDrive，形如 "D:"
+    std::string pageFileSizeMode; // system（默认）/ multiplier / fixed
+    // 倍数额允许小数：SC 的 Ed_PageFileVMinisize / VMaxsize 是**浮点**输入
+    // （反汇编里对它们调 StrToFloat 再乘物理内存取整），「物理内存的 1.5 倍」在 SC 上成立，
+    // 所以这里也用 double。固定值那两个框走 StrToInt，保持 int。
+    double pageFileMinMultiplier = 0.0; // Ed_PageFileVMinisize：物理内存的倍数
+    double pageFileMaxMultiplier = 0.0; // Ed_PageFileVMaxsize
+    int pageFileMinFixedMb = 0;         // Ed_PageFileCMinisize：固定值（MB）
+    int pageFileMaxFixedMb = 0;         // Ed_PageFileCMaxsize
     // SC 的系统优化项（33 条里的 27 条有原始数据，见 docs/SC功能对照.md）。
     // 空 = 一项都不做；里面是 tweaks::Tweak::id。
     std::vector<std::string> sysTweaks;
