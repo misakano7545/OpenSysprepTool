@@ -40,6 +40,8 @@ int runPackCommandLine(int argc, char** argv);
 int runAdjustDriversCommandLine(int argc, char** argv);
 // 定义在 cli_drv.cpp（工序 2 的取证入口：按 HWID 枚举设备 → 驱动包）
 int runDeviceInventory(int argc, char** argv);
+// 定义在 cli_stages.cpp（工序 1/3/5/6/9 等价实现的独立入口）
+int runStageCheck(int argc, char** argv);
 int runPrepareSelfTest();
 
 } // namespace osp::host
@@ -243,6 +245,9 @@ void printUsage()
         "                                                    真的执行封装并核对 Sysprep_succeeded.tag\n"
     );
     std::printf("  ospt --sysprep --sequence                          打印对标 SC 的 13 步工序与缺口\n");
+    std::printf(
+        "  ospt --stage-check [--execute] [--allow-risky-steps]  工序 1/3/5/6/9 的等价实现（默认只读）\n"
+    );
     std::printf("  ospt --sysprep --execute [--no-generalize] [--mirror <目录>]\n");
     std::printf("                                                    结果镜像到宿主可读目录（共享文件夹）\n");
     std::printf("  ospt --pack <cfg.json> [--dry-run|--execute] [--after quit|reboot|shutdown]\n");
@@ -1569,6 +1574,12 @@ int main(int argc, char** argv)
         // 闸门工序（1/3/6/9）的现场取证：SC 那几个 XP 时代动作在现代系统上还成不成立
         std::fputs(osp::stepprobe::gateReport().c_str(), stdout);
         return 0;
+    }
+
+    if (std::strcmp(arg, "--stage-check") == 0)
+    {
+        // 工序 1/3/5/6/9 的等价实现：默认只读预览，--execute 才真写
+        return osp::host::runStageCheck(argc, argv);
     }
 
     if (std::strcmp(arg, "--prepare") == 0)

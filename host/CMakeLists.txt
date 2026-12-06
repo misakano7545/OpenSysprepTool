@@ -20,6 +20,8 @@ add_executable(ospt
   cli_pack.cpp
   # 工序 11 的独立入口（--adjust-drivers：把驱动包注入运行中的系统）
   cli_drv.cpp
+  # 工序 1/3/5/6/9 等价实现的独立入口（--stage-check：不改系统就能取证）
+  cli_stages.cpp
   # M7a：主界面框架与配置页（原生控件 + WTL 薄封装）
   ui/ui_frame.cpp
   ui/ui_pages.cpp

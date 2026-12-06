@@ -366,11 +366,17 @@ TEST_CASE("sysprep: sequence has the 13 SC steps in SC's order")
     CHECK(steps[7].scWord == "RunSysprep");
     CHECK(steps[7].status == "done");
 
-    // 高风险步骤必须带闸门，否则等于默认会去改 HAL
+    // 1/3/9 现在是「等价实现 + 与 SC 的差异说明」：说明必须留在表里，
+    // 否则下一个人会以为我们真的照 SC 去改了 IDE 模式或删了 HAL 键。
     CHECK(!steps[0].gate.empty()); // changeHdc
     CHECK(!steps[2].gate.empty()); // changeStandardPc
     CHECK(!steps[8].gate.empty()); // setHal
-    CHECK(steps[8].status == "todo");
+    CHECK(steps[8].status == "done");
+    // 等价实现的关键词必须在说明里：CDD 兜底、不删键
+    const bool cddNamed = steps[0].gate.find("CriticalDeviceDatabase") != std::string::npos ||
+        steps[0].gate.find("临界设备库") != std::string::npos;
+    CHECK(cddNamed);
+    CHECK(steps[8].gate.find("不删") != std::string::npos);
 }
 
 TEST_CASE("sysprep: sequence report lists every step with its SC word")

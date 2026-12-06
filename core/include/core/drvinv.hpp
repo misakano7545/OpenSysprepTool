@@ -27,6 +27,9 @@ struct Device
     std::string classGuid;                // {4d36e97b-...}
     std::string driverDesc;               // 设备友好名
     std::string infPath;                  // oem12.inf；空 = 由 in-box 驱动服务，没有第三方包
+    // CM_PROB_* 问题码，0 = 正常。工序 2 删完驱动包后靠它核对
+    // 「有没有把设备弄成带感叹号的」—— 只数包少了多少个是不够的。
+    int problem = 0;
 };
 
 struct DriverPackage

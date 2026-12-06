@@ -23,6 +23,8 @@
 #include "core/config.hpp"
 #include "core/deploy_install.hpp"
 #include "core/drvpack.hpp"
+#include "core/gates.hpp"
+#include "core/sysprep_files.hpp"
 #include "core/prepare.hpp"
 #include "core/sysinfo.hpp"
 #include "core/sysprep.hpp"
@@ -91,6 +93,13 @@ struct Options
     // 单测注入：用给定体检结果代替现场采集
     bool hasInjectedChecks = false;
     std::vector<sysinfo::Check> injectedChecks;
+    // 单测注入：工序 1/3 的临界设备库读写。空 = 真注册表。
+    // 单测必须注入内存表 —— 否则每跑一次测试都要提权往 HKLM 写东西。
+    const gates::CddStore* cddStore = nullptr;
+    // 工序 1/3/5/6/9 用的系统目录。空 = 本机（GetSystemWindowsDirectory）。
+    // 单测指到临时目录：否则工序 5 会往真实的 System32\sysprep 写应答文件，
+    // 那是不该由「跑测试」造成的系统改动。
+    std::string equivalentSystemRoot;
 };
 
 struct Report
@@ -117,6 +126,13 @@ struct Report
     drvpack::Result srsResult;
     drvpack::Plan driverPlan;     // 工序 11：系统驱动（vmd/ 标准 INF，x86 再加 srs/MS）
     drvpack::Result driverResult; // 工序 11 的执行与读回校验
+    // 工序 1/3/5/6/9 的等价实现结果。这五步以前只有「跳过」和一句理由，
+    // 现在各自有真正的动作与读回，证据必须一并落盘 —— 否则又变成「说做了」。
+    gates::Result storageFix;           // 工序 1：标准存储控制器兜底
+    gates::Result acpiFix;              // 工序 3：ACPI 引导期兜底
+    sysprep_files::Result sysprepFiles; // 工序 5：封装文件就位
+    gates::DllCacheOutcome dllCache;    // 工序 6：清 dllcache / 组件存储的账
+    gates::HalAudit halAudit;           // 工序 9：封装后 HAL 与设备树核对
     std::string journalPath;
 };
 

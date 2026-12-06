@@ -140,7 +140,10 @@ struct Step
     std::string title;  // 与 SC 进度文案对应
     std::string scWord; // SC 的 [Word] 键名，便于与语言文件对照
     std::string status; // done / partial / todo / forbidden
-    std::string gate;   // 非空 = 默认不执行的理由
+    // 非空 = 与 SC 原行为的差异说明：这一步我们怎么做等价物、为什么不能照抄。
+    // 历史语义是「默认不执行的理由」；工序 1/3/9 现在有等价实现并会执行，
+    // 这里仍然保留说明，免得下一个人以为我们真的去改了 IDE 模式或删了 HAL 键。
+    std::string gate;
 };
 
 // 13 步，顺序固定。任何"我们不做"的步骤也必须留在表里，

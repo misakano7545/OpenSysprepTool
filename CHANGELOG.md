@@ -82,6 +82,22 @@
 
 ### Added
 
+- **工序 1/3/6/9 的等价实现（`core/gates`）+ 工序 5 的封装文件就位（`core/sysprep_files`）**：
+  这五步以前只有「跳过 + 一句理由」，看不出工具替 SC 承担了什么。现在各自有真动作、
+  读回与一句话结论，并用 `ospt --stage-check` 能单独取证（不执行 sysprep 也能看）。
+  - 工序 1：不改当前存储控制器（NVMe/AHCI 没有 IDE 模式可切，硬切丢盘），改成给临界
+    设备库补 `pci#cc_0106`→`storahci`、`pci#cc_0108`→`stornvme` 两条兜底。
+  - 工序 3：补 `acpi#*pnp0a03`→`acpi`；NT5 另给 `Sysprep.inf` 写 `UpdateHAL` / `UpdateUPHAL`。
+  - 工序 5：核对 `System32\sysprep` 的组件（NT6 只要 `sysprep.exe`），把应答文件随映像
+    落一份并读回大小；NT5 分支补写 `Sysprep.inf`。缺组件在这一步就判失败。
+  - 工序 6：目录真存在且开了 `--allow-risky-steps` 才清；不存在就报组件存储的账，不动 WinSxS。
+  - 工序 9：一个 HAL 键都不删，改成封装后核对「HAL 仍是 ACPI + 设备树问题码没增加」。
+  - 三条硬规矩：只增不覆盖（避免 0x7B）、写一个读回一个、不删注册表键。
+  - 工序 2 补判定层：删前给设备树拍照（在用设备数 + `CM_PROB_*` 问题码），删后两个方向
+    核对 —— 包要真的少、问题码不许变多；变多就判失败（`pnputil` 退出码 0 不代表没删坏）。
+  - 实机（Win10 22H2 客机）：三条 CDD 条目写入并读回一致，重启后正常引导，再跑一遍
+    显示「已就位 2 条 / 1 条」且不动。新增 15 例单测（321 例 / 29,351 断言）。
+
 - **工序 2「正在卸载驱动」补齐「按 HWID 枚举并卸载」工艺**（`core/drvinv` + 新的 prepare 逻辑）：
   用 SetupAPI 枚举在册设备，从驱动键 `InfPath` 拿到它实际使用的 `oemNN.inf`，与
   `%SystemRoot%\INF\oem*.inf` 的包表合并 —— 单看包表不知道「有没有设备在用」，

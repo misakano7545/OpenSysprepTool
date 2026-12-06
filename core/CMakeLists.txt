@@ -36,6 +36,10 @@ add_library(osp_core STATIC
   pipeline/pipeline.cpp
   # 闸门工序（1/3/6/9）的现场取证：判定 SC 那几个 XP 时代动作在现代系统上还成不成立
   sysprep/stepprobe.cpp
+  # 工序 1/3/6/9 的等价实现：把这四步的目的翻成 NT6 能做的事（CDD 兜底 / 组件存储的账 / HAL 核对）
+  gates/gates.cpp
+  # 工序 5：封装文件就位（组件核对 + 应答文件随映像 + NT5 Sysprep.inf）
+  sysprep/sysprep_files.cpp
   # 工序 12：把部署组件（osptd + 运行计划）铺到目标机并验证能拉起
   runtime/deploy_install.cpp
   runtime/deploy_register.cpp

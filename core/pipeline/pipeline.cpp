@@ -2,7 +2,9 @@
 
 #include "core/deploy_install.hpp"
 #include "core/drvpack.hpp"
+#include "core/gates.hpp"
 #include "core/stepprobe.hpp"
+#include "core/sysprep_files.hpp"
 #include "core/unattend.hpp"
 #include "core/win7.hpp"
 
@@ -152,24 +154,47 @@ bool writeTextFile(const std::string& utf8Path, const std::string& text, std::st
 
 // ---------------------------------------------------------------- 阶段执行器
 
-// 每一步挂哪种执行器。gate 的步即便 status 写着 done 也不许自动跑 ——
-// 它们改写存储控制器 / HAL，失败会留下无法引导的系统。
+// 每一步挂哪种执行器。
 enum class Exec
 {
-    Gate,        // 高风险改写，默认不执行
-    Drivers,     // 工序 2：卸载第三方驱动包（prepare 的一个子集）
-    SrsDrivers,  // 工序 10：磁盘控制器扩展驱动（srs/ 或 srs64/，按 OS 版本选包）
-    DriverPack,  // 工序 11：系统驱动（vmd/ 标准 INF，x86 再加 srs/MS）
-    Unattend,    // 工序 4：生成并落盘应答文件
-    Settings,    // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
-    Sysprep,     // 工序 8：真执行 sysprep.exe
-    Junk,        // 工序 13：清理临时文件与封装前清理
-    DeployFiles, // 工序 12：把部署组件（osptd + 运行计划）铺到目标机
-    Missing,     // 本版本没有等价实现
+    StorageStandard, // 工序 1：标准存储控制器兜底（CDD）
+    Drivers,         // 工序 2：卸载第三方驱动包（prepare 的一个子集）+ 设备树核对
+    AcpiStandard,    // 工序 3：ACPI 引导期兜底（CDD），NT5 另给 Sysprep.inf 两行
+    Unattend,        // 工序 4：生成并落盘应答文件
+    SysprepFiles,    // 工序 5：封装文件就位（组件核对 + 应答文件随映像 + NT5 Sysprep.inf）
+    DllCache,        // 工序 6：清 dllcache（存在才清），否则报组件存储的账
+    Settings,        // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
+    Sysprep,         // 工序 8：真执行 sysprep.exe
+    HalAudit,        // 工序 9：封装后核对 HAL 与设备树（不删任何键）
+    SrsDrivers,      // 工序 10：磁盘控制器扩展驱动（srs/ 或 srs64/，按 OS 版本选包）
+    DriverPack,      // 工序 11：系统驱动（vmd/ 标准 INF，x86 再加 srs/MS）
+    DeployFiles,     // 工序 12：把部署组件（osptd + 运行计划）铺到目标机
+    Junk,            // 工序 13：清理临时文件与封装前清理
+    Missing,         // 本版本没有等价实现
 };
 
 Exec execOf(const std::string& id)
 {
+    if (id == "changeHdc")
+    {
+        return Exec::StorageStandard;
+    }
+    if (id == "changeStandardPc")
+    {
+        return Exec::AcpiStandard;
+    }
+    if (id == "decodeSysprep")
+    {
+        return Exec::SysprepFiles;
+    }
+    if (id == "clearDllCache")
+    {
+        return Exec::DllCache;
+    }
+    if (id == "setHal")
+    {
+        return Exec::HalAudit;
+    }
     if (id == "removeDrivers")
     {
         return Exec::Drivers;
@@ -201,10 +226,6 @@ Exec execOf(const std::string& id)
     if (id == "addDeployFiles")
     {
         return Exec::DeployFiles;
-    }
-    if (id == "changeHdc" || id == "changeStandardPc" || id == "clearDllCache" || id == "setHal")
-    {
-        return Exec::Gate;
     }
     return Exec::Missing;
 }
@@ -273,87 +294,59 @@ bool startsWith(const std::string& text, const std::string& prefix)
     return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 }
 
-// 闸门工序（1 / 3 / 6 / 9）：现场取证 + 是否真的有动作可做
-struct GateInfo
+// 工序 1/3 的预览：只算「要建几条、已就位几条、冲突几条」，不写注册表。
+// 真正的写入在 run() 里，这里只让界面与 dry-run 说得出人话。
+std::string describeCddPlan(const gates::CddStore& store, const std::vector<gates::CddEntry>& wanted)
 {
-    std::string verdict;
-    std::vector<std::string> evidence;
-    bool actionable = false; // 打开 allowRiskySteps 之后是否真的会做事
-};
-
-GateInfo gateInfoFor(const std::string& id)
-{
-    GateInfo info;
-    if (id == "changeHdc")
+    const gates::CddPlan plan = gates::planCdd(wanted, store.existing);
+    std::string out = "需新建 " + std::to_string(plan.add.size()) + " 条、已就位 " +
+        std::to_string(plan.alreadyOk.size()) + " 条";
+    if (!plan.conflicts.empty())
     {
-        const stepprobe::StorageProbe probe = stepprobe::storage();
-        info.verdict = probe.verdict;
-        info.evidence = probe.evidence;
-        // 改存储控制器只能离线做（注驱动 + 回滚验证），不在在线流程里自动执行
-        info.actionable = false;
+        out += "、冲突 " + std::to_string(plan.conflicts.size()) + " 条（已存在但服务不同，不覆盖）";
     }
-    else if (id == "changeStandardPc")
-    {
-        const stepprobe::HalProbe probe = stepprobe::hal();
-        info.verdict = probe.verdict;
-        info.evidence = probe.evidence;
-        info.actionable = false;
-    }
-    else if (id == "clearDllCache")
-    {
-        const stepprobe::DllCacheProbe probe = stepprobe::dllCache();
-        info.verdict = probe.verdict;
-        info.evidence.push_back("dllcache 目录: " + probe.path + (probe.exists ? "（存在）" : "（不存在）"));
-        info.evidence.push_back(
-            "文件数 " + std::to_string(probe.fileCount) + " / 字节 " + std::to_string(probe.bytes) +
-            "；WinSxS " + (probe.winSxS ? "存在" : "不存在")
-        );
-        info.actionable = probe.exists && probe.fileCount > 0;
-    }
-    else if (id == "setHal")
-    {
-        const stepprobe::HalProbe probe = stepprobe::hal();
-        info.verdict =
-            "实测（2026-12-05，Win10 22H2）：管理员直接删 Enum\\ACPI_HAL 报 GetLastError=5 拒绝访问；"
-            "改用 SYSTEM 计划任务能删掉，重启后 PnP 自己重建、系统照常启动，"
-            "但 72 个设备变 Unknown（ACPI\\PNP0xxx 与 PCI 根端口一片）。所以这一步在 Vista+ 上"
-            "要么删不动、要么删了伤系统，本工具不执行，也不提供 SYSTEM 变体";
-        info.evidence = probe.evidence;
-        info.actionable = false;
-    }
-    else
-    {
-        info.verdict = "高风险改写，默认不执行";
-    }
-    return info;
+    return out;
 }
 
-// 工序 6 真正执行时的动作。工序 9 不提供动作（见下）。
-std::vector<prepare::Action>
-riskyActionsFor(const std::string& id, const stepprobe::DllCacheProbe& dllCacheProbe)
+// 工序 5 的预览：封装文件目录在哪、组件齐不齐。只读文件系统，不落任何东西。
+struct SysprepFilesPreview
 {
-    std::vector<prepare::Action> actions;
+    bool ok = true;
+    std::string dir;
+    std::string detail;
+};
 
-    if (id == "clearDllCache" && dllCacheProbe.exists)
+SysprepFilesPreview previewSysprepFiles(const std::string& root)
+{
+    SysprepFilesPreview preview;
+    if (root.empty())
     {
-        prepare::Action action;
-        action.kind = prepare::ActionKind::DeleteTree;
-        action.id = "sysprep.clearDllCache";
-        action.group = "封装清理";
-        action.title = "清空 DllCache 目录";
-        action.sourceField = "sysprep.cleanDllCache";
-        action.path = dllCacheProbe.path;
-        action.irreversible = true;
-        action.note = "占用中的文件会跳过；清后由部署阶段还原";
-        actions.push_back(std::move(action));
+        preview.ok = false;
+        preview.detail = "推不出系统目录，封装文件无处可放";
+        return preview;
     }
-
-    // 工序 9（清 HAL）刻意不提供动作。实测（2026-12-05，Win10 22H2）：
-    //   管理员身份 RegDeleteTree → GetLastError=5 拒绝访问，删不动；
-    //   改用 SYSTEM 计划任务能删掉，重启后系统照常启动、PnP 自己重建，
-    //   但 72 个设备变 Unknown（ACPI\PNP0xxx 与 PCI 根端口一片）。
-    // 两条路都不该走：一条无效，一条伤系统。所以只做取证与说明。
-    return actions;
+    preview.dir = joinPath(root, "System32\\sysprep");
+    const win7::OsVersion version = win7::osVersion();
+    const bool nt5 = version.queriedFromNt && version.major == 5;
+    std::string missing;
+    for (const std::string& name : sysprep_files::requiredComponents(nt5))
+    {
+        const std::string path = joinPath(preview.dir, name);
+        const win7::NativeFileInfo info = win7::probeFileNative(toWide(path));
+        if (!info.exists)
+        {
+            missing += (missing.empty() ? "" : "、") + name;
+        }
+    }
+    if (!missing.empty())
+    {
+        preview.ok = false;
+        preview.detail = "组件缺 " + missing + "（" + preview.dir + "）";
+        return preview;
+    }
+    preview.detail = "封装文件将落到 " + preview.dir + "（应答文件随映像一份" +
+        (nt5 ? std::string("，NT5 另写 Sysprep.inf") : std::string()) + "）";
+    return preview;
 }
 
 std::vector<prepare::Action> pickActions(
@@ -542,17 +535,69 @@ Report plan(const Options& options)
     {
         switch (execOf(stage.id))
         {
-        case Exec::Gate: {
-            const GateInfo info = gateInfoFor(stage.id);
-            stage.state = StageState::Skipped;
-            stage.detail = info.verdict;
-            stage.lines = info.evidence;
-            const bool runnable = (stage.id == "clearDllCache" || stage.id == "setHal") && info.actionable;
-            if (options.allowRiskySteps && runnable)
+        case Exec::StorageStandard: {
+            // 工序 1：SC 改 IDE 模式的目的 = 映像换台机器还能起来。
+            // 现代等价物是给临界设备库补标准控制器的兜底条目（只增不覆盖）。
+            const stepprobe::StorageProbe probe = stepprobe::storage();
+            stage.lines = probe.evidence;
+            stage.state = StageState::Pending;
+            stage.detail = probe.verdict + "；" +
+                describeCddPlan(
+                               options.cddStore != nullptr ? *options.cddStore : gates::systemCddStore(),
+                               gates::standardStorageEntries()
+                );
+            break;
+        }
+        case Exec::AcpiStandard: {
+            // 工序 3：SC 换 Standard PC HAL；NT6 的 HAL 由 ACPI 提供，能等价的是
+            // 「ACPI 一定在引导期加载」。
+            const stepprobe::HalProbe probe = stepprobe::hal();
+            stage.lines = probe.evidence;
+            stage.state = StageState::Pending;
+            stage.detail = probe.verdict + "；" +
+                describeCddPlan(
+                               options.cddStore != nullptr ? *options.cddStore : gates::systemCddStore(),
+                               gates::acpiEntries()
+                );
+            break;
+        }
+        case Exec::SysprepFiles: {
+            const SysprepFilesPreview preview = previewSysprepFiles(
+                options.equivalentSystemRoot.empty() ? systemRoot() : options.equivalentSystemRoot
+            );
+            stage.state = preview.ok ? StageState::Pending : StageState::Failed;
+            stage.detail = preview.detail;
+            break;
+        }
+        case Exec::DllCache: {
+            // 工序 6：目录存在才清（而且要 --allow-risky-steps），不存在就报组件存储的账。
+            const stepprobe::DllCacheProbe probe = stepprobe::dllCache();
+            stage.lines.push_back(
+                "dllcache 路径：" + probe.path + (probe.exists ? "（存在）" : "（不存在）")
+            );
+            stage.lines.push_back(
+                "文件数 " + std::to_string(probe.fileCount) + " / 字节 " + std::to_string(probe.bytes) +
+                "；WinSxS " + (probe.winSxS ? "存在（Vista 起由它接管）" : "不存在")
+            );
+            if (probe.exists && !options.allowRiskySteps)
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "dllcache 存在（" + std::to_string(probe.fileCount) +
+                    " 个文件），但没开 --allow-risky-steps，本步只取证不清";
+            }
+            else
             {
                 stage.state = StageState::Pending;
-                stage.detail += "；已开启 --allow-risky-steps，本次会执行";
+                stage.detail = probe.verdict;
             }
+            break;
+        }
+        case Exec::HalAudit: {
+            // 工序 9：不删键。封装后核对 HAL 与设备树。
+            const stepprobe::HalProbe probe = stepprobe::hal();
+            stage.lines = probe.evidence;
+            stage.state = StageState::Pending;
+            stage.detail = "封装后核对 HAL 与设备树（Enum\\*_HAL 一个键都不删）：" + probe.verdict;
             break;
         }
         case Exec::Missing:
@@ -692,6 +737,10 @@ Report run(const Options& options, const ProgressFn& onStage)
     std::string journalError;
     bool failed = false;
 
+    // 工序 1/3/5/6/9 的根目录。单测指到临时目录，产品里就是本机 System32 所在的根。
+    const std::string stageRoot =
+        options.equivalentSystemRoot.empty() ? systemRoot() : options.equivalentSystemRoot;
+
     const auto notify = [&onStage](const Stage& stage) {
         if (onStage)
         {
@@ -721,59 +770,108 @@ Report run(const Options& options, const ProgressFn& onStage)
 
         const Exec exec = execOf(stage.id);
 
-        if (exec == Exec::Gate)
+        if (exec == Exec::StorageStandard || exec == Exec::AcpiStandard)
         {
-            const GateInfo info = gateInfoFor(stage.id);
-            stage.lines = info.evidence;
-
-            const bool runnable = options.allowRiskySteps && info.actionable &&
-                (stage.id == "clearDllCache" || stage.id == "setHal");
-            if (!runnable)
+            // 工序 1 / 3 的正体。两条都只增不覆盖，写完读回。
+            const bool storage = exec == Exec::StorageStandard;
+            const gates::CddStore store =
+                options.cddStore != nullptr ? *options.cddStore : gates::systemCddStore();
+            const gates::Result outcome = storage ? gates::applyStorageStandard(stageRoot, store)
+                                                  : gates::applyAcpiStandard(systemRoot(), store);
+            if (storage)
             {
-                stage.state = StageState::Skipped;
-                stage.detail = info.verdict;
-                notify(stage);
-                continue;
-            }
-
-            // 真执行：动作表里带 reg export 备份，删坏了还能导回去
-            const auto actions = riskyActionsFor(stage.id, stepprobe::dllCache());
-            if (actions.empty())
-            {
-                stage.state = StageState::Skipped;
-                stage.detail = info.verdict + "；没有可执行的动作";
-                notify(stage);
-                continue;
-            }
-
-            const prepare::ExecResult executed = prepare::executeActions(actions);
-            appendJournal(journal, executed.journal);
-            report.prepareResult.applied += executed.applied;
-            report.prepareResult.failed += executed.failed;
-            for (const std::string& line : executed.log)
-            {
-                stage.lines.push_back(line);
-            }
-            for (const std::string& nte : executed.warnings)
-            {
-                report.warnings.push_back(nte);
-            }
-
-            if (executed.failed > 0)
-            {
-                stage.state = StageState::Failed;
-                stage.detail = std::to_string(executed.failed) + " 条动作失败" +
-                    (executed.error.empty() ? std::string() : "：" + executed.error);
-                failed = true;
+                report.storageFix = outcome;
             }
             else
             {
-                stage.state = StageState::Ok;
-                stage.detail = info.verdict + "；本次已执行 " + std::to_string(executed.applied) + " 条动作";
+                report.acpiFix = outcome;
+            }
+            stage.lines = outcome.log;
+            for (const std::string& warning : outcome.warnings)
+            {
+                report.warnings.push_back(warning);
+            }
+            stage.state = outcome.ok ? StageState::Ok : StageState::Failed;
+            stage.detail = outcome.verdict;
+            if (!outcome.ok)
+            {
+                failed = true;
             }
             notify(stage);
             continue;
         }
+
+        if (exec == Exec::SysprepFiles)
+        {
+            // 工序 5：组件核对 + 应答文件随映像一份 + NT5 的 Sysprep.inf。
+            sysprep_files::Options files;
+            files.systemRoot = stageRoot;
+            files.unattendXml = generated.xml;
+            const win7::OsVersion version = win7::osVersion();
+            files.nt5 = version.queriedFromNt && version.major == 5;
+            if (files.nt5)
+            {
+                files.infHalLines = gates::sysprepInfHalLines();
+            }
+
+            const sysprep_files::Result staged = sysprep_files::stage(files);
+            report.sysprepFiles = staged;
+            stage.lines = staged.log;
+            stage.state = staged.ok ? StageState::Ok : StageState::Failed;
+            stage.detail = staged.verdict;
+            if (!staged.ok)
+            {
+                failed = true;
+            }
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::DllCache)
+        {
+            // 工序 6：目录真存在（XP/2003）且开了 --allow-risky-steps 才真清；
+            // 不存在时给出组件存储的账，不假装「清过了」。
+            const gates::DllCacheOutcome outcome = gates::clearDllCache(stageRoot, options.allowRiskySteps);
+            report.dllCache = outcome;
+            stage.lines = outcome.log;
+            for (const std::string& warning : outcome.warnings)
+            {
+                report.warnings.push_back(warning);
+            }
+            stage.state = outcome.ok ? StageState::Ok : StageState::Failed;
+            stage.detail = outcome.verdict;
+            if (!outcome.ok)
+            {
+                failed = true;
+            }
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::HalAudit)
+        {
+            // 工序 9：封装之后核对 HAL 与设备树。一个注册表键都不删。
+            const gates::HalAudit audit = gates::auditHal(stageRoot);
+            report.halAudit = audit;
+            stage.lines = audit.log;
+            for (const std::string& sample : audit.problemSample)
+            {
+                stage.lines.push_back("问题设备：" + sample);
+            }
+            for (const std::string& warning : audit.warnings)
+            {
+                report.warnings.push_back(warning);
+            }
+            stage.state = audit.ok ? StageState::Ok : StageState::Failed;
+            stage.detail = audit.verdict;
+            if (!audit.ok)
+            {
+                failed = true;
+            }
+            notify(stage);
+            continue;
+        }
+
         if (exec == Exec::Missing)
         {
             stage.state = StageState::Skipped;
@@ -886,6 +984,27 @@ Report run(const Options& options, const ProgressFn& onStage)
                 continue;
             }
 
+            // 工序 2 的判定层：删之前先给设备树拍一张照。
+            // 只数「包少了几个」是不够的 —— pnputil 退出码 0 也可能让某台设备
+            // 落到「没有可用驱动」的黄色感叹号状态，那台机器封出来就是坏的。
+            int healthBefore = -1;
+            if (exec == Exec::Drivers && !options.hasInjectedDevices2)
+            {
+                const drvinv::Inventory baseline = drvinv::inventory();
+                if (baseline.ok)
+                {
+                    healthBefore = gates::countProblemDevices(baseline.devices, nullptr);
+                    stage.lines.push_back(
+                        "删除前：设备 " + std::to_string(baseline.presentDevices) + " 个、带问题码 " +
+                        std::to_string(healthBefore) + " 个"
+                    );
+                }
+                else
+                {
+                    stage.lines.push_back("删除前设备枚举失败（" + baseline.error + "），删后无法比对");
+                }
+            }
+
             const prepare::ExecResult executed = prepare::executeActions(picked);
             appendJournal(journal, executed.journal);
             report.prepareResult.applied += executed.applied;
@@ -927,6 +1046,28 @@ Report run(const Options& options, const ProgressFn& onStage)
                 if (after.packages.empty() && stage.state == StageState::Ok)
                 {
                     stage.detail += "；读回确认已无第三方驱动包";
+                }
+
+                // 反方向的核对：包少了但设备树被弄花，照样算这步失败。
+                if (healthBefore >= 0)
+                {
+                    std::vector<std::string> samples;
+                    const int healthAfter = gates::countProblemDevices(after.devices, &samples);
+                    stage.lines.push_back(
+                        "删除后：带问题码设备 " + std::to_string(healthAfter) + " 个（前 " +
+                        std::to_string(healthBefore) + " 个）"
+                    );
+                    for (const std::string& sample : samples)
+                    {
+                        stage.lines.push_back("  问题设备：" + sample);
+                    }
+                    if (healthAfter > healthBefore)
+                    {
+                        stage.state = StageState::Failed;
+                        stage.detail += "；" + std::to_string(healthAfter - healthBefore) +
+                            " 个设备被删成带问题码，目标机会是坏的";
+                        failed = true;
+                    }
                 }
             }
             notify(stage);
@@ -1167,6 +1308,52 @@ std::string toJson(const Report& report)
     root["stages"] = std::move(stages);
     root["blockers"] = report.blockers;
     root["warnings"] = report.warnings;
+
+    // 工序 1/3/5/6/9 的等价实现：每条都把结论与动作行落盘。
+    const auto gatesJson = [](const gates::Result& result) {
+        json out;
+        out["ok"] = result.ok;
+        out["changed"] = result.changed;
+        out["verdict"] = result.verdict;
+        out["log"] = result.log;
+        out["warnings"] = result.warnings;
+        return out;
+    };
+    root["storageFix"] = gatesJson(report.storageFix);
+    root["acpiFix"] = gatesJson(report.acpiFix);
+
+    json filesJson;
+    filesJson["ok"] = report.sysprepFiles.ok;
+    filesJson["dir"] = report.sysprepFiles.dir;
+    filesJson["present"] = report.sysprepFiles.present;
+    filesJson["missing"] = report.sysprepFiles.missing;
+    filesJson["optionalMissing"] = report.sysprepFiles.optional;
+    filesJson["written"] = report.sysprepFiles.written;
+    filesJson["log"] = report.sysprepFiles.log;
+    filesJson["verdict"] = report.sysprepFiles.verdict;
+    root["sysprepFiles"] = std::move(filesJson);
+
+    json dllcache;
+    dllcache["ok"] = report.dllCache.ok;
+    dllcache["changed"] = report.dllCache.changed;
+    dllcache["path"] = report.dllCache.path;
+    dllcache["existed"] = report.dllCache.existed;
+    dllcache["removedFiles"] = report.dllCache.removedFiles;
+    dllcache["removedBytes"] = report.dllCache.removedBytes;
+    dllcache["keptFiles"] = report.dllCache.keptFiles;
+    dllcache["verdict"] = report.dllCache.verdict;
+    root["dllCache"] = std::move(dllcache);
+
+    json hal;
+    hal["ok"] = report.halAudit.ok;
+    hal["acpiHalKey"] = report.halAudit.acpiHalKey;
+    hal["rootAcpiHalKey"] = report.halAudit.rootAcpiHalKey;
+    hal["halImagePath"] = report.halAudit.halImagePath;
+    hal["halDesc"] = report.halAudit.halDesc;
+    hal["problemDevices"] = report.halAudit.problemDevices;
+    hal["problemSample"] = report.halAudit.problemSample;
+    hal["verdict"] = report.halAudit.verdict;
+    root["halAudit"] = std::move(hal);
 
     root["prepareApplied"] = report.prepareResult.applied;
     root["prepareFailed"] = report.prepareResult.failed;

@@ -1,0 +1,358 @@
+// 工序 1 / 3 / 5 / 6 / 9 的等价实现（core/gates + core/sysprep_files）
+//
+// 测试目标与产品一样是 asInvoker：CI 上不提权也能跑。
+// 所以这里只测三样东西：
+//   1. 纯函数（CDD 计划、问题设备计数、Sysprep.inf 正文）
+//   2. 只动临时目录的动作（清 dllcache、封装文件就位）
+//   3. 只读的现场核对（HAL 审计）
+// 写 HKLM 的那两条（applyStorageStandard / applyAcpiStandard）不在这里跑 ——
+// 它们要提权，实机取证在 §11.19 有记录。
+
+#include <doctest/doctest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "core/gates.hpp"
+#include "core/sysprep_files.hpp"
+
+using namespace osp;
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path makeTempDir(const std::string& name)
+{
+    const fs::path dir = fs::temp_directory_path() / name;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+void writeFile(const fs::path& path, const std::string& content)
+{
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+std::string toUtf8Path(const fs::path& path)
+{
+    const std::u8string u8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+drvinv::Device makeDevice(const std::string& instanceId, const std::string& className, int problem)
+{
+    drvinv::Device device;
+    device.instanceId = instanceId;
+    device.className = className;
+    device.problem = problem;
+    return device;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- 工序 1 / 3
+
+TEST_CASE("gates: CDD 计划只补缺失的，已存在的一律不覆盖")
+{
+    const std::vector<gates::CddEntry> wanted = {
+        {"pci#cc_0106", "storahci", "HDC", "{guid-a}"},
+        {"pci#cc_0108", "stornvme", "SCSIAdapter", "{guid-b}"},
+    };
+
+    // 三种情形一次摆齐：缺、已对、服务不同。
+    const auto existing = [](const std::string& id) -> std::string {
+        if (id == "pci#cc_0106")
+        {
+            return "iaStorA"; // 厂商驱动，不许覆盖
+        }
+        if (id == "pci#cc_0108")
+        {
+            return "stornvme"; // 已经对，不用动
+        }
+        return std::string();
+    };
+
+    const gates::CddPlan plan = gates::planCdd(wanted, existing);
+    CHECK(plan.add.empty());
+    REQUIRE(plan.conflicts.size() == 1);
+    CHECK(plan.conflicts[0] == "pci#cc_0106");
+    REQUIRE(plan.alreadyOk.size() == 1);
+    CHECK(plan.alreadyOk[0] == "pci#cc_0108");
+}
+
+TEST_CASE("gates: CDD 计划对空注册表要求两条都建")
+{
+    const gates::CddPlan plan = gates::planCdd(
+        {{"pci#cc_0106", "storahci", "HDC", "{guid-a}"},
+         {"pci#cc_0108", "stornvme", "SCSIAdapter", "{guid-b}"}},
+        [](const std::string&) {
+            return std::string();
+        }
+    );
+    REQUIRE(plan.add.size() == 2);
+    CHECK(plan.add[0].service == "storahci");
+    CHECK(plan.add[1].service == "stornvme");
+    CHECK(plan.alreadyOk.empty());
+    CHECK(plan.conflicts.empty());
+}
+
+TEST_CASE("gates: 标准存储条目必须是 AHCI 与 NVMe 两条，字段一个都不许空")
+{
+    const std::vector<gates::CddEntry> entries = gates::standardStorageEntries();
+    REQUIRE(entries.size() == 2);
+
+    const auto has = [&entries](const std::string& service) {
+        for (const gates::CddEntry& entry : entries)
+        {
+            if (entry.service == service)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(has("storahci")); // AHCI
+    CHECK(has("stornvme")); // NVMe
+
+    for (const gates::CddEntry& entry : entries)
+    {
+        INFO("entry id = " << entry.id);
+        CHECK(entry.id.rfind("pci#cc_", 0) == 0);
+        CHECK_FALSE(entry.className.empty());
+        // ClassGUID 必须是带花括号的 GUID，否则 PnP 不认
+        CHECK(entry.classGuid.front() == '{');
+        CHECK(entry.classGuid.back() == '}');
+    }
+}
+
+TEST_CASE("gates: ACPI 兜底条目指向 acpi，ID 是 pnp0a03")
+{
+    const std::vector<gates::CddEntry> entries = gates::acpiEntries();
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].id == "acpi#*pnp0a03");
+    CHECK(entries[0].service == "acpi");
+    CHECK(entries[0].className == "System");
+}
+
+TEST_CASE("gates: NT5 的 Sysprep.inf 两行必须是 sysprep 认的键名")
+{
+    const std::vector<std::string> lines = gates::sysprepInfHalLines();
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] == "UpdateHAL=*");
+    CHECK(lines[1].rfind("UpdateUPHAL=", 0) == 0);
+}
+
+// ---------------------------------------------------------------- 工序 2 的判定层
+
+TEST_CASE("gates: 问题设备计数只数带问题码的，并给出前几条样本")
+{
+    const std::vector<drvinv::Device> devices = {
+        makeDevice("PCI\\A", "Display", 0),
+        makeDevice("PCI\\B", "Net", 28), // CM_PROB_FAILED_INSTALL
+        makeDevice("ACPI\\C", "System", 0),
+        makeDevice("USB\\D", "USB", 10),
+    };
+    std::vector<std::string> sample;
+    CHECK(gates::countProblemDevices(devices, &sample) == 2);
+    REQUIRE(sample.size() == 2);
+    CHECK(sample[0].find("PCI\\B") != std::string::npos);
+    CHECK(sample[0].find("28") != std::string::npos);
+    CHECK(sample[1].find("USB\\D") != std::string::npos);
+
+    // 全正常时必须返回 0，样本为空 —— 否则「删完没问题」会被误报成失败
+    const std::vector<drvinv::Device> clean = {makeDevice("PCI\\A", "Display", 0)};
+    std::vector<std::string> empty;
+    CHECK(gates::countProblemDevices(clean, &empty) == 0);
+    CHECK(empty.empty());
+}
+
+// ---------------------------------------------------------------- 工序 6
+
+TEST_CASE("gates: dllcache 不存在时给出组件存储的账，不假装清过了")
+{
+    const fs::path root = makeTempDir("osp-gates-nodllcache");
+    const gates::DllCacheOutcome outcome = gates::clearDllCache(toUtf8Path(root), true);
+    CHECK_FALSE(outcome.existed);
+    CHECK_FALSE(outcome.changed);
+    CHECK(outcome.ok);
+    CHECK(outcome.removedFiles == 0);
+    CHECK(outcome.verdict.find("WinSxS") != std::string::npos);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("gates: dllcache 存在但没开 --allow-risky-steps 时一个文件都不动")
+{
+    const fs::path root = makeTempDir("osp-gates-dllcache-keep");
+    const fs::path dllcache = root / L"System32" / L"dllcache";
+    writeFile(dllcache / L"a.dll", "aaaa");
+    writeFile(dllcache / L"sub" / L"b.dll", "bbbbbb");
+
+    const gates::DllCacheOutcome outcome = gates::clearDllCache(toUtf8Path(root), false);
+    CHECK(outcome.existed);
+    CHECK_FALSE(outcome.changed);
+    CHECK(outcome.removedFiles == 0);
+
+    int remaining = 0;
+    for (auto it = fs::recursive_directory_iterator(dllcache); it != fs::recursive_directory_iterator(); ++it)
+    {
+        if (it->is_regular_file())
+        {
+            ++remaining;
+        }
+    }
+    CHECK(remaining == 2);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("gates: 允许清理时删文件、留目录，字节数要对得上")
+{
+    const fs::path root = makeTempDir("osp-gates-dllcache-clear");
+    const fs::path dllcache = root / L"System32" / L"dllcache";
+    writeFile(dllcache / L"a.dll", "aaaa");            // 4 字节
+    writeFile(dllcache / L"sub" / L"b.dll", "bbbbbb"); // 6 字节
+
+    const gates::DllCacheOutcome outcome = gates::clearDllCache(toUtf8Path(root), true);
+    CHECK(outcome.existed);
+    CHECK(outcome.changed);
+    CHECK(outcome.removedFiles == 2);
+    CHECK(outcome.removedBytes == 10);
+    CHECK(outcome.keptFiles == 0);
+    // 目录本身必须还在：SC 清的是内容，删目录会让某些系统还原流程找不到落点
+    CHECK(fs::is_directory(dllcache));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// ---------------------------------------------------------------- 工序 5
+
+TEST_CASE("sysprep_files: NT5 的 Sysprep.inf 节名与键名必须对，HAL 行要并进去")
+{
+    const std::string inf = sysprep_files::buildSysprepInf(gates::sysprepInfHalLines());
+    CHECK(inf.find("[Unattended]") != std::string::npos);
+    CHECK(inf.find("[GuiUnattended]") != std::string::npos);
+    CHECK(inf.find("[Sysprep]") != std::string::npos);
+    CHECK(inf.find("[SysprepMassStorage]") != std::string::npos);
+    // BuildMassStorageSection 是「不用再手改 IDE 模式」的那把开关
+    CHECK(inf.find("BuildMassStorageSection=Yes") != std::string::npos);
+    CHECK(inf.find("UpdateHAL=*") != std::string::npos);
+    CHECK(inf.find("UpdateUPHAL=") != std::string::npos);
+    // 行尾必须是 CRLF：XP/2003 的 sysprep 对 LF-only 的 INF 会读漏行
+    CHECK(inf.find("\r\n") != std::string::npos);
+}
+
+TEST_CASE("sysprep_files: 组件齐了就位时把应答文件随映像落一份并读回")
+{
+    const fs::path root = makeTempDir("osp-files-ok");
+    const fs::path dir = root / L"System32" / L"sysprep";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    writeFile(dir / L"sysprep.exe", "stub");
+
+    sysprep_files::Options options;
+    options.systemRoot = toUtf8Path(root);
+    options.unattendXml = "<unattend>hello</unattend>";
+    const sysprep_files::Result result = sysprep_files::stage(options);
+
+    CHECK(result.ok);
+    CHECK(result.missing.empty());
+    CHECK(result.dir.find("sysprep") != std::string::npos);
+    REQUIRE(result.written.size() == 1);
+    CHECK(result.written[0].find("OsptSysprep.xml") != std::string::npos);
+    CHECK(fs::file_size(dir / L"OsptSysprep.xml") == options.unattendXml.size());
+    // NT6 不许写 Sysprep.inf：写了也不生效，只会误导人
+    CHECK_FALSE(fs::exists(dir / L"Sysprep.inf"));
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("sysprep_files: 缺 sysprep.exe 时这一步就失败，不等工序 8 才炸")
+{
+    const fs::path root = makeTempDir("osp-files-missing");
+    sysprep_files::Options options;
+    options.systemRoot = toUtf8Path(root);
+    const sysprep_files::Result result = sysprep_files::stage(options);
+
+    CHECK_FALSE(result.ok);
+    REQUIRE(result.missing.size() == 1);
+    CHECK(result.missing[0] == "sysprep.exe");
+    CHECK(result.verdict.find("sysprep.exe") != std::string::npos);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("sysprep_files: NT5 分支要自备 setupcl.exe，缺了说清是本工具不分发")
+{
+    const fs::path root = makeTempDir("osp-files-nt5-missing");
+    const fs::path dir = root / L"System32" / L"sysprep";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    writeFile(dir / L"sysprep.exe", "stub");
+
+    sysprep_files::Options options;
+    options.systemRoot = toUtf8Path(root);
+    options.nt5 = true;
+    const sysprep_files::Result result = sysprep_files::stage(options);
+
+    CHECK_FALSE(result.ok);
+    REQUIRE(result.missing.size() == 1);
+    CHECK(result.missing[0] == "setupcl.exe");
+    CHECK(result.verdict.find("不分发") != std::string::npos);
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("sysprep_files: NT5 组件齐了就写 Sysprep.inf，且带工序 3 给的 HAL 行")
+{
+    const fs::path root = makeTempDir("osp-files-nt5-ok");
+    const fs::path dir = root / L"System32" / L"sysprep";
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    writeFile(dir / L"sysprep.exe", "stub");
+    writeFile(dir / L"setupcl.exe", "stub");
+
+    sysprep_files::Options options;
+    options.systemRoot = toUtf8Path(root);
+    options.unattendXml = "<unattend/>";
+    options.nt5 = true;
+    options.infHalLines = gates::sysprepInfHalLines();
+    const sysprep_files::Result result = sysprep_files::stage(options);
+
+    CHECK(result.ok);
+    CHECK(result.written.size() == 2);
+
+    std::ifstream in(dir / L"Sysprep.inf", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("UpdateHAL=*") != std::string::npos);
+    CHECK(text.find("[SysprepMassStorage]") != std::string::npos);
+
+    fs::remove_all(root, ec);
+}
+
+// ---------------------------------------------------------------- 工序 9
+
+TEST_CASE("gates: 封装后核对 HAL —— ACPI 键在、设备树能数出问题码")
+{
+    const gates::HalAudit audit = gates::auditHal(std::string());
+    // 任何还在跑的 NT6 系统都有 ACPI HAL；两个键都缺说明这台机器不是 ACPI 系统
+    const bool halPresent = audit.acpiHalKey || audit.rootAcpiHalKey;
+    CHECK(halPresent);
+    CHECK(audit.ok == halPresent);
+    CHECK(audit.problemDevices >= 0);
+    CHECK(audit.verdict.find("HAL") != std::string::npos);
+    // 结论里必须写清「不删键」，否则读者会以为我们偷偷改了注册表
+    CHECK(audit.verdict.find("不删") != std::string::npos);
+}

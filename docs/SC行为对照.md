@@ -117,15 +117,15 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 
 | # | SC 工序 | OpenSysprep 落点 | 状态 |
 |---|---|---|---|
-| 1 | 改 IDE 控制器 | — | ⬜ |
-| 2 | 卸载本机驱动 | `core/drvinv`（SetupAPI 枚举 + 驱动键 InfPath）+ `core/prepare` | ✅ 按 HWID 归包，三条安全规则，Win7/Win8+ 两种语法 |
-| 3 | 改电源模式 | — | ⬜ |
+| 1 | 改 IDE 控制器 | `core/gates`（`applyStorageStandard`：临界设备库补 `pci#cc_0106`→storahci、`pci#cc_0108`→stornvme） | ✅ 机制等价：不改当前控制器，只给目标机留标准控制器兜底（见 §11.19） |
+| 2 | 卸载本机驱动 | `core/drvinv`（SetupAPI 枚举 + 驱动键 InfPath + 问题码）+ `core/prepare` | ✅ 按 HWID 归包，三条安全规则，Win7/Win8+ 两种语法；删前记账、删后两个方向核对（见 §11.19） |
+| 3 | 改电源模式 | `core/gates`（`applyAcpiStandard`：补 `acpi#*pnp0a03`→acpi；NT5 写 `UpdateHAL`/`UpdateUPHAL`） | ✅ 机制等价：NT6 的 HAL 由 ACPI 提供，只保证它在引导期加载（见 §11.19） |
 | 4 | 写应答文件 | `core/unattend`（712 行）、`ospt --gen-unattend` | ✅ |
-| 5 | 写封装文件 | `core/sysprep` 仅算命令与 4 步计划 | 🟡 未落 sysprep 目录/ScSysprep.xml |
-| 6 | 清 DllCache | — | ⬜ |
+| 5 | 写封装文件 | `core/sysprep_files`（组件核对 + 应答文件随映像落 `System32\sysprep` + NT5 `Sysprep.inf`） | ✅ 文件落盘并读回；缺组件在这一步就失败（见 §11.19） |
+| 6 | 清 DllCache | `core/gates`（`clearDllCache`：存在且开 `--allow-risky-steps` 才清，否则报组件存储的账） | ✅ 见 §11.19 |
 | 7 | 系统配置 | `core/prepare`（3379 行，registry/command/move/copy/createDir）+ `core/tweaks` | ✅ |
 | 8 | 执行 sysprep | `core/sysprep`（`run()` 调 sysprep.exe，按 `Sysprep_succeeded.tag` 判成败；遗留 tag 先删、耗时与 setupact.log 一并取证，见 §11.12） | ✅ 2026-12-06 实测 generalize：退出码 0、105 秒、tag 生成 |
-| 9 | 处理 HAL | — | ⬜ |
+| 9 | 处理 HAL | `core/gates`（`auditHal`：封装后核对 HAL 与设备树，一个键都不删） | ✅ 机制等价：删键实测伤系统，改成核对（见 §11.19） |
 | 10 | 加载 SRS | `core/srsinject`（1399 行，模式 A/B）、`ospt --inject-drivers` | ✅ |
 | 11 | 调整系统驱动 | `core/drvpack`（在线注入）+ `core/srsinject` 的解析 | ✅ |
 | 12 | 加载部署组件 | `core/runtime/deploy_install`（铺 osptd + 计划 + 启动器）+ `deploy_register`（登录登记）+ `core/deploy`（跑 runplan） | ✅ 8 文件铺设 + 真跑校验 + 登录登记；SC 那套组件逐件对照见 §11.13 |
@@ -155,7 +155,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | 项 | 现状 | 新证据 |
 |---|---|---|
 | `Cb_Skipoobe`（跳过 OOBE） | `core/unattend` 有 `<SkipMachineOOBE>` | `[S]` 确认 SC 同时写 `<SkipUserOOBE>` 和 `<HideWirelessSetupInOOBE>` |
-| `Cb_Dllcache` | ⬜ | `[S]` `[Sysprep.ClearDllcache]` 是独立工序 6，不是优化项 |
+| `Cb_Dllcache` | `core/gates` 的工序 6（目录不存在时报组件存储的账，见 §11.19） | `[S]` `[Sysprep.ClearDllcache]` 是独立工序 6，不是优化项 |
 | `Cb_ResolutionSos`（黑屏急救） | ⬜ | `[S]` 实现为 `ScRestart` 之外的一个独立 exe + 桌面 `.lnk`，热键 `CTRL+F11` |
 
 ---
@@ -594,6 +594,8 @@ sysprep 一成功，`vmrun` 的 guest 操作全部失效（`Error: 未知错误`
 > 预置数据在 `StateRepository-*.srd` 里。
 
 ### 11.5 闸门工序（1/3/6/9）逐条实测：SC 那四步在 Win10 上还成不成立
+
+> 这一节只回答「需不需要」。**那我们做了什么**、动作与实机读回在哪，见 §11.19。
 
 SC 的工序 1/3/6/9 全部是 XP/2003 时代的动作。以前我们在工序表里只写
 「高风险改写，默认不执行」—— 既没说为什么，也没说这台机器到底需不需要。
@@ -1706,3 +1708,140 @@ HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE 导出文件：前后完全�
 > 顺带一条对「不做」的修正：之前把 ScClosebox 归到「把用户挡在系统外面」是**读错了**。
 > 它的真实作用是「部署/重启时把系统弹出的对话框关掉」，SC 自己也是用一个复选框
 > `Cb_CloseRestartbox` 让用户选的。所以它该做，只是该以「强制关闭」这种更干净的形式做。
+
+### 11.19 工序 1/3/5/6/9 的等价实现：把「判定」变成「动作 + 读回」
+
+`§11.5` 回答的是「SC 那四步在这台机器上还成不成立」，结论是 1/3 不适用、6 无事可做、
+9 不该做。但判定只说明**为什么不做**，说明不了**那我们做了什么**——工序表里这五格
+（含 5「写封装文件」）长期只有「跳过」两个字，用户看不出工具替 SC 承担了哪部分。
+
+这一轮把五步各自的**目的**翻成 NT6 的做法，每步都有真动作、读回与一句话结论。
+落点是新模块 `core/gates`（1/3/6/9）与 `core/sysprep_files`（5），
+外加一个能单独跑的取证入口 `ospt --stage-check`。
+
+#### 五步的对应关系
+
+| 工序 | SC 的原动作 | 目的 | 我们的等价物 | 落点 |
+|---:|---|---|---|---|
+| 1 | 用 `Schdc.inf` / `mshdc.inf` 把 IDE 控制器切到标准双通道 | 映像换台机器还能起来 | 给临界设备库补标准存储控制器兜底：`pci#cc_0106`→`storahci`、`pci#cc_0108`→`stornvme` | `gates::applyStorageStandard` |
+| 3 | 用 `dtecthal.inf` 把 HAL 换成 Standard PC | 目标机重新识别电源/HAL | 补 `acpi#*pnp0a03`→`acpi` 的引导期兜底；NT5 另给 `Sysprep.inf` 写 `UpdateHAL` / `UpdateUPHAL` | `gates::applyAcpiStandard` |
+| 5 | 解内嵌的 sysprep 组件写进 `System32\sysprep`（失败打 `Error:File extraction failed!`） | 封装文件就位 | 核对系统自带的组件（NT6 只要 `sysprep.exe`，NT5 要 `setupcl.exe`），把应答文件随映像落一份，NT5 补写 `Sysprep.inf` | `sysprep_files::stage` |
+| 6 | 清空 `System32\dllcache` | 让部署阶段重新落文件 | 目录真存在（XP/2003）且开了 `--allow-risky-steps` 才清；不存在就报组件存储的账（`WinSxS\Backup` / `servicing\Packages` / `DriverStore`），**不动 WinSxS** | `gates::clearDllCache` |
+| 9 | `reg delete Enum\{ACPI,PCI}_HAL /f` 四组 × 四控制集 | 让目标机重建硬件抽象层 | 一个键都不删；改成封装**之后**核对：HAL 仍由 ACPI 提供、`Enum\*_HAL` 在、设备树的问题码没有增加 | `gates::auditHal` |
+
+三条硬规矩，全是踩出来的：
+
+1. **只增不覆盖**。CDD 条目已存在但 `Service` 不同，一律不动并记一条冲突。
+   覆盖它等于把当前这台机器在下次引导时换成一个没装的驱动 —— 正是 `0x7B`。
+2. **写一个、读回一个**。注册表写成功不等于生效（32 位进程还会被 WOW64 重定向），
+   读回不一致就记失败，不记「已写入」。
+3. **不删注册表键**。工序 9 只核对。删除路径在模块里根本不存在，
+   免得以后有人「顺手补上」。
+
+#### 工序 2 补的是判定层，不是动作层
+
+动作（按 HWID 归包 → `pnputil` 删包）在 §11.11 就有了。缺的是**删完怎么知道没删坏**：
+
+- 删之前先给设备树拍一张照：在用设备数 + 带问题码（`CM_PROB_*`）的设备数。
+- 删之后再拍一次，两个方向一起核对：包必须真的少了（原来的读回），
+  设备树的问题码**不许变多**（新加的）。后者一多就判这一步失败 ——
+  目标机上一台设备变「黄色感叹号」，封出来的映像就是坏的，
+  而 `pnputil` 的退出码可能是 0。
+
+`drvinv::Device` 因此多了一个 `problem` 字段，由 `CM_Get_DevNode_Status` 填。
+
+#### 单测：15 例，都不需要管理员
+
+| 用例 | 钉住什么 |
+|---|---|
+| CDD 计划三态 | 缺失 → 建；一致 → 不动；服务不同 → 冲突且不写 |
+| 标准存储条目 | 必须正好 AHCI + NVMe 两条，ID 前缀 `pci#cc_`、GUID 带花括号 |
+| ACPI 条目 | `acpi#*pnp0a03` → `acpi` |
+| NT5 两行 | `UpdateHAL=*` 与 `UpdateUPHAL=…` 的键名逐字 |
+| 问题设备计数 | 只数 `problem!=0`，样本最多 10 条；全正常时返回 0 |
+| dllcache 不存在 | `existed=false`，结论里必须出现 WinSxS 的账 |
+| dllcache 存在但没开开关 | 文件一个不动 |
+| dllcache 真清 | 删 2 个文件、10 字节、目录保留 |
+| `Sysprep.inf` 正文 | 四个节名 + `BuildMassStorageSection=Yes` + HAL 行 + CRLF |
+| 工序 5 就位 | 应答文件落盘且读回大小一致；NT6 不许写 `Sysprep.inf` |
+| 工序 5 缺组件 | 缺 `sysprep.exe` 就失败，不等工序 8 才炸 |
+| NT5 缺 `setupcl.exe` | 说明「本工具不分发微软文件」 |
+| NT5 齐 | 写 `Sysprep.inf` 且带 `UpdateHAL=*` |
+| HAL 审计 | ACPI 键在、`ok == 键在`、结论里写明「不删」 |
+
+写 HKLM 的那两条（`applyStorageStandard` / `applyAcpiStandard`）在单测里走
+`gates::memoryCddStore()`：临界设备库抽成 `CddStore`（一个 `existing`、一个 `write`），
+产品传真注册表，测试传内存表。不这么抽，测试目标就得提权往 `HKLM\SYSTEM` 写东西 ——
+而 `tests/unit/CMakeLists.txt` 明确钉了 asInvoker，CI 的非提权步骤会直接红。
+
+同理，工序 5 在单测里跑在 `options.equivalentSystemRoot` 指向的临时目录，
+不会往真实的 `System32\sysprep` 落文件。
+
+#### 实机记录（2026-12-07，Win10 Education 22H2 x64 客机，`clean-mother`）
+
+只读预览（`ospt --stage-check`，dev 账号，不提权）：
+
+```
+[1] 工序 1 改 IDE 控制器 → 标准存储控制器兜底
+  需新建 2 条 / 已就位 0 条 / 冲突 0 条
+  待建 pci#cc_0106 → storahci
+  待建 pci#cc_0108 → stornvme
+[2] 工序 3 改电源模式 → ACPI 引导期兜底
+  需新建 1 条 / 已就位 0 条 / 冲突 0 条
+[3] 工序 5 写封装文件 → 组件核对 + 应答文件随映像
+  系统版本：10.0 build 19045 (SP 0) Windows 10 Education，NT6分支
+  必需组件：sysprep.exe / 可选组件：setuppcl.exe
+[4] 工序 6 清 DllCache → 存在才清，否则报组件存储的账
+  本机没有 dllcache 目录（Vista 起由组件存储承担）；WinSxS\Backup 2122 个文件、
+  servicing\Packages 2520 个包、DriverStore 672 个仓库，未改动
+[5] 工序 9 处理硬件抽象层 → 只核对，不删键
+  HAL 完好：@hal.inf,%acpi_amd64.devicedesc%;ACPI x64-based PC；带问题码设备 0 个
+  设备树：174 个在用设备，其中带问题码 0 个
+RESULT: OK
+```
+
+真写（SYSTEM 计划任务跑 `--stage-check --execute`）：
+
+```
+[1] 存储控制器兜底：新建 2 条、已有 0 条、冲突未动 0 条
+  启动盘设备实例: SCSI\Disk&Ven_NVMe&Prod_VMware_Virtual_N\5&25a13950&0&000000
+  控制器驱动: stornvme / Standard NVM Express Controller
+  当前启动盘存储控制器：stornvme（已是微软标准驱动）
+  写入 pci#cc_0106 → storahci（读回一致）
+  写入 pci#cc_0108 → stornvme（读回一致）
+[2] ACPI 引导期兜底：新建 1 条、已有 0 条、冲突未动 0 条
+  写入 acpi#*pnp0a03 → acpi（读回一致）
+[5] HAL 完好：… 带问题码设备 0 个（不删任何 HAL 键）
+RESULT: OK
+```
+
+`reg query` 读回（三个键都在，值正确）：
+
+```
+CriticalDeviceDatabase\pci#cc_0106     Service=storahci   ClassName=HDC
+CriticalDeviceDatabase\pci#cc_0108     Service=stornvme   ClassName=SCSIAdapter
+CriticalDeviceDatabase\acpi#*pnp0a03   Service=acpi       ClassName=System
+```
+
+**重启之后**（`LastBootUpTime = 2026-12-07 00:33:16`）：
+
+```
+[1] 需新建 0 条 / 已就位 2 条 / 冲突 0 条
+[2] 需新建 0 条 / 已就位 1 条 / 冲突 0 条
+--execute 再跑一遍：条目已存在且指向同一个服务，不动
+```
+
+三件事同时被证实：条目落盘了、**带这三条条目能正常引导**、再跑一遍是幂等的。
+`--stage-check` 传 `--unattend <文件>` 时工序 5 会把应答文件写进
+`System32\sysprep\OsptSysprep.xml` 并读回大小；不传就只核对组件。
+
+#### 一处仍然要说清的边界
+
+工序 1 的等价物**不是**「把当前控制器换成标准模式」。NVMe / AHCI 上的启动盘
+已经由微软标准驱动接管，硬切只会丢盘（§11.5 第一行）。我们做的是给**目标机**
+留后路：缺哪条兜底就补哪条。所以这台机器上它报「已是标准驱动」却不因此跳过 ——
+补条目这件事本来就与当前驱动无关。
+
+> 顺带一条 UI 之外的收获：`--stage-check` 让这五步可以在**不执行 sysprep**的前提下
+> 单独取证。以前每次验证都要把母盘封掉、重启、回滚（一次 105 秒 + 一轮重启），
+> 现在一两秒就能看到结论。

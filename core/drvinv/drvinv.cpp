@@ -4,6 +4,7 @@
 #include "core/win7.hpp"
 
 #include <windows.h>
+#include <cfgmgr32.h>
 #include <devguid.h>
 #include <setupapi.h>
 
@@ -353,6 +354,16 @@ Inventory inventory()
         if (device.driverDesc.empty())
         {
             device.driverDesc = stringProperty(set, info, SPDRP_DEVICEDESC);
+        }
+        // 问题码：设备管理器里那个黄色感叹号。删驱动包最容易造成的后果就是
+        // 某个设备的驱动被删而系统又找不到替代品，这里先记下来，删完再比一次。
+        {
+            ULONG status = 0;
+            ULONG problem = 0;
+            if (::CM_Get_DevNode_Status(&status, &problem, info.DevInst, 0) == CR_SUCCESS)
+            {
+                device.problem = static_cast<int>(problem);
+            }
         }
         result.devices.push_back(std::move(device));
     }

@@ -6,6 +6,7 @@
 #include <doctest/doctest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -44,15 +45,33 @@ sysinfo::Check makeCheck(const std::string& id, const std::string& severity, boo
 }
 
 // 干净体检：一条 critical 都没有
+// 工序 1/3 的临界设备库：单测一律用内存表。
+// 不注入的话每跑一次测试都要提权往 HKLM\SYSTEM 写，CI 上直接跑不起来。
+const gates::CddStore& cddStoreForTests()
+{
+    static std::map<std::string, std::string> values;
+    static const gates::CddStore store = gates::memoryCddStore(&values);
+    values.clear();
+    return store;
+}
+
+std::string fakeSystemRoot();
+
 pipeline::Options cleanOptions()
 {
     pipeline::Options options;
+    options.cddStore = &cddStoreForTests();
     options.hasInjectedChecks = true;
     options.injectedChecks.push_back(makeCheck("setup-state", "info", false));
     options.injectedChecks.push_back(makeCheck("disk-space", "warning", false));
     // 默认 Config 的计算机名是空的，应答文件会因「计算机名不能为空」而生成失败 ——
     // 那是正确的拦截，但这里要测的是别的路径，所以给一个合法名字。
     options.cfg.systemInfo.computerName = "OSPT-TEST";
+    // 启动菜单超时默认会产出一条 bcdedit 动作，而 bcdedit 要管理员。
+    // 测试目标是 asInvoker（见 tests/unit/CMakeLists.txt），非提权会话里跑，
+    // 于是工序 7 会有一条「动作失败」把后面的工序全带成「前序失败」。
+    // 这里关掉它：工序 7 自己的行为由 test_prepare.cpp 覆盖。
+    options.cfg.systemInfo.bootMenuTimeoutSec = 0;
     options.cfg.systemInfo.computerNameMode = "fixed";
     // 工序 12 默认关闭：单测跑在开发机上，不该往真实的 System32\osp 里铺东西。
     // 工序 12 自己的行为由 test_deploy_install.cpp 用临时根目录覆盖。
@@ -64,7 +83,27 @@ pipeline::Options cleanOptions()
     // 工序 2 的设备表注入成空的：否则它会用 SetupAPI 现场枚举开发机的真实设备，
     // 「有没有第三方驱动包可删」就随跑测试那台机器的硬件变化了。
     options.hasInjectedDevices2 = true;
+    // 工序 5 会往 <根>\System32\sysprep 落文件。指到临时目录，并先摆一个假的
+    // sysprep.exe 进去 —— 否则测试要么去写真实的 System32（没权限就红），
+    // 要么因为缺组件把工序 5 判失败，把后面的 8/9/10 全带成「前序失败」。
+    const std::string root = fakeSystemRoot();
+    options.equivalentSystemRoot = root;
     return options;
+}
+
+std::string fakeSystemRoot()
+{
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "osp_pipeline_root";
+    const std::filesystem::path dir = root / "System32" / "sysprep";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path exe = dir / "sysprep.exe";
+    if (!std::filesystem::exists(exe, ec))
+    {
+        std::ofstream out(exe, std::ios::binary | std::ios::trunc);
+        out << "stub";
+    }
+    return pathUtf8(root);
 }
 
 const pipeline::Stage* stageOf(const pipeline::Report& report, const std::string& id)
@@ -97,21 +136,36 @@ TEST_CASE("工序表与 sysprep::sequence 一一对应，序号从 1 连续到 1
     }
 }
 
-TEST_CASE("四道高风险闸门永远是跳过，不会因为配置里勾了就跑")
+TEST_CASE("工序 1/3/9 已经挂上等价实现，不再是「永远跳过」")
 {
     pipeline::Options options = cleanOptions();
-    // 把相关字段全打开，模拟「用户在界面上勾满了」
-    options.cfg.sysprep.cleanDllCache = true;
-    options.cfg.sysprep.loadSrsDrivers = true;
-
     const pipeline::Report report = pipeline::plan(options);
-    for (const char* id : {"changeHdc", "changeStandardPc", "clearDllCache", "setHal"})
+
+    // 这三步现在的动作是「补 CDD 兜底条目 / 核对 HAL」—— 只增不改，默认就该跑。
+    for (const char* id : {"changeHdc", "changeStandardPc", "setHal"})
     {
         const pipeline::Stage* stage = stageOf(report, id);
         REQUIRE(stage != nullptr);
-        CHECK(stage->state == pipeline::StageState::Skipped);
-        CHECK_FALSE(stage->detail.empty());
+        INFO("stage id = " << id << ", state = " << pipeline::stageStateId(stage->state));
+        CHECK(stage->state == pipeline::StageState::Pending);
+        CHECK(stage->detail.size() > 20);
+        CHECK_FALSE(stage->lines.empty());
     }
+
+    // 工序 6 是本机条件下才做：dllcache 存在却没开 --allow-risky-steps 时必须跳过，
+    // 不许「报个 OK 假装清过」。存在与否按这台机器的真实状态断言。
+    const stepprobe::DllCacheProbe probe = stepprobe::dllCache();
+    const pipeline::Stage* dllcache = stageOf(report, "clearDllCache");
+    REQUIRE(dllcache != nullptr);
+    if (probe.exists)
+    {
+        CHECK(dllcache->state == pipeline::StageState::Skipped);
+    }
+    else
+    {
+        CHECK(dllcache->state == pipeline::StageState::Pending);
+    }
+    CHECK_FALSE(dllcache->detail.empty());
 }
 
 TEST_CASE("体检出现 critical 项时整条流程被拦下，一次都不许执行")
@@ -173,6 +227,8 @@ TEST_CASE("sysprep 起不来或没生成成功标记时，工序 8 判失败而�
 
     const pipeline::Stage* stage = stageOf(report, "runSysprep");
     REQUIRE(stage != nullptr);
+    INFO("runSysprep state = " << pipeline::stageStateId(stage->state) << ", detail = " << stage->detail);
+    INFO("report.error = " << report.error);
     CHECK(stage->state == pipeline::StageState::Failed);
     CHECK_FALSE(report.ok);
     CHECK_FALSE(report.sysprep.successTagExists);
@@ -193,10 +249,11 @@ TEST_CASE("sysprep 起不来或没生成成功标记时，工序 8 判失败而�
 
 TEST_CASE("这几步在本机不可执行时要写明理由，不能只写「跳过」")
 {
-    // 工序 5 确实没有等价实现；10/11 是「没配驱动包」；12 是「配置关了」。
+    // 10/11 是「没配驱动包」；12 是「配置关了」；工序 5 现在有等价实现，
+    // 只在缺 sysprep 组件时才会落到失败/跳过。
     // 三种原因都必须是具体的一句话，不许落到兜底文案。
     const pipeline::Report report = pipeline::plan(cleanOptions());
-    for (const char* id : {"decodeSysprep", "loadSrsDrivers", "loadMsDrivers", "addDeployFiles"})
+    for (const char* id : {"loadSrsDrivers", "loadMsDrivers", "addDeployFiles"})
     {
         const pipeline::Stage* stage = stageOf(report, id);
         REQUIRE(stage != nullptr);
@@ -297,19 +354,22 @@ TEST_CASE("应答文件生成不了就是硬阻塞，不许带着空的计算机
     CHECK(found);
 }
 
-TEST_CASE("闸门工序带现场取证：不再是「高风险，默认不执行」一句空话")
+TEST_CASE("闸门工序带现场取证：结论必须具体到这台机器，不能是一句空话")
 {
     const pipeline::Report report = pipeline::plan(cleanOptions());
     for (const char* id : {"changeHdc", "changeStandardPc", "clearDllCache", "setHal"})
     {
         const pipeline::Stage* stage = stageOf(report, id);
         REQUIRE(stage != nullptr);
-        CHECK(stage->state == pipeline::StageState::Skipped);
-        // 结论必须具体到这台机器（提到 NVMe / dtecthal / dllcache / Enum 之类的实测依据）
+        // 结论必须具体到这台机器（提到 NVMe / dtecthal / dllcache / Enum 之类的实测依据），
+        // 而且要说清「现代等价物是什么」，不许只写一句「高风险，默认不执行」。
         CHECK(stage->detail.size() > 20);
         CHECK(stage->detail != "高风险改写，默认不执行");
-        // 取证行必须带出来
-        CHECK_FALSE(stage->lines.empty());
+        // 1/3/6 的取证行必须带出来（工序 9 的证据来自 gates::auditHal，执行时才填）
+        if (std::string(id) != "setHal")
+        {
+            CHECK_FALSE(stage->lines.empty());
+        }
     }
 }
 
