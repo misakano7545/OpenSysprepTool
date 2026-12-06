@@ -479,7 +479,13 @@ Report plan(const Options& options)
     }
 
     // ---- 封装前设置
-    report.preparePlan = prepare::build(options.cfg, prepare::defaultOptions());
+    const prepare::Options prepareOptions = [&options] {
+        prepare::Options base = prepare::defaultOptions();
+        base.devices = options.injectedDevices2;
+        base.devicesInjected = options.hasInjectedDevices2;
+        return base;
+    }();
+    report.preparePlan = prepare::build(options.cfg, prepareOptions);
     for (const std::string& blocker : report.preparePlan.blockers)
     {
         report.blockers.push_back(blocker);
@@ -907,6 +913,21 @@ Report run(const Options& options, const ProgressFn& onStage)
             {
                 stage.state = StageState::Ok;
                 stage.detail = "执行 " + std::to_string(executed.applied) + " 条动作";
+            }
+
+            // 工序 2 的读回：删完之后再枚举一遍，确认第三方驱动包真的少了。
+            // SC 在同一位置打的是 RemoveDriver.ID / RemoveDriver.Count，我们是删除前后各数一次。
+            if (exec == Exec::Drivers && !options.hasInjectedDevices2)
+            {
+                const drvinv::Inventory after = drvinv::inventory();
+                stage.lines.push_back(
+                    "读回：本机第三方驱动包 " + std::to_string(after.packages.size()) + " 个、设备 " +
+                    std::to_string(after.presentDevices) + " 个"
+                );
+                if (after.packages.empty() && stage.state == StageState::Ok)
+                {
+                    stage.detail += "；读回确认已无第三方驱动包";
+                }
             }
             notify(stage);
             continue;

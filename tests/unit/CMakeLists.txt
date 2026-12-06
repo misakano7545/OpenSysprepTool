@@ -11,6 +11,7 @@ add_executable(osp_unit_tests
   test_dism.cpp
   test_srsinject.cpp
   test_drvpack.cpp
+  test_drvinv.cpp
   test_sysprep.cpp
   test_pipeline.cpp
   test_deploy_install.cpp

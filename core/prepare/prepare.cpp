@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/dism.hpp"
+#include "core/drvinv.hpp"
 #include "core/regio.hpp"
 #include "core/win7.hpp"
 
@@ -564,102 +565,65 @@ bool naturalLess(const std::string& left, const std::string& right)
     return left.size() < right.size();
 }
 
-// 第三方驱动包（pnputil 的「发布名称」就是 %SystemRoot%\INF\oem*.inf）
-struct DriverPackage
+std::string lowerAsciiName(std::string text)
 {
-    std::string publishedName; // oem12.inf
-    std::string originalName;  // 原始 inf 名（未知时为空）
-    std::string provider;
-    std::string className;
-    std::string version;
-};
-
-// 枚举非微软的第三方驱动包。
-//
-// 为什么解析 INF 而不解析 `pnputil /enum-drivers` 的输出：那个输出是**本地化**的，
-// 中文系统写着「发布名称:」、英文系统写着 "Published Name:"，CI 机器是 1252 的
-// 英文系统，靠标签匹配必然在某一侧失灵。oemNN.inf 的文件名与 [Version] 段里的
-// Provider/Class/DriverVer 是语言无关的，而且我们已经有 INI 解析器。
-std::vector<DriverPackage> enumerateThirdPartyDrivers(std::vector<std::string>& skipped)
-{
-    std::vector<DriverPackage> packages;
-    const std::string infDir =
-        joinPath(env("SystemRoot").empty() ? std::string("C:\\Windows") : env("SystemRoot"), "INF");
-
-    WIN32_FIND_DATAW data = {};
-    const std::wstring pattern = osp::win7::pathFromUtf8(joinPath(infDir, "oem*.inf")).wstring();
-    HANDLE handle = ::FindFirstFileW(pattern.c_str(), &data);
-    if (handle == INVALID_HANDLE_VALUE)
+    for (char& ch : text)
     {
-        return packages;
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
-    do
+    return text;
+}
+
+// 存储/引导类绝不能卸：删掉之后目标机直接起不来（0x7B 蓝屏）。
+// 这一类必须留给 sysprep 的 PnP 重新识别，不能为了「干净」把引导搭进去。
+bool neverUninstallClass(const std::string& className)
+{
+    static const char* const kNever[] = {
+        "SCSIAdapter",
+        "HDC",
+        "Volume",
+        "VolumeSnapshot",
+        "DiskDrive",
+        "CDROM",
+        "FloppyDisk",
+        "StorageVolume",
+        "USBSTOR", // U 盘类：参考机上插过的 U 盘驱动不带到目标机，但包本身留着更稳妥
+    };
+    for (const char* blocked : kNever)
     {
-        const std::string name = toUtf8(std::wstring(data.cFileName));
-        const osp::ini::Document document = osp::ini::loadFile(joinPath(infDir, name));
-        if (!document.ok)
+        if (className == blocked)
         {
-            continue; // INF 解析不出来就跳过，不阻断整份计划
+            return true;
         }
-        // INF 里的 Provider 常写成 %ManufacturerName%，真名在 [Strings] 段里。
-        // 不展开的话微软自家包也会显示成 %ManufacturerName%，靠它过滤 Microsoft 会失灵。
-        const auto expand = [&document](std::string text) {
-            const std::string::size_type begin = text.find('%');
-            const std::string::size_type end = text.rfind('%');
-            if (begin == std::string::npos || end == begin || end - begin < 2)
-            {
-                return text;
-            }
-            const std::string key = text.substr(begin + 1, end - begin - 1);
-            const std::string resolved = document.get("Strings", key);
-            return resolved.empty() ? text : resolved;
-        };
+    }
+    return false;
+}
 
-        DriverPackage package;
-        package.publishedName = name;
-        package.provider = expand(document.get("Version", "Provider"));
-        package.className = document.get("Version", "Class");
-        package.version = document.get("Version", "DriverVer");
-        // 微软自带的（in-box）包不卸：卸了会把系统驱动弄坏
-        if (package.provider.find("Microsoft") != std::string::npos)
-        {
-            continue;
-        }
-        // 存储控制器/磁盘类绝不能卸：删掉之后目标机直接起不来（0x7B 蓝屏）。
-        // 这一类必须留给 sysprep 的 PnP 重新识别，不能为了「干净」把引导搭进去。
-        static const char* const kNeverUninstall[] = {
-            "SCSIAdapter",
-            "HDC",
-            "Volume",
-            "DiskDrive",
-            "CDROM",
-            "FloppyDisk",
-            "StorageVolume",
-        };
-        bool storageClass = false;
-        for (const char* blocked : kNeverUninstall)
-        {
-            if (package.className == blocked)
-            {
-                storageClass = true;
-                break;
-            }
-        }
-        if (storageClass)
-        {
-            skipped.push_back(
-                package.publishedName + "（" + package.className + "，存储类，卸载会导致无法引导）"
-            );
-            continue;
-        }
-        packages.push_back(std::move(package));
-    } while (::FindNextFileW(handle, &data));
-    ::FindClose(handle);
+// Win8 起 pnputil 才有 /delete-driver … /uninstall /force；Win7/2008R2 只有 -f -d <inf>。
+bool pnputilSupportsDeleteDriver()
+{
+    const osp::win7::OsVersion version = osp::win7::osVersion();
+    return version.major > 6 || (version.major == 6 && version.minor >= 2);
+}
 
-    std::sort(packages.begin(), packages.end(), [](const DriverPackage& a, const DriverPackage& b) {
-        return naturalLess(a.publishedName, b.publishedName);
-    });
-    return packages;
+// 报告里那句话：类 + 设备数 + 前几条 HWID（对应 SC 的 RemoveDriver.ID / .Count 两行日志）。
+std::string describeDriverPackage(const drvinv::InfPackage& package)
+{
+    std::string out = package.className;
+    if (!package.version.empty())
+    {
+        out += " / " + package.version;
+    }
+    out += " / " + std::to_string(package.deviceCount) + " 个设备在用";
+    if (!package.hardwareIds.empty())
+    {
+        out += " / " + package.hardwareIds.front();
+        if (package.hardwareIds.size() > 1)
+        {
+            out += " 等 " + std::to_string(package.hardwareIds.size()) + " 条 HWID";
+        }
+    }
+    return out;
 }
 
 // 文件是否存在。用 GetFileAttributesW 而不是 std::filesystem::exists：
@@ -826,7 +790,16 @@ bool runCommand(const Action& action, ExecResult& result, std::string& error)
         return false;
     }
     result.log.push_back("执行  " + commandLine + "  → 退出码 " + std::to_string(code));
-    if (code != 0)
+    // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED，1641 = ERROR_SUCCESS_REBOOT_INITIATED：
+    // 都是 Windows 明确定义的「成功，只是需要重启」。实测 pnputil /delete-driver 在
+    // 设备还在用时会返回 3010 —— 包确实删掉了，但按「非 0 即失败」处理会让整份计划
+    // 中途停在第一个这样的动作上，后面的驱动包一个都不删（真实踩过）。
+    const bool rebootOnly = code == 3010 || code == 1641;
+    if (rebootOnly)
+    {
+        result.log.push_back("        " + std::to_string(code) + " = 成功，但需要重启");
+    }
+    else if (code != 0)
     {
         if (!action.tolerateNonZeroExit)
         {
@@ -2649,26 +2622,90 @@ Plan build(const config::Config& cfg, const Options& options)
     }
 
     // ---------------------------------------------------------- 卸载本机设备驱动（SC 的 Cb_Uninstalldriver）
-    // 目的：把「参考机」上装过的第三方驱动从映像里清掉，避免带到别的机器。
-    // 只列非微软的第三方驱动包，微软自带的一律不碰。
+    // 两件事分开看，缺一不可：
+    //   包表 —— %SystemRoot%\INF\oem*.inf 决定「本机装了哪些第三方驱动包」；
+    //   设备表 —— SetupAPI 按 HWID 枚举，决定「哪些包有设备在用」（SC 日志里的 Read Hwid / ID / Count）。
+    // 只按包删会漏判「有没有设备在用」，只按设备删会漏掉「装着但当下没设备的包」，
+    // 所以两边都取，删之前统一过一遍安全规则。
     if (cfg.sysprep.uninstallDrivers)
     {
-        std::vector<std::string> skippedDrivers;
-        std::vector<DriverPackage> packages = enumerateThirdPartyDrivers(skippedDrivers);
-        for (const std::string& skipped : skippedDrivers)
+        const drvinv::Inventory inv =
+            options.devicesInjected ? drvinv::groupOnly(options.devices) : drvinv::inventory();
+        if (!inv.ok)
         {
-            plan.warnings.push_back("卸载本机设备驱动：跳过 " + skipped);
+            plan.warnings.push_back("卸载本机设备驱动：枚举设备失败 —— " + inv.error);
         }
+
+        std::vector<drvinv::InfPackage> packages = drvinv::mergeWithInventory(
+            options.infPackagesInjected ? options.infPackages : drvinv::scanInfPackages(), inv
+        );
         if (packages.empty())
         {
-            plan.warnings.push_back("卸载本机设备驱动：没有枚举出第三方驱动包（可能 pnputil 不可用）");
+            plan.warnings.push_back(
+                "卸载本机设备驱动：%SystemRoot%\\INF 下没有 oem*.inf，本机没有第三方驱动包可删"
+            );
         }
-        for (const DriverPackage& package : packages)
+
+        // oem2.inf 排在 oem10.inf 前面：计划里的顺序要跟人在资源管理器里看到的一致
+        std::sort(
+            packages.begin(),
+            packages.end(),
+            [](const drvinv::InfPackage& a, const drvinv::InfPackage& b) {
+                return naturalLess(a.publishedName, b.publishedName);
+            }
+        );
+
+        const bool modern =
+            options.pnputilSyntax == 0 ? pnputilSupportsDeleteDriver() : options.pnputilSyntax == 1;
+
+        std::size_t planned = 0;
+        std::size_t devicesInPlay = 0;
+        for (drvinv::InfPackage& package : packages)
         {
             if (package.publishedName.empty())
             {
                 continue;
             }
+            // 微软自带的（in-box）包不卸：卸了会把系统驱动弄坏
+            if (package.provider.find("Microsoft") != std::string::npos)
+            {
+                continue;
+            }
+            if (neverUninstallClass(package.className))
+            {
+                plan.warnings.push_back(
+                    "卸载本机设备驱动：跳过 " + package.publishedName + "（" + package.className +
+                    "，存储/引导类，卸载会导致目标机无法启动）"
+                );
+                continue;
+            }
+
+            bool bootStart = package.bootStart;
+            if (!bootStart)
+            {
+                if (options.devicesInjected)
+                {
+                    bootStart = std::find(
+                                    options.bootStartPackages.begin(),
+                                    options.bootStartPackages.end(),
+                                    lowerAsciiName(package.publishedName)
+                                ) != options.bootStartPackages.end();
+                }
+                else
+                {
+                    bool known = false;
+                    bootStart = drvinv::bootStartOfInf(package.publishedName, known);
+                }
+            }
+            if (bootStart)
+            {
+                plan.warnings.push_back(
+                    "卸载本机设备驱动：跳过 " + package.publishedName +
+                    "（包内服务是 boot-start，删掉可能起不来）"
+                );
+                continue;
+            }
+
             Action action;
             action.kind = ActionKind::RunCommand;
             action.id = "sysprep.uninstallDriver." + package.publishedName;
@@ -2676,18 +2713,22 @@ Plan build(const config::Config& cfg, const Options& options)
             action.title = "卸载第三方驱动包";
             action.sourceField = "sysprep.uninstallDrivers";
             action.program = "pnputil";
-            action.arguments = "/delete-driver " + package.publishedName + " /uninstall /force";
-            action.note = package.provider + " / " + package.className + " / " + package.version;
+            action.arguments = modern ? ("/delete-driver " + package.publishedName + " /uninstall /force")
+                                      : ("-f -d " + package.publishedName);
+            action.note = describeDriverPackage(package);
             action.irreversible = true; // 驱动包删掉就回不来了
             plan.actions.push_back(std::move(action));
+            ++planned;
+            devicesInPlay += package.deviceCount;
         }
-    }
 
-    if (cfg.deploy.verifyIntegrity && cfg.deploy.tamperFiles.empty())
-    {
-        // 防篡改本身在部署端（osptd 的部署前闸门）执行，封装前不适用；
-        // 但「开了校验却没给清单」是配置错误，必须在这里就点出来。
-        plan.warnings.push_back("deploy.verifyIntegrity 已开启，但 tamperFiles 为空 —— 部署时将拒绝执行");
+        if (planned > 0)
+        {
+            plan.warnings.push_back(
+                "卸载本机设备驱动：将删除 " + std::to_string(planned) + " 个第三方驱动包（其中 " +
+                std::to_string(devicesInPlay) + " 个设备在用）"
+            );
+        }
     }
 
     // ------------------------------------------------------------ 封装清理

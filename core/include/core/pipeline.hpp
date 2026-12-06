@@ -85,6 +85,9 @@ struct Options
 
     // 单测注入：非空时用它代替真实 sysprep.exe（避免测试机上真的把系统封了）
     std::string sysprepProgram;
+    // 单测注入：工序 2 的设备表（true 时用它代替 SetupAPI 现场枚举）
+    bool hasInjectedDevices2 = false;
+    std::vector<drvinv::Device> injectedDevices2;
     // 单测注入：用给定体检结果代替现场采集
     bool hasInjectedChecks = false;
     std::vector<sysinfo::Check> injectedChecks;

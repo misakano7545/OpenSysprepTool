@@ -410,12 +410,22 @@ def main() -> int:
             drv_plan = json.load(handle)
     drv_actions = [a for a in drv_plan.get("actions", [])
                    if a.get("kind") == "runCommand" and a.get("sourceField") == "sysprep.uninstallDrivers"]
-    check("生成了 pnputil 卸载动作（或本机无第三方驱动）",
-          bool(drv_actions) or "没有枚举出第三方驱动包" in output,
+    # 三种合法结局都算通过：真的生成了动作 / 本机压根没有第三方包 /
+    # 有包但全是存储类被安全规则拦下（构建机与开发机就是这种情况）
+    all_storage_skipped = "存储/引导类，卸载会导致目标机无法启动" in output
+    check("生成了 pnputil 卸载动作（或本机无第三方驱动 / 全是存储类被跳过）",
+          bool(drv_actions) or "没有第三方驱动包可删" in output or all_storage_skipped,
           f"{len(drv_actions)} 个动作")
+    # 每条卸载动作都要写清「几个设备在用」——对应 SC 的 RemoveDriver.ID / .Count 两行日志
+    for action in drv_actions:
+        note = str(action.get("note", ""))
+        if "个设备在用" not in note:
+            check(f"卸载动作写明设备数（{action.get('id')}）", False, note)
+            break
     for action in drv_actions:
         args = str(action.get("arguments", ""))
-        if not args.startswith("/delete-driver oem"):
+        # Win8+ 是 /delete-driver <inf> /uninstall /force；Win7 只有 -f -d <inf>
+        if not (args.startswith("/delete-driver oem") or args.startswith("-f -d oem")):
             check(f"卸载命令形状正确（{action.get('id')}）", False, args)
             break
     else:

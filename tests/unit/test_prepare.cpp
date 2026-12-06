@@ -21,6 +21,10 @@ osp::prepare::Options testOptions()
     options.windowsDir = "C:\\Windows";
     options.tempDir = "C:\\Users\\Tester\\AppData\\Local\\Temp";
     options.defaultUserProfile = "C:\\Users\\Default";
+    // 默认注入一份空设备表：工序 2 会用 SetupAPI 现场枚举，「装了哪些第三方驱动包」
+    // 随测试机硬件变化，断言必须与机器无关。
+    options.devicesInjected = true;
+    options.infPackagesInjected = true;
     return options;
 }
 
@@ -138,6 +142,142 @@ TEST_CASE("prepare: unimplemented fields are reported with reasons")
     // 收藏夹同步是实现了的，不应该出现在 deferred 里
     CHECK_FALSE(hasDeferred(plan, "firstLogon.syncIeFavorites"));
     REQUIRE(findAction(plan, "firstLogon.syncIeFavorites") != nullptr);
+}
+
+TEST_CASE("工序 2：包表与设备表合并，只删该删的")
+{
+    using osp::drvinv::Device;
+    using osp::drvinv::InfPackage;
+
+    const auto device =
+        [](std::string instanceId, std::string className, std::string infPath, std::vector<std::string> hwids
+        ) {
+            Device item;
+            item.instanceId = std::move(instanceId);
+            item.className = std::move(className);
+            item.infPath = std::move(infPath);
+            item.hardwareIds = std::move(hwids);
+            item.driverDesc = "测试设备";
+            return item;
+        };
+    const auto package = [](std::string name, std::string provider, std::string className) {
+        InfPackage item;
+        item.publishedName = std::move(name);
+        item.provider = std::move(provider);
+        item.className = std::move(className);
+        item.version = "1.0.0.0";
+        return item;
+    };
+
+    osp::config::Config cfg;
+    cfg.sysprep.uninstallDrivers = true;
+    osp::prepare::Options options = testOptions();
+    options.pnputilSyntax = 1; // 新语法，断言与跑测试的系统版本无关
+    options.bootStartPackages = {"oem7.inf"};
+
+    // 设备表：oem3 有两个设备在用；oem9 是存储控制器；in-box 设备没有包
+    options.devices = {
+        device("PCI\\VEN_10EC&DEV_8168", "Net", "oem3.inf", {"PCI\\VEN_10EC&DEV_8168&SUBSYS_1"}),
+        device("PCI\\VEN_10EC&DEV_8168&SUB2", "Net", "oem3.inf", {"PCI\\VEN_10EC&DEV_8168&SUBSYS_2"}),
+        device("PCI\\VEN_8086&DEV_1234", "Display", "", {"PCI\\VEN_8086&DEV_1234"}),
+        device("PCI\\VEN_8086&DEV_9D03", "SCSIAdapter", "oem9.inf", {"PCI\\VEN_8086&DEV_9D03"}),
+    };
+    // 包表：oem3 / oem7（boot-start）/ oem9（存储类）/ oem11（装着但当下没设备）/ oem13（微软）
+    options.infPackages = {
+        package("oem3.inf", "Realtek", "Net"),
+        package("oem7.inf", "ASMedia", "System"),
+        package("oem9.inf", "Intel", "SCSIAdapter"),
+        package("oem11.inf", "Marvell", "Net"),
+        package("oem13.inf", "Microsoft", "Net"),
+    };
+
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+
+    std::vector<const osp::prepare::Action*> driverActions;
+    for (const osp::prepare::Action& action : plan.actions)
+    {
+        if (action.sourceField == "sysprep.uninstallDrivers")
+        {
+            driverActions.push_back(&action);
+        }
+    }
+    // oem3（有设备）+ oem11（无设备但确实是第三方包）都该删；oem7/oem9/oem13 不该
+    REQUIRE(driverActions.size() == 2);
+    CHECK(driverActions[0]->id == "sysprep.uninstallDriver.oem3.inf");
+    CHECK(driverActions[1]->id == "sysprep.uninstallDriver.oem11.inf");
+    CHECK(driverActions[0]->program == "pnputil");
+    CHECK(driverActions[0]->arguments == "/delete-driver oem3.inf /uninstall /force");
+    CHECK(driverActions[0]->irreversible);
+    // note 要写明设备数与 HWID，对应 SC 的 RemoveDriver.ID / .Count
+    CHECK(driverActions[0]->note.find("2 个设备在用") != std::string::npos);
+    CHECK(driverActions[0]->note.find("VEN_10EC") != std::string::npos);
+    // 没有设备在用的包如实写 0，不能假装它在用
+    CHECK(driverActions[1]->note.find("0 个设备在用") != std::string::npos);
+
+    const auto warnHas = [&plan](const std::string& needle) {
+        for (const std::string& warning : plan.warnings)
+        {
+            if (warning.find(needle) != std::string::npos)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(warnHas("oem9.inf（SCSIAdapter，存储/引导类"));
+    CHECK(warnHas("oem7.inf"));
+    CHECK(warnHas("boot-start"));
+}
+
+TEST_CASE("工序 2：Win7 上用旧语法 -f -d，不是 /delete-driver")
+{
+    using osp::drvinv::Device;
+    osp::config::Config cfg;
+    cfg.sysprep.uninstallDrivers = true;
+
+    osp::prepare::Options options = testOptions();
+    options.pnputilSyntax = 2; // 强制旧语法（Win7 分支）
+    options.devicesInjected = true;
+    Device item;
+    item.instanceId = "PCI\\VEN_1234";
+    item.className = "Net";
+    item.infPath = "oem12.inf";
+    item.hardwareIds = {"PCI\\VEN_1234&DEV_0001"};
+    options.devices = {item};
+    osp::drvinv::InfPackage package;
+    package.publishedName = "oem12.inf";
+    package.provider = "TestVendor";
+    package.className = "Net";
+    options.infPackages = {package};
+
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+    const osp::prepare::Action* action = findAction(plan, "sysprep.uninstallDriver.oem12.inf");
+    REQUIRE(action != nullptr);
+    // Win7/2008R2 的 pnputil 只认 -f -d；写 /delete-driver 会 exit 1
+    CHECK(action->arguments == "-f -d oem12.inf");
+}
+
+TEST_CASE("工序 2：一个第三方包都没有时给明确原因，不产动作")
+{
+    osp::config::Config cfg;
+    cfg.sysprep.uninstallDrivers = true;
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, testOptions()); // 注入的是空设备表
+    REQUIRE(plan.ok);
+    for (const osp::prepare::Action& action : plan.actions)
+    {
+        CHECK(action.sourceField != "sysprep.uninstallDrivers");
+    }
+    bool explained = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("没有第三方驱动包可删") != std::string::npos)
+        {
+            explained = true;
+        }
+    }
+    CHECK(explained);
 }
 
 TEST_CASE("prepare: cleanup fields become file and command actions")
@@ -388,6 +528,40 @@ TEST_CASE("prepare: deleting a registry key is idempotent")
     CHECK(result.ok);
     CHECK(result.applied == 1);
     CHECK(result.journal.entries.empty()); // 不可回滚的动作不进 journal
+}
+
+TEST_CASE("prepare: 3010 / 1641 是「成功但需重启」，不算失败")
+{
+    // 实测：pnputil /delete-driver 在设备还在用时会返回 3010，包其实已经删掉了。
+    // 按「非 0 即失败」处理会让整份计划停在第一个这样的动作上，后面的都跑不到。
+    const auto runWithExit = [](const char* code) {
+        osp::prepare::Action action;
+        action.kind = osp::prepare::ActionKind::RunCommand;
+        action.id = "test.exit";
+        action.program = "cmd.exe";
+        action.arguments = std::string("/c exit ") + code;
+        return osp::prepare::executeActions({action});
+    };
+
+    const osp::prepare::ExecResult reboot = runWithExit("3010");
+    CHECK(reboot.ok);
+    CHECK(reboot.applied == 1);
+    CHECK(reboot.failed == 0);
+    bool noted = false;
+    for (const std::string& line : reboot.log)
+    {
+        if (line.find("成功，但需要重启") != std::string::npos)
+        {
+            noted = true;
+        }
+    }
+    CHECK(noted);
+
+    CHECK(runWithExit("1641").ok);
+    // 真正的错误码不能顺带被放过
+    const osp::prepare::ExecResult failed = runWithExit("2");
+    CHECK_FALSE(failed.ok);
+    CHECK(failed.failed == 1);
 }
 
 TEST_CASE("prepare: delete tree removes a single file as well as directory contents")

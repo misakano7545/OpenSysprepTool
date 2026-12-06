@@ -118,7 +118,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | # | SC 工序 | OpenSysprep 落点 | 状态 |
 |---|---|---|---|
 | 1 | 改 IDE 控制器 | — | ⬜ |
-| 2 | 卸载本机驱动 | `core/prepare`（`pnputil` 动作已具备） | 🟡 有动作能力，无"按 HWID 枚举并卸载"工艺 |
+| 2 | 卸载本机驱动 | `core/drvinv`（SetupAPI 枚举 + 驱动键 InfPath）+ `core/prepare` | ✅ 按 HWID 归包，三条安全规则，Win7/Win8+ 两种语法 |
 | 3 | 改电源模式 | — | ⬜ |
 | 4 | 写应答文件 | `core/unattend`（712 行）、`ospt --gen-unattend` | ✅ |
 | 5 | 写封装文件 | `core/sysprep` 仅算命令与 4 步计划 | 🟡 未落 sysprep 目录/ScSysprep.xml |
@@ -516,7 +516,7 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 | 工序 | 执行器 | 说明 |
 |---:|---|---|
 | 1 改 IDE 控制器 | 跳过 | 高风险改写，改存储控制器失败会留下无法引导的系统 |
-| 2 卸载驱动 | `prepare` 里的 `sysprep.uninstallDriver.*` | 配置未开启则跳过 |
+| 2 卸载驱动 | `core/drvinv`（SetupAPI 按 HWID 枚举）+ `prepare` 的 `sysprep.uninstallDriver.*` | 包表与设备表合并后按三条安全规则（Microsoft / 存储引导类 / boot-start）出动作；pnputil 语法按系统分代 |
 | 3 改电源模式 | 跳过 | 同上（HAL/ACPI） |
 | 4 写应答文件 | 本模块直接写 | 先 `%TEMP%\OsptSysprep.xml`，再复制到 `%Windows%\Panther\unattend.xml` |
 | 5 写封装文件 | 跳过 | SC 往系统里铺的是它自己的语言包与 AppPatch 组件，属私货，不提供等价物 |
@@ -1056,3 +1056,122 @@ ok=true   Sysprep_succeeded.tag 0 字节，2026/12/06 07:37
 `srsDrivers` 那 4 个装不上的 INF 是 `lsi_sas3` / `lsinodrv` / `mvsata` / `nvumi`
 （pnputil 返回 3758096962 = `SPAPI_E_NO_SUITABLE_DRIVER`：虚拟机里没有对应设备）。
 这不算失败：包已经进 DriverStore，等真机 PnP 枚举到设备时才会绑服务。
+
+### 11.11 工序 2「正在卸载驱动」：按 HWID 枚举设备，再删对应的驱动包
+
+之前这里是「有动作能力，无按 HWID 枚举并卸载的工艺」——`prepare` 只扫
+`%SystemRoot%\INF\oem*.inf` 拿到「本机装了哪些第三方包」，回答不了「这些包有没有设备在用」。
+SC 的第 2 步日志给的正是设备侧线索：
+
+```
+[Sysprep.RemoveDriver] Begin---------------- / End------------------
+[Sysprep.RemoveDriver] Read Hwid Fail!
+[Sysprep.RemoveDriver.ID]        ← 每条硬件 ID 打一行
+[Sysprep.RemoveDriver.Count]     ← 一共多少条
+[Sysprep.Enum] Delolddrives Fail,Error Code:
+```
+
+`Delolddrives` 对应配置里的 `UninstallDrivers=1`。
+
+#### 两张表缺一不可
+
+| 表 | 来源 | 回答什么 | 单用它会漏什么 |
+|---|---|---|---|
+| 包表 | `%SystemRoot%\INF\oem*.inf` 的 `[Version]` | 本机装了哪些第三方包、属于哪个类 | 「这个包还有没有设备在用」 |
+| 设备表 | SetupAPI `DIGCF_PRESENT\|DIGCF_ALLCLASSES` → 驱动键 `InfPath` | 哪些设备在用哪个 `oemNN.inf`、HWID 是什么 | 「装着但当下没设备的包」（刚 `pnputil /add-driver` 装进去、或设备已拔） |
+
+所以两张表都取，再合并（`drvinv::mergeWithInventory`）：同名（大小写不敏感）就在一起，
+设备数 / HWID / boot-start 全部填上；包装着但没设备在用时 `deviceCount` 记 0 —— 那是事实。
+
+设备 → 包的映射不靠猜：`SetupDiOpenDevRegKey(DIREG_DRV)` 的 `InfPath` 值就是这次安装
+用的 INF 文件名，注册表自己给的。
+
+#### 三条安全规则（都是踩出来的）
+
+1. **微软 in-box 包不卸**：`Provider` 含 `Microsoft` 直接跳过。
+2. **存储/引导类不卸**：`SCSIAdapter` `HDC` `Volume` `DiskDrive` `CDROM` `FloppyDisk`
+   `StorageVolume` `USBSTOR` —— 删掉目标机 `0x7B` 蓝屏。
+3. **boot-start 包不卸**：包里 `AddService=` 声明的任一服务 `Start=0` 就跳过。
+   这类包被别的设备在目标机上装载时是引导期加载的，删掉可能起不来。
+   （`drvinv::bootStartOfInf` 对「没设备在用」的包也判一次。）
+
+每条跳过都写进 warnings，写明是哪个包、哪个类、哪条服务。
+
+#### pnputil 语法分两代（Win7 必须走旧语法）
+
+| 系统 | 命令 |
+|---|---|
+| Win8 / 8.1 / 10 / 11 | `pnputil /delete-driver oemNN.inf /uninstall /force` |
+| Win7 / 2008 R2 | `pnputil -f -d oemNN.inf`（只有删包，没有 /uninstall） |
+
+原来无条件写 `/delete-driver`，在 Win7 上会直接 exit 1 —— 而 Win7 SP1 是我们的
+tier-1 目标。现在按 `RtlGetVersion` 选，单测用 `pnputilSyntax=1/2` 覆盖两个分支。
+
+#### 一次实测里连挖两个真 bug
+
+在干净母盘（Win10 Education 22H2 x64）上跑 `--prepare cfg.json --execute`，第一遍就红了：
+
+```
+执行  pnputil /delete-driver oem2.inf /uninstall /force  → 退出码 0
+执行  pnputil /delete-driver oem3.inf /uninstall /force  → 退出码 0
+执行  pnputil /delete-driver oem4.inf /uninstall /force  → 退出码 0
+执行  pnputil /delete-driver oem6.inf /uninstall /force  → 退出码 0
+执行  pnputil /delete-driver oem7.inf /uninstall /force  → 退出码 3010
+失败  sysprep.uninstallDriver.oem7.inf：命令退出码非 0（3010）
+RESULT: FAILED
+```
+
+- `3010` = `ERROR_SUCCESS_REBOOT_REQUIRED`。**包确实删掉了**，`pnputil /enum-drivers` 里
+  oem7 已经不见，但按「非 0 即失败」处理，整份计划停在它这里，后面的 oem8 一个都没删。
+  现在 3010 / 1641 统一记成「成功，但需要重启」，其余非 0 仍然失败（单测用 `cmd /c exit 3010`
+  与 `cmd /c exit 2` 把两侧都钉住）。
+- 报告里把 in-box 的 `InfPath` 当成了包名：`input.inf` `machine.inf` `disk.inf` 全被列成
+  「第三方驱动包」，一台干净机器刷出 41 条毫无意义的条目。现在只有 `oem*.inf` 才算包
+  （in-box 设备仍计入设备数）。
+
+#### 修复后的实测（2026-12-06，干净母盘 `clean-mother`）
+
+```
+--device-inventory（删除前）
+  设备 173 个；带第三方驱动包的 4 个包
+    oem6.inf  [Mouse]  1 个设备    HID\VID_0E0F&PID_0003&REV_0102&MI_00 …
+    oem2.inf  [System] 2 个设备    PCI\VEN_15AD&DEV_0740&SUBSYS_074015AD&REV_10 …
+    oem8.inf  [Display] 1 个设备   PCI\VEN_15AD&DEV_0405&SUBSYS_040515AD&REV_00 …
+    oem7.inf  [Mouse]  1 个设备    ACPI\VEN_VMW&DEV_0003 …
+  驱动包（%SystemRoot%\INF\oem*.inf）：9 个
+    oem0.inf [Printer] Microsoft        0 个设备
+    oem1.inf [Printer] Microsoft        0 个设备
+    oem2.inf []                         2 个设备
+    oem3.inf [Firmware] Broadcom Inc.   0 个设备
+    oem4.inf []                         0 个设备
+    oem5.inf [SCSIAdapter] Broadcom     0 个设备     ← 存储类，必须留
+    oem6.inf [Mouse] Broadcom           1 个设备
+    oem7.inf [Mouse] Broadcom           1 个设备
+    oem8.inf [Display] Broadcom         1 个设备
+
+--prepare --dry-run
+  将删除 6 个第三方驱动包（其中 5 个设备在用）
+  跳过 oem5.inf（SCSIAdapter，存储/引导类，卸载会导致目标机无法启动）
+
+--prepare --execute
+  oem2 / oem3 / oem4 / oem6 / oem7 / oem8  pnputil → 退出码 0,0,0,0,3010,0
+  oem7 的 3010 标注「成功，但需要重启」
+  RESULT: OK （7 个动作已执行）
+
+--pnputil /enum-drivers（删除后）
+  oem5.inf    ← 存储类，按规则留
+  oem1.inf / oem0.inf   ← Microsoft，按规则留
+
+--device-inventory（删除后）
+  设备 173 个；带第三方驱动包的 0 个包
+  驱动包剩 3 个：oem0/oem1（Microsoft）+ oem5（SCSIAdapter）
+```
+
+**这就是要的结果**：6 个该删的真删了（含 3010 那个）、3 个该留的一个没动、
+删完的读回与 `pnputil` 自己的列表一致。
+
+#### 一个操作上的提醒
+
+在虚拟机里跑这一步会把 VMware 的显示/鼠标驱动（`oem8`/`oem6`/`oem7`）当成第三方包删掉 ——
+规则上没错（它们确实只属于这台参考机），但之后虚拟机的显示会回落到 Basic Display。
+母盘要反复用就回滚快照，别在原地继续。

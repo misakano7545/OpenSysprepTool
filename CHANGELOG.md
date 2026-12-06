@@ -7,6 +7,12 @@
 
 ### Fixed
 
+- **`3010`（成功但需重启）被当成失败，让工序 2 半途而废**：`pnputil /delete-driver` 在
+  设备还在用时返回 3010，包其实已经删掉，但按「非 0 即失败」处理会让整份计划停在这里，
+  后面的驱动包一个都不删（实测：6 个包里只删了 5 个就 RESULT: FAILED）。
+  现在 3010 / 1641 记成「成功，但需要重启」，其余非 0 仍然失败
+- **报告把 in-box 的 `InfPath` 当成第三方包**：`input.inf` / `machine.inf` / `disk.inf`
+  被列成「第三方驱动包」，一台干净机器刷出 41 条假包。现在只有 `oem*.inf` 算包
 - **工序 11 第一版把 32 位驱动塞进 64 位系统，直接把母盘封成起不来**：`srs/` 下 51 个
   `.sys` 的 PE 头 Machine 全是 `0x014c`（i386），复制进 `System32\drivers` 并注册成
   boot-start 服务后，重启停在 `0xc0000359`（`STATUS_INVALID_IMAGE_WIN_32`），
@@ -24,6 +30,13 @@
 
 ### Added
 
+- **工序 2「正在卸载驱动」补齐「按 HWID 枚举并卸载」工艺**（`core/drvinv` + 新的 prepare 逻辑）：
+  用 SetupAPI 枚举在册设备，从驱动键 `InfPath` 拿到它实际使用的 `oemNN.inf`，与
+  `%SystemRoot%\INF\oem*.inf` 的包表合并 —— 单看包表不知道「有没有设备在用」，
+  单看设备表会漏掉「装着但当下没设备的包」。三条安全规则：Microsoft 包不卸、
+  存储/引导类不卸、boot-start 包不卸。pnputil 语法按系统分代（Win8+ `/delete-driver`，
+  Win7 `-f -d`，原来无条件写前者在 Win7 上必失败）。新增只读入口
+  `ospt --device-inventory [--json <path>]`
 - **工序 10「正在加载磁盘控制器扩展驱动」补齐等价实现**：与工序 11 共用同一套注入引擎，
   由 `drvpack::Set` 区分「装哪一批」—— 工序 10 是厂商存储控制器驱动（`srs/` 或 `srs64/`），
   工序 11 是系统驱动（`vmd/` 标准 INF；x86 再加 `srs/MS` 的 in-box 集合），两套不重叠。

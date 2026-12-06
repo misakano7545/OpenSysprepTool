@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/config.hpp"
+#include "core/drvinv.hpp"
 
 // 封装前设置应用（M9）
 //
@@ -138,6 +139,22 @@ struct Options
     // 物理内存 MB，供「虚拟内存按物理内存倍数」计算。0 = 现场取 GlobalMemoryStatusEx。
     // 做成可注入同样是为了让倍数换算能被单测钉住，不依赖跑测试那台机器的内存大小。
     int physicalMemoryMb = 0;
+
+    // 工序 2「卸载本机驱动」用的设备表。空 = 现场用 SetupAPI 枚举；
+    // 单测注入一份固定的设备表，才能钉住「按 HWID 归包 / 跳存储类 / 跳 boot-start」这几条规则，
+    // 否则断言会随跑测试那台机器的硬件变化。
+    std::vector<drvinv::Device> devices;
+    // true = 用上面这份表（可以是空的，表示「这台机器一个设备都没有」）；false = 现场枚举。
+    bool devicesInjected = false;
+    // pnputil 语法档：0 = 按当前系统判断（Win8+ 用 /delete-driver，Win7 用 -f -d），
+    // 1 = 强制新语法，2 = 强制旧语法。单测用它覆盖两个分支。
+    int pnputilSyntax = 0;
+    // 工序 2 的包表（%SystemRoot%\INF\oem*.inf）。同上：注入是为了让单测与机器无关。
+    std::vector<drvinv::InfPackage> infPackages;
+    bool infPackagesInjected = false;
+    // 只配合注入：把这几个包（小写 oemNN.inf）当成 boot-start。
+    // boot-start 的真实判定要读 INF 与注册表，注入设备表时没有那一层，所以单独给个入口。
+    std::vector<std::string> bootStartPackages;
 };
 
 // 从环境变量取默认值；空字段会被填上。

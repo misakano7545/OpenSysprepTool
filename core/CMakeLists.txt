@@ -21,6 +21,8 @@ add_library(osp_core STATIC
   sysprep/sysprep.cpp
   # 工序 11 新增：把驱动包注入运行中的系统（在线注入，不走 RegLoadKey）
   drvpack/drvpack.cpp
+  # 工序 2 的取证层：按 HWID 枚举设备并归到驱动包（SetupAPI，只读）
+  drvinv/drvinv.cpp
   # M9 新增：注册表 RAII 与封装前设置应用
   regio/regio.cpp
   prepare/prepare.cpp
@@ -54,4 +56,4 @@ target_compile_features(osp_core PUBLIC cxx_std_20)
 # 杀软状态走 WMI（root\SecurityCenter2），需要 COM 与 WMI 的运行库
 # advapi32：《ProductName》要从注册表读（RegGetValueW，Vista+）
 # netapi32：NetGetJoinInformation（体检的域加入检查）
-target_link_libraries(osp_core PRIVATE wbemuuid ole32 oleaut32 advapi32 netapi32 iphlpapi ws2_32 rasapi32)
+target_link_libraries(osp_core PRIVATE wbemuuid ole32 oleaut32 advapi32 netapi32 iphlpapi ws2_32 rasapi32 setupapi)

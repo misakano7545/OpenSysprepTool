@@ -17,6 +17,7 @@
 #endif
 #include <windows.h>
 
+#include "core/drvinv.hpp"
 #include "core/drvpack.hpp"
 #include "core/win7.hpp"
 
@@ -264,6 +265,78 @@ int runAdjustDriversCommandLine(int argc, char** argv)
             plan.srs64ClassSkipped
         );
     }
+    return 0;
+}
+
+} // namespace osp::host
+
+namespace osp::host {
+
+// --device-inventory：工序 2 的取证入口。只读，不改任何东西。
+// 输出「设备 → 第三方驱动包」的对应关系，正是 SC 第 2 步日志里 Read Hwid / ID / Count 那三行。
+int runDeviceInventory(int argc, char** argv)
+{
+    std::string jsonPath;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--device-inventory")
+        {
+            continue;
+        }
+        if (arg == "--json")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--json 需要路径\n");
+                return 2;
+            }
+            jsonPath = argv[++i];
+            continue;
+        }
+        std::printf("unknown option: %s\n", arg.c_str());
+        return 2;
+    }
+
+    const osp::drvinv::Inventory inv = osp::drvinv::inventory();
+    if (!inv.ok)
+    {
+        std::printf("%s\n", inv.error.c_str());
+        std::printf("RESULT: FAILED\n");
+        return 1;
+    }
+
+    std::fputs(osp::drvinv::textReport(inv).c_str(), stdout);
+
+    // 包表单独列一遍：inventory 只覆盖「有设备在用」的包，装着但没设备的不在里面。
+    // 工序 2 真正动手删的是包表，所以这里也按包表报（设备数并进去）。
+    const std::vector<osp::drvinv::InfPackage> packages =
+        osp::drvinv::mergeWithInventory(osp::drvinv::scanInfPackages(), inv);
+    std::printf("驱动包（%%SystemRoot%%\\INF\\oem*.inf）：%zu 个\n", packages.size());
+    for (const osp::drvinv::InfPackage& package : packages)
+    {
+        std::printf(
+            "  %-12s [%s] %s  设备 %zu 个%s\n",
+            package.publishedName.c_str(),
+            package.className.c_str(),
+            package.provider.c_str(),
+            package.deviceCount,
+            package.bootStart ? "  boot-start" : ""
+        );
+    }
+
+    if (!jsonPath.empty())
+    {
+        std::string error;
+        if (!writeReportFile(jsonPath, osp::drvinv::toJson(inv)))
+        {
+            std::printf("写报告失败: %s\n", jsonPath.c_str());
+            return 1;
+        }
+        std::printf("report: %s\n", jsonPath.c_str());
+    }
+
+    std::printf("RESULT: OK  （%zu 个设备，%zu 个第三方驱动包）\n", inv.presentDevices, inv.packages.size());
     return 0;
 }
 

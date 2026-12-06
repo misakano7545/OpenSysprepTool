@@ -38,6 +38,8 @@ int runRollbackCommandLine(int argc, char** argv);
 int runPackCommandLine(int argc, char** argv);
 // 定义在 cli_drv.cpp（工序 11 的独立入口）
 int runAdjustDriversCommandLine(int argc, char** argv);
+// 定义在 cli_drv.cpp（工序 2 的取证入口：按 HWID 枚举设备 → 驱动包）
+int runDeviceInventory(int argc, char** argv);
 int runPrepareSelfTest();
 
 } // namespace osp::host
@@ -249,6 +251,9 @@ void printUsage()
     );
     std::printf(
         "  ospt --pack <cfg.json> --driver-pack <目录>        工序 11 注入 OpenSysprepDriver 的驱动包\n"
+    );
+    std::printf(
+        "  ospt --device-inventory [--json <path>]            按 HWID 枚举设备 → 第三方驱动包（只读）\n"
     );
     std::printf("  ospt --adjust-drivers --pack <目录> [--dry-run|--execute] [--report <json>]\n");
     std::printf(
@@ -1544,6 +1549,11 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--adjust-drivers") == 0)
     {
         return osp::host::runAdjustDriversCommandLine(argc, argv);
+    }
+
+    if (std::strcmp(arg, "--device-inventory") == 0)
+    {
+        return osp::host::runDeviceInventory(argc, argv);
     }
 
     if (std::strcmp(arg, "--gates") == 0)

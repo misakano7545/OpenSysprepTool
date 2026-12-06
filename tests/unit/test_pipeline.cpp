@@ -61,6 +61,9 @@ pipeline::Options cleanOptions()
     // 这里给一个**不存在**的程序，而不是 cmd.exe：cmd.exe 收到 /generalize 这类
     // 非法开关时会停在交互提示上读 stdin，测试进程就永远不返回（实测挂住过一次）。
     options.sysprepProgram = "C:\\Windows\\System32\\osp-no-such-program.exe";
+    // 工序 2 的设备表注入成空的：否则它会用 SetupAPI 现场枚举开发机的真实设备，
+    // 「有没有第三方驱动包可删」就随跑测试那台机器的硬件变化了。
+    options.hasInjectedDevices2 = true;
     return options;
 }
 
