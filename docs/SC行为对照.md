@@ -124,7 +124,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | 5 | 写封装文件 | `core/sysprep` 仅算命令与 4 步计划 | 🟡 未落 sysprep 目录/ScSysprep.xml |
 | 6 | 清 DllCache | — | ⬜ |
 | 7 | 系统配置 | `core/prepare`（3379 行，registry/command/move/copy/createDir）+ `core/tweaks` | ✅ |
-| 8 | 执行 sysprep | `core/sysprep`（557 行，NT6 命令行 + `-reseal` 之类参数由 `buildCommandLine` 拼） | 🟡 只 plan，未 execute |
+| 8 | 执行 sysprep | `core/sysprep`（`run()` 调 sysprep.exe，按 `Sysprep_succeeded.tag` 判成败；遗留 tag 先删、耗时与 setupact.log 一并取证，见 §11.12） | ✅ 2026-12-06 实测 generalize：退出码 0、105 秒、tag 生成 |
 | 9 | 处理 HAL | — | ⬜ |
 | 10 | 加载 SRS | `core/srsinject`（1399 行，模式 A/B）、`ospt --inject-drivers` | ✅ |
 | 11 | 调整系统驱动 | `core/drvpack`（在线注入）+ `core/srsinject` 的解析 | ✅ |
@@ -180,9 +180,8 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 
 ## 七、差距清单（按开发顺序）
 
-1. **工序 8 从 plan 变成 execute** —— `core/sysprep` 现在只产命令与计划，
-   缺 `CreateProcess` 执行、`Sysprep_succeeded.tag` 结果判定、`setuperr.log` 抓取。
-   这是"1:1"里最大的一块，也是唯一会让目标机真的被封装的步骤。
+1. ~~工序 8 从 plan 变成 execute~~ —— **已做完**（§11.12）：`run()` 调 sysprep.exe、
+   按 tag 判成败、抓 setupact/setuperr；单测用假 sysprep 覆盖四种判定，实机 generalize 实测通过。
 2. **工序 5 + 4 合流** —— 把 `core/unattend` 产出的 xml 落到
    `%SystemDrive%\sysprep\` 与 `\Panther\unattend.xml`，并补 NT5 的 `Sysprep.inf` 分支。
 3. **工序 9 处理 HAL** —— 清 4×4 组 `Enum\{ACPI,PCI}_HAL` 键；需在 sysprep 之后、关机之前。
@@ -1175,3 +1174,71 @@ RESULT: FAILED
 在虚拟机里跑这一步会把 VMware 的显示/鼠标驱动（`oem8`/`oem6`/`oem7`）当成第三方包删掉 ——
 规则上没错（它们确实只属于这台参考机），但之后虚拟机的显示会回落到 Basic Display。
 母盘要反复用就回滚快照，别在原地继续。
+
+### 11.12 工序 8「正在系统封装」：执行通道与判定（含实机 generalize 记录）
+
+`run()` 早就不只是「拼命令行」：它 `CreateProcess` 调 sysprep.exe、等进程退出、
+再按文件证据判成败。这次补齐的是「结论能不能被信任」这一层。
+
+#### 判定规则只有一条
+
+**退出码 0 且 `%SystemRoot%\System32\Sysprep\Sysprep_succeeded.tag` 存在 = 成功。**
+退出码 0 但没有 tag 是失败；tag 在但退出码非 0 也是失败。
+不按「进程没报错就算过」判，因为 sysprep 有大量失败是以 0 退出、只在日志里留错。
+
+#### 四个补上的洞（都是自己踩的）
+
+| 洞 | 后果 | 现在的做法 |
+|---|---|---|
+| 上一轮遗留的 tag 没清 | 本轮失败也会被读成成功 —— 伪造结果 | 启动前先删；删不掉就**拒绝执行**并说明原因 |
+| 没有耗时 | 「秒回」的假成功看不出来 | 记 `elapsedMs`，日志与 JSON 都带（SC 实测 113 秒） |
+| 只抓 `setuperr.log` | 多数失败里它是空的，看不到卡在哪 | 同时抓 `setupact.log` 末 30 行；setuperr 空时直接指向它 |
+| 判定没法测 | 要验一次判定就得真封一次机，不可逆也进不了 CI | `tests/unit/fake_sysprep.cpp`（CMake 单独产出）+ 6 例单测 |
+
+`run()` 新增 `systemRoot` 参数（默认本机），成功标记与日志的读取位置可覆盖 ——
+既让单测能验判定，也让离线（挂载盘）取证不必伪造路径。
+
+#### 单测：假 sysprep.exe
+
+`fake_sysprep.cpp` 只读三个环境变量（`OSP_FAKE_EXIT` / `OSP_FAKE_TAG` / `OSP_FAKE_LOG`），
+只在给定路径写字，不碰系统状态。六例覆盖：
+
+1. 退出码 0 + tag 生成 → `ok=true`
+2. 退出码 0、无 tag → `ok=false`，notes 指出「未生成成功标记」
+3. 预置遗留 tag + 本轮退出码 1 → `staleTagRemoved=true`、tag 被删、`ok=false`
+4. 退出码 3 + tag 生成 → `ok=false`
+5. `setupact.log` 末行被收进 `setupactTail`，setuperr 为空时 notes 指向它
+6. 遗留 tag 被独占句柄占住删不掉 → **`attempted=false`**，错误里写「拒绝执行」
+
+#### 实机：干净母盘上真的 generalize 了一次（2026-12-06 15:39）
+
+环境：`Win10Fresh` 回退到 `clean-mother` 快照，Win10 Education 22H2 x64，
+被测程序是 CI 产物（guest 内 `certutil -hashfile` = `7547a516…64af7b4ca`，与宿主下载的
+artifact 一致），用户 `dev`，`Mandatory Label\High`（提权会话）。
+
+```
+执行: "C:\Windows\System32\Sysprep\sysprep.exe" /generalize /oobe /shutdown /quiet
+  sysprep 耗时 105 秒
+退出码 0，耗时 105 秒
+成功标记 C:\Windows\System32\Sysprep\Sysprep_succeeded.tag: 存在
+setuperr.log 为空，setupact.log 末 30 行:
+  | SYSPRP FCreateTagFile:Successfully created tag file C:\Windows\System32\Sysprep\Sysprep_succeeded.tag
+  | SYSPRP ProcessShutdown:Successfully called InitiateSystemShutdownEx to shutdown the computer
+RESULT: OK
+```
+
+`sp9.run.json`：`attempted=true`、`ok=true`、`exitCode=0`、`elapsedMs=105021`、
+`successTagExists=true`、`setupactTail` 30 行、`setuperrTail` 0 行。
+
+对照 SC：它那次 generalize 用了 113 秒（§9.1，12:09:07 → 12:10:59），同一量级。
+
+#### 一条给后来人的教训
+
+**`/generalize` 跑完之后，VMware Tools 的 guest 操作会失效**（文件读写、进程启动全部
+`未知错误`，直到系统重新 OOBE 起来、工具重新枚举设备）。所以：
+
+- 结果不能只靠「跑完再读盘」，要么在关机前 POST 出去，要么等 OOBE 完成后再读；
+- 这次 `notify` 的 `curl` 退出码是 **7**（连接失败）—— 关机抢在了 HTTP 请求之前，
+  真正的证据是落在盘上的 `sp9-run.txt` 与 `sp9.run.json`。
+- 探针别用 `vmrun ... cmd.exe /c "exit 7"` 这种拆开的写法：`vmrun` 会把参数拆错，
+  一律把 `/c <整条命令>` 包成一个参数。

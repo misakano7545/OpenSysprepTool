@@ -7,6 +7,16 @@
 
 ### Fixed
 
+### Added
+
+- **工序 8 执行通道补证据与防伪判定**：`core/sysprep::run()` 本来就调得动 sysprep.exe，
+  这次补的是「结论能不能被信任」。判定只有一条 —— 退出码 0 **且**
+  `Sysprep_succeeded.tag` 存在。启动前先删上一轮遗留的 tag（留着它，本轮失败也会被
+  读成成功，那是伪造结果），删不掉就拒绝执行；新增 `elapsedMs`（SC 实测 113 秒，本机
+  105 秒）、`setupact.log` 末 30 行（`setuperr.log` 多数失败里是空的）、`run()` 的
+  `systemRoot` 覆盖参数。单测新增 `tests/unit/fake_sysprep.cpp`（CMake 单独产出，
+  只读环境变量）与 6 例判定用例——这条判定以前只能靠真封一次机来验。
+
 - **`3010`（成功但需重启）被当成失败，让工序 2 半途而废**：`pnputil /delete-driver` 在
   设备还在用时返回 3010，包其实已经删掉，但按「非 0 即失败」处理会让整份计划停在这里，
   后面的驱动包一个都不删（实测：6 个包里只删了 5 个就 RESULT: FAILED）。
