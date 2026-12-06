@@ -137,7 +137,14 @@ struct Plan
 inline constexpr const char* kDefaultMountKey = "OSPT_SRS";
 
 // 只做静态计算。dryRun 参数只影响告警措辞，不影响是否真的去挂载 —— 本函数从不挂载。
-Plan plan(const std::string& image, const std::string& srsDir, const std::string& mountKey);
+// skipSubdirs：扫描时跳过的子目录名（大小写不敏感）。SC 把 SRS 拆成「厂商」与「MS」
+// 两套数据，打包目录里它们是同级的；要只取其中一套，就得能排除另一套。
+Plan plan(
+    const std::string& image,
+    const std::string& srsDir,
+    const std::string& mountKey,
+    const std::vector<std::string>& skipSubdirs = {}
+);
 
 std::string dryRunReport(const Plan& plan);
 std::string toJson(const Plan& plan);

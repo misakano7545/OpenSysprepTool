@@ -528,7 +528,7 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 | 8 执行 sysprep | `sysprep::run()` | 判定只看 `Sysprep_succeeded.tag`，退出码 0 但没 tag 算失败 |
 | 9 清 HAL | 跳过 | 删 `Enum\*_HAL` 键属破坏性改写 |
 | 10 加载 SRS | `core/drvpack`（`Set::VendorSrs`） | 按目标架构与 NT 版本选包：x64 → `srs64/`，x86 → `srs/`，x64 无 `srs64/` 时退回 `srs/` 并逐个过滤架构；没有包 → `No Support`（跳过，不报失败） |
-| 11 调整系统驱动 | `core/drvpack`（`Set::SystemDrivers`） | 标准 INF 包 `vmd/`；x86 目标再加 `srs/MS` 那一块 in-box 集合。与工序 10 不重叠，不重复注入 |
+| 11 调整系统驱动 | `core/drvpack`（`Set::SystemDrivers`） | 只装标准 INF 包 `vmd/`。`srs/MS` 已归工序 10 的第二趟（见 §11.10），这里不再补 |
 | 12 加载部署组件 | 跳过 | 部署件由 `--deploy-smoke-test` / 部署流程铺设 |
 | 13 清理临时文件 | `prepare` 的 `封装前清理` 与 `sysprep.cleanTemp.*` | 配置未开启则跳过 |
 
@@ -771,10 +771,12 @@ ImageState  IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE
 所以下面的映射是**推定**，不是实测：
 
 - 工序 10 文案点名「扩展驱动」→ 厂商 SRS 包（`srs/<厂商>/<序号>`）
-- 工序 11 文案只说「系统驱动」→ 驱动包里那块系统自带集合（`srs/MS`）+ 标准 INF 包（`vmd/`）
+- 工序 11 文案只说「系统驱动」→ 标准 INF 包（`vmd/`）
 
-本工具的做法是把**整个包**按架构注入（厂商包 + MS 包 + vmd 的 INF），比 SC 的两分更粗，
-方向上只会更全。差异记在这里，不写成「与 SC 完全一致」。
+> **2026-12-07 修正**：上面的推定里「`srs/MS` 归工序 11」是错的。`ScSRS.exe` 里有
+> 两套独立数据（`SRS` 与 `MS SRS`）和 `/ms` 开关，而 `Scpt_unpacked.exe` 打的是
+> `[Sysprep.LoadsrsDrivers] -ms|` —— MS 那一趟就发生在**工序 10**。所以现在工序 10 跑
+> 两趟（厂商 → MS），工序 11 只装 `vmd/`。证据与拆分实现在 §11.10。
 
 #### 机制：在线注入，不挂 hive
 
@@ -1015,17 +1017,54 @@ CDD 键在不在、`.sys` 落没落地。
 两步是同一套注入引擎，靠 `Set` 区分装哪一批：
 
 ```
-工序 10  Set::VendorSrs      厂商存储控制器驱动：srs/ 或 srs64/
-工序 11  Set::SystemDrivers  系统驱动：vmd/ 的标准 INF 包；x86 再加 srs/MS 的 in-box 集合
+工序 10 第一趟  Set::VendorSrs      厂商 SRS：srs/ 里除 MS 以外的厂商目录，或 srs64/
+工序 10 第二趟  Set::MsSrs           MS SRS：srs/MS 这一套（全是 i386）
+工序 11         Set::SystemDrivers   系统驱动：vmd/ 的标准 INF 包
 ```
 
 `Set::All` 是 `ospt --adjust-drivers` 的默认档（一次装全，用来单独取证）。
-`test_drvpack` 有一条用例专门压「两套不重叠」：工序 10 的 `infPackageCount` 必须是 0，
-工序 11 的 `srs64CddKeys` 必须是 0，x86 上工序 11 只出现 `msInbox` 而不会出现 `demoSata`。
 
-**一处如实的差异**：我们的 `srs/` 没有按「厂商 / MS」拆成两个包（SC 是拆的），
-所以 x86 上工序 10 会把 `srs/MS` 一起带上。工序 11 在 x86 上再补 `srs/MS` 时，
-注入端按目标路径去重（`copiedTargets`），不会写两遍。
+#### 「厂商 / MS 拆成两个包」是照着 SC 拆的
+
+这一条以前是本仓库自己承认的差异（原文：「我们的 `srs/` 没有按『厂商 / MS』
+拆成两个包（SC 是拆的）」）。现在拆掉了，依据是 SC 自己的字符串与开关：
+
+| 证据 `[S]` | 在哪 | 说明 |
+|---|---|---|
+| `SRS` / `SRS Data does not exist` / `SRS Decode Fail!` | `ScSRS.exe`（资源 `FUNK`） | 第一套数据：厂商 SRS |
+| `MS SRS` / `MS SRS Data does not exist` / `MS Decode Fail` / `MS Fail\|` | 同一个 exe | **第二套数据**：MS SRS，独立一块内嵌数据 |
+| `/ms` 与 `-ms` | 同一个 exe 的开关表，紧挨着上面那串 | 带 `/ms` 解第二套，不带解第一套 |
+| `[Sysprep.LoadsrsDrivers] -ms\|` | `Scpt_unpacked.exe` | 工序 10 自己打这行日志 —— 说明 `/ms` 那一趟就发生在工序 10 |
+| `[Sysprep.LoadsrsDrivers] Cmdline Nil \|` | 同上 | 另一趟：不带 `/ms` 的那次 |
+
+也就是说 SC 在工序 10 里**用同一个 exe 解两套数据**：先厂商、再 `/ms` 解 MS。
+所以我们的工序 10 现在也跑两趟（`VendorSrs` → `MsSrs`），两趟各自出结论、各自计数，
+不再把 MS 混进厂商那一批。
+
+拆完必须连带修的两处：
+
+1. **工序 11 不再补 `srs/MS`**。以前在 x86 上「工序 11 补 MS」是替代品，现在 MS 归工序 10，
+   工序 11 只装 `vmd/` 的标准 INF 包（`infRoot` 只在 `SystemDrivers`/`All` 时设置）。
+2. **MS 只在 x86 目标装**。真实包里 `srs/MS` 的 18 个 `.sys` 全是 `0x14c`（i386）——
+   实测逐个读 PE 头确认。x64 目标上这一趟直接标「不装」，不是失败，理由写进 warning。
+   这也与「给 x64 目标有 `srs64/`（67 个 amd64）」的分工一致。
+
+`test_drvpack` 的「两套不重叠」用例按新分工重写：x86 上 `VendorSrs` 只出 `demoSata`
+（`msIncluded == false`）、`MsSrs` 只出 `msInbox`、`SystemDrivers` 一条注册表项都没有；
+另加两条：x64 上 `MsSrs` 标 `msUnsupported` 且不算失败、`Set::All` 两个根各扫一次。
+
+#### 实机（2026-12-07，dev 机，`--adjust-drivers --dry-run`，真实驱动包）
+
+```
+--set srs  --arch x86   srs/ 包 / 文件 / 服务 / CDD：15 / 33 / 34 / 848    ← 不含 MS
+--set ms   --arch x86   srs/ 包 / 文件 / 服务 / CDD： 1 / 18 / 47 / 647    ← 只有 srs\MS
+--set system --arch x86 srs/ 包 / 文件 / 服务 / CDD： 0 /  0 /  0 /   0；标准 INF 包 2 个
+--set all  --arch x86   srs/ 包 / 文件 / 服务 / CDD：16 / 50 / 79 / 1495   ← 15+1 两套合起来
+--set srs  --arch x64   srs64 铺设 55 个文件 / CDD 980 条；srs/ 计数为 0
+--set ms   --arch x64   警告「MS SRS 那一套全是 i386，目标 x64 不装」，RESULT: DRY-RUN OK
+```
+
+拆之前 `--set srs` 在 x86 上会把 MS 一起带上（16 个包）；现在两档各管各的。
 
 #### 顺序：与工序 8 的先后仍未钉死
 

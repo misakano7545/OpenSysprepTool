@@ -122,8 +122,12 @@ struct Report
     prepare::ExecResult prepareResult;
     sysprep::RunResult sysprep;
     runtime::InstallResult runtime;
-    drvpack::Plan srsPlan; // 工序 10：磁盘控制器扩展驱动（srs/ 或 srs64/）
+    drvpack::Plan srsPlan; // 工序 10 第一趟：厂商 SRS（srs/ 除 MS，或 srs64/）
     drvpack::Result srsResult;
+    // 工序 10 第二趟：MS SRS（srs/MS）。SC 用 ScSRS.exe /ms 单独解这一套，
+    // 我们照做 —— 两套各自出结论，不再混成一个数。
+    drvpack::Plan msSrsPlan;
+    drvpack::Result msSrsResult;
     drvpack::Plan driverPlan;     // 工序 11：系统驱动（vmd/ 标准 INF，x86 再加 srs/MS）
     drvpack::Result driverResult; // 工序 11 的执行与读回校验
     // 工序 1/3/5/6/9 的等价实现结果。这五步以前只有「跳过」和一句理由，

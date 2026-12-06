@@ -532,7 +532,21 @@ struct PackageDir
     std::vector<std::string> sysFiles;
 };
 
-std::vector<PackageDir> findPackages(const std::string& utf8Dir, std::string& error)
+bool isSkippedSubdir(const std::string& name, const std::vector<std::string>& skip)
+{
+    const std::string lower = lowerAscii(name);
+    for (const std::string& item : skip)
+    {
+        if (lowerAscii(item) == lower)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<PackageDir>
+findPackages(const std::string& utf8Dir, std::string& error, const std::vector<std::string>& skip)
 {
     std::vector<PackageDir> found;
     error.clear();
@@ -560,6 +574,12 @@ std::vector<PackageDir> findPackages(const std::string& utf8Dir, std::string& er
             break;
         }
         std::error_code typeEc;
+        if (it->is_directory(typeEc) && !typeEc && isSkippedSubdir(toUtf8(it->path().filename()), skip))
+        {
+            // 不进这一棵：srs/MS 与厂商目录同级，只取其中一套时靠这里切开。
+            it.disable_recursion_pending();
+            continue;
+        }
         if (!it->is_regular_file(typeEc))
         {
             continue;
@@ -695,7 +715,12 @@ std::string baseNameUtf8(const std::string& path)
 
 } // namespace
 
-Plan plan(const std::string& image, const std::string& srsDir, const std::string& mountKey)
+Plan plan(
+    const std::string& image,
+    const std::string& srsDir,
+    const std::string& mountKey,
+    const std::vector<std::string>& skipSubdirs
+)
 {
     Plan result;
     result.image = image;
@@ -730,7 +755,7 @@ Plan plan(const std::string& image, const std::string& srsDir, const std::string
     }
 
     std::string error;
-    const std::vector<PackageDir> dirs = findPackages(srsDir, error);
+    const std::vector<PackageDir> dirs = findPackages(srsDir, error, skipSubdirs);
     if (!error.empty())
     {
         result.error = error;

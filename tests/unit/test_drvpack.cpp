@@ -263,7 +263,7 @@ TEST_CASE("架构过滤：32 位驱动不能塞进 64 位系统（实测 0xc0000
     );
     writeSys(root / "srs" / "Demo" / "1" / "drivers" / "oldx86.sys", 0x014c);
     writeUtf16(
-        root / "srs" / "MS" / "Drv.reg",
+        root / "srs" / "Vendor2" / "Drv.reg",
         {
             "Windows Registry Editor Version 5.00",
             "",
@@ -276,7 +276,7 @@ TEST_CASE("架构过滤：32 位驱动不能塞进 64 位系统（实测 0xc0000
             R"("Service"="newx64")",
         }
     );
-    writeSys(root / "srs" / "MS" / "drivers" / "newx64.sys", 0x8664);
+    writeSys(root / "srs" / "Vendor2" / "drivers" / "newx64.sys", 0x8664);
 
     const drvpack::Plan x64 = drvpack::plan(
         pathUtf8(root), "C:\\FakeWindows\\Windows", {"ControlSet001"}, drvpack::TargetArch::X64
@@ -446,7 +446,7 @@ TEST_CASE("两套不重叠：工序 10 只装磁盘控制器，工序 11 只装�
     CHECK(sys64Plan.srs64CddKeys == 0);
     CHECK(sys64Plan.infPackageCount == 1);
 
-    // 工序 10（x86）：用 srs/ 的厂商包
+    // 工序 10 第一趟（x86）：只拿厂商目录，srs/MS 必须被排除在外
     const drvpack::Plan srs86Plan = drvpack::plan(
         pathUtf8(root),
         "C:\\FakeWindows\\Windows",
@@ -456,12 +456,38 @@ TEST_CASE("两套不重叠：工序 10 只装磁盘控制器，工序 11 只装�
     );
     REQUIRE(srs86Plan.ok);
     CHECK(srs86Plan.srsChoice == "srs");
-    // 我们的 srs/ 没按「厂商 / MS」拆成两个包（SC 是拆的），所以这一档会把
-    // Demo/1 和 MS 都带上；工序 11 在 x86 上再补 MS 时会去重，不会装两遍。
-    CHECK(srs86Plan.packageCount == 2);
+    CHECK(srs86Plan.packageCount == 1);
+    CHECK_FALSE(srs86Plan.msIncluded);
     CHECK(srs86Plan.infPackageCount == 0);
+    for (const drvpack::RegistryOp& op : srs86Plan.regOps)
+    {
+        CHECK(op.apiPath.find("msInbox") == std::string::npos);
+    }
 
-    // 工序 11（x86）：补 srs/MS 的 in-box 集合，不重复厂商包
+    // 工序 10 第二趟（x86）：MS SRS 单独一套
+    const drvpack::Plan ms86Plan = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X86,
+        drvpack::Set::MsSrs
+    );
+    REQUIRE(ms86Plan.ok);
+    CHECK(ms86Plan.msIncluded);
+    CHECK(ms86Plan.packageCount == 1);
+    CHECK(ms86Plan.infPackageCount == 0);
+    bool hasMs = false;
+    for (const drvpack::RegistryOp& op : ms86Plan.regOps)
+    {
+        if (op.apiPath.find("msInbox") != std::string::npos)
+        {
+            hasMs = true;
+        }
+        CHECK(op.apiPath.find("demoSata") == std::string::npos);
+    }
+    CHECK(hasMs);
+
+    // 工序 11（x86）：只装 vmd，MS 已经归工序 10 的第二趟，不再混进来
     const drvpack::Plan sys86Plan = drvpack::plan(
         pathUtf8(root),
         "C:\\FakeWindows\\Windows",
@@ -470,16 +496,60 @@ TEST_CASE("两套不重叠：工序 10 只装磁盘控制器，工序 11 只装�
         drvpack::Set::SystemDrivers
     );
     REQUIRE(sys86Plan.ok);
-    CHECK(sys86Plan.packageCount == 1);
-    bool hasMs = false;
+    CHECK(sys86Plan.packageCount == 0);
+    CHECK(sys86Plan.infPackageCount == 1);
     for (const drvpack::RegistryOp& op : sys86Plan.regOps)
     {
-        if (op.apiPath.find("msInbox") != std::string::npos)
-        {
-            hasMs = true;
-        }
+        CHECK(op.apiPath.find("msInbox") == std::string::npos);
         CHECK(op.apiPath.find("demoSata") == std::string::npos);
     }
+}
+
+TEST_CASE("MS SRS 是 i386 专用：x64 目标明确不装，但不算失败")
+{
+    const std::filesystem::path root = makeTempDir("osp-drvpack-ms-x64");
+    buildSplitPack(root);
+
+    const drvpack::Plan ms64 = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X64,
+        drvpack::Set::MsSrs
+    );
+    CHECK(ms64.ok); // No Support 同义：跳过，不报错
+    CHECK(ms64.msUnsupported);
+    CHECK_FALSE(ms64.msIncluded);
+    CHECK(ms64.copies.empty());
+    CHECK_FALSE(ms64.warnings.empty());
+}
+
+TEST_CASE("Set::All 一次装全：厂商 + MS 两套都在，且各自只出自己那部分")
+{
+    const std::filesystem::path root = makeTempDir("osp-drvpack-all");
+    buildSplitPack(root);
+
+    const drvpack::Plan all86 = drvpack::plan(
+        pathUtf8(root),
+        "C:\\FakeWindows\\Windows",
+        {"ControlSet001"},
+        drvpack::TargetArch::X86,
+        drvpack::Set::All
+    );
+    REQUIRE(all86.ok);
+    CHECK(all86.msIncluded);
+    CHECK(all86.packageCount == 2);    // Demo + MS
+    CHECK(all86.srsRoots.size() == 2); // 两个根各扫一次
+    CHECK(all86.infPackageCount == 1);
+
+    bool hasVendor = false;
+    bool hasMs = false;
+    for (const drvpack::RegistryOp& op : all86.regOps)
+    {
+        hasVendor = hasVendor || op.apiPath.find("demoSata") != std::string::npos;
+        hasMs = hasMs || op.apiPath.find("msInbox") != std::string::npos;
+    }
+    CHECK(hasVendor);
     CHECK(hasMs);
 }
 
@@ -507,6 +577,7 @@ TEST_CASE("setId 与 OS 名字能直接进报告")
 {
     CHECK(std::string(drvpack::setId(drvpack::Set::All)) == "all");
     CHECK(std::string(drvpack::setId(drvpack::Set::VendorSrs)) == "vendorSrs");
+    CHECK(std::string(drvpack::setId(drvpack::Set::MsSrs)) == "msSrs");
     CHECK(std::string(drvpack::setId(drvpack::Set::SystemDrivers)) == "systemDrivers");
 
     const drvpack::OsTarget os = drvpack::detectOsTarget();

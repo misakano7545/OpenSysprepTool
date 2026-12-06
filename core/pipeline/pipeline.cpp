@@ -669,6 +669,29 @@ Report plan(const Options& options)
             }
             stage.state = StageState::Pending;
             stage.detail = describeDriverPlan(target);
+            if (isSrs)
+            {
+                // 工序 10 的第二趟：MS SRS（SC 用 ScSRS.exe /ms 单独解这一套）。
+                report.msSrsPlan = drvpack::plan(
+                    options.cfg.sysprep.driverPackPath,
+                    std::string(),
+                    {},
+                    drvpack::TargetArch::Auto,
+                    drvpack::Set::MsSrs
+                );
+                if (report.msSrsPlan.ok && !report.msSrsPlan.srsUnsupported &&
+                    !report.msSrsPlan.msUnsupported)
+                {
+                    stage.detail += "；第二趟 MS SRS：" + describeDriverPlan(report.msSrsPlan);
+                }
+                else
+                {
+                    stage.detail += "；第二趟 MS SRS 跳过（" +
+                        (report.msSrsPlan.warnings.empty() ? std::string("没有可用的包")
+                                                           : report.msSrsPlan.warnings.front()) +
+                        "）";
+                }
+            }
             break;
         }
         case Exec::Unattend:
@@ -953,6 +976,53 @@ Report run(const Options& options, const ProgressFn& onStage)
                     (outcome.packagesAdded > 0 ? "、" + std::to_string(outcome.packagesAdded) + " 个 INF 包"
                                                : std::string()) +
                     "；" + outcome.verifySummary;
+            }
+
+            // 工序 10 的第二趟：MS SRS。SC 的日志里这一趟打的是
+            // `[Sysprep.LoadsrsDrivers] -ms|`，也就是同一个 exe 带 /ms 再解一套数据。
+            if (isSrs && outcome.ok)
+            {
+                report.msSrsPlan = drvpack::plan(
+                    options.cfg.sysprep.driverPackPath,
+                    std::string(),
+                    {},
+                    drvpack::TargetArch::Auto,
+                    drvpack::Set::MsSrs
+                );
+                if (report.msSrsPlan.ok && !report.msSrsPlan.msUnsupported &&
+                    !report.msSrsPlan.srsUnsupported)
+                {
+                    report.msSrsResult = drvpack::apply(report.msSrsPlan);
+                    for (const std::string& line : report.msSrsResult.log)
+                    {
+                        stage.lines.push_back("[MS SRS] " + line);
+                    }
+                    for (const std::string& warning : report.msSrsResult.warnings)
+                    {
+                        report.warnings.push_back("驱动包（MS SRS）：" + warning);
+                    }
+                    if (!report.msSrsResult.ok)
+                    {
+                        stage.state = StageState::Failed;
+                        stage.detail += "；MS SRS 失败：" + report.msSrsResult.error;
+                        failed = true;
+                    }
+                    else
+                    {
+                        stage.detail += "；MS SRS：" + std::to_string(report.msSrsResult.copied) +
+                            " 个 .sys、" + std::to_string(report.msSrsResult.servicesWritten) +
+                            " 条服务键、" + std::to_string(report.msSrsResult.cddWritten) + " 条 CDD 键";
+                    }
+                }
+                else
+                {
+                    // 不是失败：x64 目标上 MS 那一套（i386）本来就不装。
+                    stage.lines.push_back(
+                        "[MS SRS] 跳过：" +
+                        (report.msSrsPlan.warnings.empty() ? std::string("没有可用的包")
+                                                           : report.msSrsPlan.warnings.front())
+                    );
+                }
             }
             notify(stage);
             continue;
@@ -1413,6 +1483,7 @@ std::string toJson(const Report& report)
     };
 
     root["srsDrivers"] = driverJson(report.srsPlan, report.srsResult);
+    root["msSrsDrivers"] = driverJson(report.msSrsPlan, report.msSrsResult);
     root["driverPack"] = driverJson(report.driverPlan, report.driverResult);
 
     json sp;
@@ -1499,7 +1570,8 @@ std::string textReport(const Report& report)
                 out += "  执行失败  : " + result.error + "\n";
             }
         };
-    driverText("磁盘控制器扩展驱动（工序 10）", report.srsPlan, report.srsResult);
+    driverText("磁盘控制器扩展驱动（工序 10 · 厂商 SRS）", report.srsPlan, report.srsResult);
+    driverText("磁盘控制器扩展驱动（工序 10 · MS SRS）", report.msSrsPlan, report.msSrsResult);
     driverText("系统驱动（工序 11）", report.driverPlan, report.driverResult);
 
     // 部署组件

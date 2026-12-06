@@ -9,6 +9,18 @@
 
 ### Changed
 
+- **srs/ 按 SC 的做法拆成「厂商 SRS」与「MS SRS」两个包**：以前 `srs/` 是一棵整树，
+  工序 10 会把 `srs/MS` 一起带上（文档里也写着这是「一处如实的差异」）。
+  SC 的 `ScSRS.exe`（资源 `FUNK`）里其实是**两套内嵌数据**：`SRS` 与 `MS SRS`，
+  靠 `/ms` 开关分开解；`Scpt_unpacked.exe` 又把它打在 `[Sysprep.LoadsrsDrivers] -ms|`
+  这行日志里 —— 说明 MS 那一趟就在工序 10。
+  现在：`Set` 多一档 `MsSrs`，`srsinject::plan` 支持跳过子目录，工序 10 跑两趟
+  （厂商 → MS）各自出结论与计数；工序 11 不再补 `srs/MS`，只装 `vmd/`；
+  `ospt --adjust-drivers --set` 增加 `ms`。
+  MS 那套 18 个 `.sys` 实测全是 i386（逐个读 PE 头），x64 目标标「不装」而不是失败。
+  实机（真实驱动包，`--dry-run` / x86）：厂商 15 包 / 33 sys / 34 服务 / 848 CDD；
+  MS 1 包 / 18 sys / 47 服务 / 647 CDD；`--set system` 的 srs 计数归零。
+
 - **静默重启改为强制关闭挡路的程序**（ScClosebox 的机制等价）：原来一律传
   `bForceAppsClosed=FALSE`，一个「是否保存」的对话框就能把无人值守的部署卡在重启前。
   现在静默模式传 `TRUE`，倒计时模式仍传 `FALSE`（那是留给用户取消的机会）。

@@ -167,13 +167,17 @@ int runAdjustDriversCommandLine(int argc, char** argv)
     {
         set = osp::drvpack::Set::VendorSrs; // 工序 10
     }
+    else if (setText == "ms")
+    {
+        set = osp::drvpack::Set::MsSrs; // 工序 10 第二趟：srs/MS
+    }
     else if (setText == "system")
     {
         set = osp::drvpack::Set::SystemDrivers; // 工序 11
     }
     else if (setText != "all")
     {
-        std::printf("--set 只接受 all / srs / system，收到 %s\n", setText.c_str());
+        std::printf("--set 只接受 all / srs / ms / system，收到 %s\n", setText.c_str());
         return 2;
     }
 

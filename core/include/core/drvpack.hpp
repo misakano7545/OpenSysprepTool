@@ -45,11 +45,15 @@ enum class TargetArch
 // 工序 10 与工序 11 在 SC 里是两步（日志里分别叫 LoadsrsDrivers / Systemsettings.Driver），
 // 跑的是同一套注入引擎，差别在**装哪一套**。所以这里显式分出三档，
 // 免得两步各挂一次执行器时把同一批驱动装两遍。
+// SC 把 SRS 拆成**两套独立数据**：厂商 SRS 与 MS SRS（`ScSRS.exe /ms` 是第二套）。
+// 它俩在包里是同级目录（`srs/AMD`、`srs/MS`），所以这里也必须分成两档，
+// 否则工序 10 会把 MS 混进厂商那一批里，既数不清也选不了。
 enum class Set
 {
-    All,           // --adjust-drivers 的默认：厂商 SRS + 系统驱动全装
-    VendorSrs,     // 工序 10「磁盘控制器扩展驱动」：srs/（x86）或 srs64/（x64）
-    SystemDrivers, // 工序 11「系统驱动」：vmd/ 的标准 INF 包；x86 目标再加 srs/MS 的 in-box 集合
+    All,           // --adjust-drivers 的默认：厂商 SRS + MS SRS + 系统驱动全装
+    VendorSrs,     // 工序 10 第一趟：厂商 SRS —— srs/ 里除 MS 以外的厂商目录，或 srs64/
+    MsSrs,         // 工序 10 第二趟：MS SRS —— srs/MS 这一套（i386，x64 目标不装）
+    SystemDrivers, // 工序 11：vmd/ 的标准 INF 包
 };
 
 const char* setId(Set set);
@@ -97,7 +101,10 @@ struct Plan
     std::string error;
 
     std::string packRoot;                 // 驱动包根（OpenSysprepDriver）
-    std::string srsRoot;                  // <根>\srs，注册表绑定式（x86）
+    std::string srsRoot;                  // <<根>>\srs，注册表绑定式（x86）；多份时取第一份
+    std::vector<std::string> srsRoots;    // 本次真正扫过的注册表绑定式目录（厂商 / MS 各一份）
+    bool msIncluded = false;              // 本次是否带上了 MS SRS 那一套
+    bool msUnsupported = false;           // MS 那套没有（或目标架构不装）—— 不是失败
     std::string srs64Root;                // <根>\srs64，Win7 x64 SRS 切片（DriverStore + CDD 绑定）
     std::string infRoot;                  // <根>\vmd，标准 INF 包
     std::string systemRoot;               // C:\Windows

@@ -662,6 +662,8 @@ const char* setId(Set set)
     {
     case Set::VendorSrs:
         return "vendorSrs";
+    case Set::MsSrs:
+        return "msSrs";
     case Set::SystemDrivers:
         return "systemDrivers";
     case Set::All:
@@ -862,12 +864,28 @@ Plan plan(
     // 包根也可能直接就是 srs/ 本身（--srs 那种用法）：此时没有 srs/、srs64/、vmd/ 任何一个子目录。
     const bool srsIsRoot = !hasSrs && !hasSrs64 && !hasVmd;
 
-    // 工序 10「磁盘控制器扩展驱动」：按目标架构与 NT 版本选包。
+    // SC 的 SRS 是**两套数据**：厂商 SRS（`SRS Data`）与 MS SRS（`MS SRS Data`），
+    // 由 ScSRS.exe 用 `/ms` 分开解。包里它们是同级目录，所以这里按档分别选根。
+    const std::string msCandidate = join(hasSrs ? srsCandidate : result.packRoot, "MS");
+    const bool hasMs = fs::is_directory(win7::pathFromUtf8(msCandidate), code);
+    const std::vector<std::string> skipMs = {"MS"};
+
+    struct SrsRoot
+    {
+        std::string dir;
+        std::vector<std::string> skip;
+    };
+    std::vector<SrsRoot> roots;
+
+    const bool wantVendor = set == Set::VendorSrs || set == Set::All;
+    const bool wantMs = set == Set::MsSrs || set == Set::All;
+
+    // 工序 10 第一趟（厂商）：按目标架构与 NT 版本选包。
     //   x64 且包里有 srs64/ → srs64/（Win7 x64 SRS 切片，全部 amd64）
-    //   x86（含 NT5）       → srs/（XP/2003 那批 i386）
+    //   x86（含 NT5）       → srs/ 里除 MS 以外的厂商目录
     //   x64 但没有 srs64/    → 退回 srs/，只注入其中 amd64 的那几个
     // 选不到包不算失败 —— SC 在同样的位置打的是 No Support |，我们标 Skipped 并写清原因。
-    if (set != Set::SystemDrivers)
+    if (wantVendor)
     {
         if (result.arch == TargetArch::X64 && hasSrs64)
         {
@@ -877,7 +895,10 @@ Plan plan(
         }
         else if (hasSrs || srsIsRoot)
         {
-            result.srsRoot = hasSrs ? srsCandidate : result.packRoot;
+            const std::string vendorRoot = hasSrs ? srsCandidate : result.packRoot;
+            // srs64 里没有 MS 那一套：它是 amd64 切片，MS 是 XP 时代的 i386 集合。
+            roots.push_back({vendorRoot, skipMs});
+            result.srsRoot = vendorRoot;
             result.srsChoice = "srs";
             if (result.arch == TargetArch::X64)
             {
@@ -899,51 +920,73 @@ Plan plan(
             );
         }
     }
-    else if (result.arch == TargetArch::X86 && (hasSrs || srsIsRoot))
+
+    // 工序 10 第二趟（MS）：srs/MS 单独一套。全部是 i386，x64 目标不装
+    //（与 srs64 里已有 amd64 等价物这件事并不冲突：MS 那套没有 amd64 版本）。
+    if (wantMs)
     {
-        // 工序 11 在 x86 目标上补 srs/MS 那一块 in-box 集合（微软随 Windows 分发的驱动）。
-        // x64 上不补：srs/MS 也是 i386，srs64 里已经有等价物。
-        const std::string msCandidate = join(hasSrs ? srsCandidate : result.packRoot, "MS");
-        if (fs::is_directory(win7::pathFromUtf8(msCandidate), code))
+        if (result.arch != TargetArch::X86)
         {
-            result.srsRoot = msCandidate;
+            result.msUnsupported = true;
+            result.warnings.push_back(
+                "MS SRS 那一套全是 i386，目标 " + std::string(archId(result.arch)) +
+                " 不装（SC 的 MS SRS 也只有 32 位驱动）"
+            );
+        }
+        else if (!hasMs)
+        {
+            result.msUnsupported = true;
+            result.warnings.push_back("驱动包里没有 srs/MS：MS SRS 这一套没有包可用");
+        }
+        else
+        {
+            roots.push_back({msCandidate, {}});
+            result.msIncluded = true;
+            if (result.srsRoot.empty())
+            {
+                result.srsRoot = msCandidate;
+                result.srsChoice = "srs/MS";
+            }
         }
     }
 
-    if (set != Set::VendorSrs && hasVmd)
+    // 标准 INF 包只归工序 11（以及「装全」那一档）。工序 10 的任何一趟都不带它，
+    // 否则工序 10 会顺手把 vmd/ 也装掉，两道的分工就糊了。
+    if ((set == Set::SystemDrivers || set == Set::All) && hasVmd)
     {
         result.infRoot = vmdCandidate;
     }
 
     RedirectGuard guard;
 
-    // 注册表绑定式（srs/）：复用 srsinject 的解析与包扫描，只借它算出来的动作表。
-    srsinject::Plan offline;
-    if (!result.srsRoot.empty() && !result.useSrs64)
+    // 注册表绑定式包（srs/ 的厂商目录、srs/MS）：复用 srsinject 的解析与包扫描，
+    // 只借它算出来的动作表。厂商与 MS 是两套独立数据，各扫一次，再按目标路径去重合并。
+    std::vector<srsinject::Plan> offlinePlans;
+    for (const SrsRoot& scan : roots)
     {
-        offline = srsinject::plan(result.sysDrive, result.srsRoot, kOnlineMount);
+        srsinject::Plan offline = srsinject::plan(result.sysDrive, scan.dir, kOnlineMount, scan.skip);
+        if (!offline.ok)
+        {
+            result.warnings.push_back("注册表绑定式的 " + scan.dir + " 没解析出来（" + offline.error + "）");
+            continue;
+        }
+        result.srsRoots.push_back(scan.dir);
+        offlinePlans.push_back(std::move(offline));
     }
 
     const std::vector<std::string> infFiles = scanInfPackages(result.infRoot, result.warnings);
 
-    if (!offline.ok && infFiles.empty() && !result.useSrs64)
+    if (offlinePlans.empty() && infFiles.empty() && !result.useSrs64)
     {
-        if (set == Set::VendorSrs && result.srsUnsupported)
+        if (result.srsUnsupported || (result.msUnsupported && roots.empty()))
         {
             // 选包这一步就没选上，交给调用方按 Skipped 处理，不当作错误
-            result.warnings.push_back("本次没有可装的磁盘控制器扩展驱动");
+            result.warnings.push_back("本次没有可装的注册表绑定式驱动");
             result.ok = true;
             return result;
         }
-        result.error =
-            offline.error.empty() ? ("在 " + result.packRoot + " 下没找到可注入的驱动") : offline.error;
+        result.error = "在 " + result.packRoot + " 下没找到可注入的驱动";
         return result;
-    }
-    if (!offline.ok && !infFiles.empty() && !result.useSrs64 && !result.srsRoot.empty())
-    {
-        result.warnings.push_back(
-            "注册表绑定式的 srs/ 一个包都没解析出来（" + offline.error + "），本次只装标准 INF 包"
-        );
     }
 
     std::set<std::string> serviceNames;
@@ -952,9 +995,12 @@ Plan plan(
     std::set<std::string> droppedDrivers;  // 架构不符、被丢弃的 .sys 文件名（小写）
     std::set<std::string> droppedServices; // 因为驱动被丢弃而没有注册的服务
 
-    if (offline.ok)
+    // 两趟（厂商 / MS）共用这几个集合：同名服务、同一条 CDD、同一个落点只算一次。
+    std::set<std::string> keptServices;
+
+    for (const srsinject::Plan& offline : offlinePlans)
     {
-        result.packageCount = offline.packages.size();
+        result.packageCount += offline.packages.size();
         for (const srsinject::SrsPackage& package : offline.packages)
         {
             for (const std::string& name : package.serviceNames)
@@ -1015,7 +1061,6 @@ Plan plan(
             }
         };
 
-        std::set<std::string> keptServices;
         for (const srsinject::RegistryOp& op : offline.serviceOps)
         {
             // 服务指向的 .sys 被按架构丢掉了，且目标机本来也没有同名 in-box 驱动：
@@ -1070,8 +1115,8 @@ Plan plan(
         {
             result.warnings.push_back(warning);
         }
-        result.sysFileCount = result.copies.size();
     }
+    result.sysFileCount = result.copies.size();
 
     // ---- srs64/（Win7 x64 SRS）：整棵 System32 树按原布局铺过去，注册表只导 CDD
     if (result.useSrs64)
