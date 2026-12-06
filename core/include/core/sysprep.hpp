@@ -96,29 +96,36 @@ struct RunResult
     bool blocked = false;   // plan 有阻塞项，按规矩拒绝执行
     bool ok = false;        // 退出码为 0 且成功标记存在
     unsigned long exitCode = 0;
+    long long elapsedMs = 0;      // sysprep 从启动到退出的耗时（SC 实测约 113 秒）
+    bool staleTagRemoved = false; // 是否清掉过上一轮遗留的成功标记
     std::string commandLine;
     std::string error;      // 启动失败的原因
     std::string successTag; // 判定用的 tag 全路径
     bool successTagExists = false;
     std::string setuperrLog;               // 失败原因文件全路径
     std::vector<std::string> setuperrTail; // 最后若干行，便于直接贴进报告
-    std::vector<std::string> notes;        // 过程说明（含"退出码 0 但无 tag"这类矛盾）
+    std::string setupactLog;               // 主过程日志：setuperr 常常是空的，真正的线索在这
+    std::vector<std::string> setupactTail;
+    std::vector<std::string> notes; // 过程说明（含"退出码 0 但无 tag"这类矛盾）
 };
 
 // 成功标记与错误日志的位置（可用 systemRoot 覆盖，便于单测）。
 std::string successTagPath(const std::string& systemRoot = std::string());
 std::string setupErrLogPath(const std::string& systemRoot = std::string());
+std::string setupActLogPath(const std::string& systemRoot = std::string());
 
 // 只读最后 maxLines 行；文件不存在返回空。
 std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLines);
 
 // 执行。force=false 时若 report.blockers 非空则直接返回 blocked，不启动进程。
-// 单测通过 programOverride 指到可控的假程序，从而不真的封装本机。
+// 单测通过 programOverride 指到可控的假程序，从而不真的封装本机；
+// systemRoot 只影响「成功标记 / 日志从哪里读」，空 = 用本机 %SystemRoot%。
 RunResult
 run(const Report& report,
     const Options& options,
     bool force = false,
-    const std::string& programOverride = std::string());
+    const std::string& programOverride = std::string(),
+    const std::string& systemRoot = std::string());
 
 // ---- 工序序列（1:1 对标 SC 的 13 步） ----
 //

@@ -1013,7 +1013,8 @@ Report run(const Options& options, const ProgressFn& onStage)
             if (report.sysprep.ok)
             {
                 stage.state = StageState::Ok;
-                stage.detail = "退出码 0 且已生成 " + report.sysprep.successTag;
+                stage.detail = "退出码 0 且已生成 " + report.sysprep.successTag + "（耗时 " +
+                    std::to_string(report.sysprep.elapsedMs / 1000) + " 秒）";
             }
             else
             {

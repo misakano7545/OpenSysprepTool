@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -642,6 +643,13 @@ std::string setupErrLogPath(const std::string& systemRoot)
     return joinPath(systemRootOr(systemRoot), "\\System32\\Sysprep\\panther\\setuperr.log");
 }
 
+std::string setupActLogPath(const std::string& systemRoot)
+{
+    // setuperr.log 只在真有 error 级事件时才出现，绝大多数失败里它是空的或不存在；
+    // 真正说明「卡在哪一步」的是 setupact.log 的末尾。
+    return joinPath(systemRootOr(systemRoot), "\\System32\\Sysprep\\panther\\setupact.log");
+}
+
 std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLines)
 {
     std::vector<std::string> lines;
@@ -670,7 +678,12 @@ std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLi
     return lines;
 }
 
-RunResult run(const Report& report, const Options& options, bool force, const std::string& programOverride)
+RunResult
+run(const Report& report,
+    const Options& options,
+    bool force,
+    const std::string& programOverride,
+    const std::string& systemRoot)
 {
     RunResult result;
     result.commandLine = report.commandLine;
@@ -714,10 +727,39 @@ RunResult run(const Report& report, const Options& options, bool force, const st
     std::string line = buildCommandLine(options, program);
     result.commandLine = line;
 
+    // 判定只看 tag 在不在，所以上一轮留下的 tag 必须先清掉 ——
+    // 留着它，这一轮即便失败也会被读成成功，那是伪造结果，比直接失败更糟。
+    // 清不掉就不跑：宁可报错，也不给一个假的 ok。
+    result.successTag = successTagPath(systemRoot);
+    std::error_code removeError;
+    const std::filesystem::path wideTag(toWide(result.successTag));
+    if (std::filesystem::exists(wideTag, removeError))
+    {
+        removeError.clear();
+        const bool removed = std::filesystem::remove(wideTag, removeError);
+        if (!removed || removeError)
+        {
+            result.error = "无法删除上一轮遗留的成功标记 " + result.successTag + "（" +
+                removeError.message() + "），拒绝执行：留着它会把本次失败读成成功";
+            return result;
+        }
+        result.staleTagRemoved = true;
+        result.notes.push_back("已删除上一轮遗留的成功标记 " + result.successTag);
+    }
+    else if (removeError)
+    {
+        result.notes.push_back("探测成功标记时出错（" + removeError.message() + "）：" + result.successTag);
+    }
+
     std::uint32_t exitCode = 0;
     std::string launchError;
     result.attempted = true;
-    if (!dism::runCommand(line, exitCode, launchError))
+    const auto started = std::chrono::steady_clock::now();
+    const bool launched = dism::runCommand(line, exitCode, launchError);
+    result.elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
+            .count();
+    if (!launched)
     {
         result.error = launchError;
         return result;
@@ -725,20 +767,26 @@ RunResult run(const Report& report, const Options& options, bool force, const st
     result.exitCode = static_cast<unsigned long>(exitCode);
 
     // 结果判定只看文件证据。退出码 0 但没有 tag 是「没有成功」，不是「成功」。
-    result.successTag = successTagPath();
     result.successTagExists = std::filesystem::exists(std::filesystem::path(toWide(result.successTag)));
-    result.setuperrLog = setupErrLogPath();
+    result.setuperrLog = setupErrLogPath(systemRoot);
     result.setuperrTail = readTail(result.setuperrLog, 20);
+    result.setupactLog = setupActLogPath(systemRoot);
+    result.setupactTail = readTail(result.setupactLog, 30);
 
     if (result.exitCode != 0)
     {
         result.notes.push_back("sysprep 退出码非 0：" + std::to_string(result.exitCode));
     }
+    result.notes.push_back("sysprep 耗时 " + std::to_string(result.elapsedMs / 1000) + " 秒");
     if (!result.successTagExists)
     {
         result.notes.push_back(
             "未生成成功标记 " + result.successTag + "；sysprep 未完成系统准备，本次封装按失败处理"
         );
+        if (result.setuperrTail.empty() && !result.setupactTail.empty())
+        {
+            result.notes.push_back("setuperr.log 为空，失败线索看 " + result.setupactLog + " 末几行");
+        }
     }
     if (result.successTagExists && result.exitCode == 0)
     {
@@ -801,12 +849,16 @@ std::string runResultJson(const RunResult& result)
     root["blocked"] = result.blocked;
     root["ok"] = result.ok;
     root["exitCode"] = result.exitCode;
+    root["elapsedMs"] = result.elapsedMs;
+    root["staleTagRemoved"] = result.staleTagRemoved;
     root["commandLine"] = result.commandLine;
     root["error"] = result.error;
     root["successTag"] = result.successTag;
     root["successTagExists"] = result.successTagExists;
     root["setuperrLog"] = result.setuperrLog;
     root["setuperrTail"] = result.setuperrTail;
+    root["setupactLog"] = result.setupactLog;
+    root["setupactTail"] = result.setupactTail;
     root["notes"] = result.notes;
     return root.dump(2) + "\n";
 }

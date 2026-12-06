@@ -1121,7 +1121,7 @@ int runSysprep(int argc, char** argv)
     }
     if (outcome.attempted)
     {
-        std::printf("退出码 %lu\n", outcome.exitCode);
+        std::printf("退出码 %lu，耗时 %lld 秒\n", outcome.exitCode, outcome.elapsedMs / 1000);
         std::printf(
             "成功标记 %s: %s\n", outcome.successTag.c_str(), outcome.successTagExists ? "存在" : "不存在"
         );
@@ -1129,6 +1129,14 @@ int runSysprep(int argc, char** argv)
         {
             std::printf("setuperr.log 末 %zu 行:\n", outcome.setuperrTail.size());
             for (const std::string& line : outcome.setuperrTail)
+            {
+                std::printf("  | %s\n", line.c_str());
+            }
+        }
+        else if (!outcome.setupactTail.empty())
+        {
+            std::printf("setuperr.log 为空，setupact.log 末 %zu 行:\n", outcome.setupactTail.size());
+            for (const std::string& line : outcome.setupactTail)
             {
                 std::printf("  | %s\n", line.c_str());
             }

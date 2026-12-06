@@ -2,6 +2,8 @@
 
 #include <doctest/doctest.h>
 
+#include <windows.h>
+
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -430,4 +432,222 @@ TEST_CASE("sysprep: 审核模式给提示但不拦，待 OOBE 也只给提示")
         CHECK(report.warnings.size() == 1);
         CHECK(report.warnings[0].find("OOBE") != std::string::npos);
     }
+}
+
+// ---- 工序 8：run() 真的把进程调起来，判定只看「退出码 + tag」 ----
+//
+// 这些用例跑的是 CMake 另建的 tests/unit/fake_sysprep.cpp，它只读环境变量、
+// 只在指定路径写字，不会碰到本机的 Sysprep 目录，所以能在任何 CI 上跑。
+
+namespace {
+
+// 环境变量是进程级的，改完必须还原，否则会串到后面的用例。
+class EnvironmentScope
+{
+public:
+    EnvironmentScope(const wchar_t* name, const std::wstring& value) : name_(name)
+    {
+        wchar_t buffer[2048] = {};
+        const DWORD length = GetEnvironmentVariableW(name, buffer, 2048);
+        if (length > 0 && length < 2048)
+        {
+            had_ = true;
+            previous_.assign(buffer, length);
+        }
+        SetEnvironmentVariableW(name, value.empty() ? nullptr : value.c_str());
+    }
+
+    ~EnvironmentScope()
+    {
+        SetEnvironmentVariableW(name_.c_str(), had_ ? previous_.c_str() : nullptr);
+    }
+
+    EnvironmentScope(const EnvironmentScope&) = delete;
+    EnvironmentScope& operator=(const EnvironmentScope&) = delete;
+
+private:
+    std::wstring name_;
+    std::wstring previous_;
+    bool had_ = false;
+};
+
+std::string fakeSysprep()
+{
+    return std::string(OSP_FAKE_SYSPREP);
+}
+
+// run() 开头的闸门读 ok 与 blockers，所以这里给一份「计划成立、无阻塞」的最小 Report
+sysprep::Report readyReport()
+{
+    sysprep::Report report;
+    report.ok = true;
+    report.program = fakeSysprep();
+    report.programExists = true;
+    report.commandLine = "\"" + report.program + "\" /generalize /oobe /quit /quiet";
+    return report;
+}
+
+sysprep::Options readyOptions()
+{
+    sysprep::Options options;
+    options.afterAction = "quit";
+    return options;
+}
+
+bool hasNote(const sysprep::RunResult& result, const std::string& needle)
+{
+    for (const std::string& note : result.notes)
+    {
+        if (note.find(needle) != std::string::npos)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE("sysprep: run 只有在退出码为 0 且成功标记存在时才报成功")
+{
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-ok");
+    const std::filesystem::path tag = root / "System32" / "Sysprep" / "Sysprep_succeeded.tag";
+    std::filesystem::create_directories(tag.parent_path());
+
+    EnvironmentScope exitScope(L"OSP_FAKE_EXIT", L"0");
+    EnvironmentScope tagScope(L"OSP_FAKE_TAG", tag.wstring());
+    EnvironmentScope logScope(L"OSP_FAKE_LOG", L"");
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CHECK(outcome.attempted);
+    CHECK(outcome.ok);
+    CHECK(outcome.exitCode == 0);
+    CHECK(outcome.successTagExists);
+    CHECK_FALSE(outcome.staleTagRemoved);
+    CHECK(outcome.elapsedMs >= 0);
+    CHECK(outcome.commandLine.find(fakeSysprep()) != std::string::npos);
+}
+
+TEST_CASE("sysprep: run 退出码 0 但没有 tag 时按失败处理")
+{
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-notag");
+    std::filesystem::create_directories(root / "System32" / "Sysprep");
+
+    EnvironmentScope exitScope(L"OSP_FAKE_EXIT", L"0");
+    EnvironmentScope tagScope(L"OSP_FAKE_TAG", L"");
+    EnvironmentScope logScope(L"OSP_FAKE_LOG", L"");
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CHECK(outcome.attempted);
+    CHECK_FALSE(outcome.ok);
+    CHECK_FALSE(outcome.successTagExists);
+    CHECK(hasNote(outcome, "未生成成功标记"));
+}
+
+TEST_CASE("sysprep: run 启动前先清掉上一轮遗留的成功标记")
+{
+    // 这是最容易把失败读成成功的地方：tag 是判定依据，而上一轮留下的 tag
+    // 在本次 sysprep 根本没成功时也还在。不清掉，报告会说 ok=true。
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-stale");
+    const std::filesystem::path tag = root / "System32" / "Sysprep" / "Sysprep_succeeded.tag";
+    std::filesystem::create_directories(tag.parent_path());
+    {
+        std::ofstream out(tag, std::ios::binary);
+        out << "stale";
+    }
+    REQUIRE(std::filesystem::exists(tag));
+
+    // 假程序这次失败（退出码 1）且不写 tag
+    EnvironmentScope exitScope(L"OSP_FAKE_EXIT", L"1");
+    EnvironmentScope tagScope(L"OSP_FAKE_TAG", L"");
+    EnvironmentScope logScope(L"OSP_FAKE_LOG", L"");
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CHECK(outcome.staleTagRemoved);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.exitCode == 1);
+    CHECK_FALSE(std::filesystem::exists(tag));
+    CHECK(hasNote(outcome, "已删除上一轮遗留的成功标记"));
+}
+
+TEST_CASE("sysprep: run 退出码非 0 时即使 tag 在也报失败")
+{
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-exitcode");
+    const std::filesystem::path tag = root / "System32" / "Sysprep" / "Sysprep_succeeded.tag";
+    std::filesystem::create_directories(tag.parent_path());
+
+    EnvironmentScope exitScope(L"OSP_FAKE_EXIT", L"3");
+    EnvironmentScope tagScope(L"OSP_FAKE_TAG", tag.wstring());
+    EnvironmentScope logScope(L"OSP_FAKE_LOG", L"");
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CHECK(outcome.attempted);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.exitCode == 3);
+    CHECK(outcome.successTagExists);
+    CHECK(hasNote(outcome, "退出码非 0"));
+}
+
+TEST_CASE("sysprep: run 采集 setupact.log 末尾，setuperr 为空时指向它")
+{
+    // 失败时 setuperr.log 常常是空的或不存在，真正说明卡在哪的是 setupact.log
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-actlog");
+    const std::filesystem::path panther = root / "System32" / "Sysprep" / "panther";
+    std::filesystem::create_directories(panther);
+
+    EnvironmentScope exitScope(L"OSP_FAKE_EXIT", L"1");
+    EnvironmentScope tagScope(L"OSP_FAKE_TAG", L"");
+    EnvironmentScope logScope(L"OSP_FAKE_LOG", (panther / "setupact.log").wstring());
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CHECK_FALSE(outcome.ok);
+    REQUIRE(outcome.setupactTail.size() == 1);
+    CHECK(outcome.setupactTail.front().find("fake sysprep pass") != std::string::npos);
+    CHECK(outcome.setuperrTail.empty());
+    CHECK(hasNote(outcome, "setupact.log"));
+
+    // JSON 里也要带出来，否则 guest 里只能看 stdout
+    const std::string json = sysprep::runResultJson(outcome);
+    CHECK(json.find("\"elapsedMs\"") != std::string::npos);
+    CHECK(json.find("\"staleTagRemoved\"") != std::string::npos);
+    CHECK(json.find("\"setupactTail\"") != std::string::npos);
+}
+
+TEST_CASE("sysprep: 遗留 tag 删不掉时拒绝执行，不给假成功")
+{
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-locked");
+    const std::filesystem::path tag = root / "System32" / "Sysprep" / "Sysprep_succeeded.tag";
+    std::filesystem::create_directories(tag.parent_path());
+    {
+        std::ofstream out(tag, std::ios::binary);
+        out << "stale";
+    }
+
+    // 用只读句柄占住文件：Windows 上 delete 会失败
+    const HANDLE holder =
+        CreateFileW(tag.wstring().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(holder != INVALID_HANDLE_VALUE);
+
+    EnvironmentScope exitScope(L"OSP_FAKE_EXIT", L"0");
+    EnvironmentScope tagScope(L"OSP_FAKE_TAG", L"");
+    EnvironmentScope logScope(L"OSP_FAKE_LOG", L"");
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CloseHandle(holder);
+
+    CHECK_FALSE(outcome.attempted);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.find("拒绝执行") != std::string::npos);
 }

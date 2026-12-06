@@ -57,4 +57,11 @@ target_link_options(osp_unit_tests PRIVATE
   "/MANIFESTUAC:level='asInvoker' uiAccess='false'"
 )
 
+# 假 sysprep.exe：单测用它验证 run() 的「退出码 + 成功标记」判定，
+# 免得为了证明这条判定就真的把跑测试的机器封一次（不可逆）。
+add_executable(osp_fake_sysprep fake_sysprep.cpp)
+target_link_options(osp_fake_sysprep PRIVATE "/SUBSYSTEM:CONSOLE,6.01")
+add_dependencies(osp_unit_tests osp_fake_sysprep)
+target_compile_definitions(osp_unit_tests PRIVATE OSP_FAKE_SYSPREP="$<TARGET_FILE:osp_fake_sysprep>")
+
 add_test(NAME unit COMMAND osp_unit_tests)
