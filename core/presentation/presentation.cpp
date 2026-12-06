@@ -17,6 +17,58 @@ const std::vector<ModuleInfo> kModules = {
 
 } // namespace
 
+// Pictype1_* / Pictype2_* 的配色 → 主色。
+// SC 这两组是**位图**（四格图片 5 色、流星进度 5 色）；我们画的是矢量色块，
+// 所以这里取的是那一组的代表色 —— 选「蓝」得到蓝色进度条，选「橙」得到橙色。
+// 文案逐字取自 SC 语言文件（LANGS_SCCHS.bin）。
+bool picTypeColor(const std::string& picType, COLORREF& color)
+{
+    static const struct
+    {
+        const char* id;
+        COLORREF color;
+    } kPalette[] = {
+        {"Pictype1_Default", RGB(176, 182, 192)}, // 四格图片[灰]
+        {"Pictype1_blue", RGB(58, 150, 240)},
+        {"Pictype1_Red", RGB(228, 76, 72)},
+        {"Pictype1_green", RGB(84, 196, 128)},
+        {"Pictype1_Orange", RGB(250, 152, 56)},
+        {"Pictype2_blue", RGB(70, 150, 255)}, // 流星进度[蓝]
+        {"Pictype2_Orange", RGB(255, 150, 48)},
+        {"Pictype2_green", RGB(96, 210, 120)},
+        {"Pictype2_Red", RGB(255, 88, 72)},
+        {"Pictype2_purple", RGB(168, 112, 255)},
+    };
+    for (const auto& entry : kPalette)
+    {
+        if (picType == entry.id)
+        {
+            color = entry.color;
+            return true;
+        }
+    }
+    return false;
+}
+
+ModuleColor resolveColors(const Scene& scene, ModuleColor defaults)
+{
+    ModuleColor out = defaults;
+    if (scene.hasBarColor)
+    {
+        out.track = scene.barColor;
+    }
+    if (scene.hasBarHotColor)
+    {
+        out.fill = scene.barHotColor;
+    }
+    return out;
+}
+
+COLORREF resolveHotColor(const Scene& scene, COLORREF fallback)
+{
+    return scene.hasFontHotColor ? scene.fontHotColor : fallback;
+}
+
 // ---------------------------------------------------------------- 模块接口默认实现
 
 DWORD PresentationModule::windowExStyle() const
@@ -192,6 +244,65 @@ void paintScrim(HDC dc, int width, int height, int topPercent, COLORREF base)
     ::SelectObject(memory, previous);
     ::DeleteObject(strip);
     ::DeleteDC(memory);
+}
+
+void fillRoundedRect(HDC dc, const RECT& rect, int radius, COLORREF color)
+{
+    const int half = static_cast<int>((rect.bottom - rect.top) / 2);
+    const int r = std::max(0, std::min(radius, half));
+    if (r == 0)
+    {
+        fillRectColor(dc, rect, color);
+        return;
+    }
+    // CreateRoundRectRgn 的宽高要 +1，否则右/下边界少一像素（GDI 的区间是左闭右开）
+    HRGN region = ::CreateRoundRectRgn(rect.left, rect.top, rect.right + 1, rect.bottom + 1, r * 2, r * 2);
+    if (region == nullptr)
+    {
+        fillRectColor(dc, rect, color);
+        return;
+    }
+    HBRUSH brush = ::CreateSolidBrush(color);
+    ::FillRgn(dc, region, brush);
+    ::DeleteObject(brush);
+    ::DeleteObject(region);
+}
+
+void drawStretchedBitmap(HDC dc, const RECT& rect, HBITMAP bitmap)
+{
+    if (bitmap == nullptr)
+    {
+        return;
+    }
+    BITMAP info = {};
+    if (::GetObjectW(bitmap, sizeof(info), &info) == 0)
+    {
+        return;
+    }
+    const int saved = ::SaveDC(dc);
+    ::SetStretchBltMode(dc, HALFTONE);
+    ::SetBrushOrgEx(dc, 0, 0, nullptr);
+    HDC memory = ::CreateCompatibleDC(dc);
+    if (memory != nullptr)
+    {
+        HGDIOBJ previous = ::SelectObject(memory, bitmap);
+        ::StretchBlt(
+            dc,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            memory,
+            0,
+            0,
+            info.bmWidth,
+            info.bmHeight,
+            SRCCOPY
+        );
+        ::SelectObject(memory, previous);
+        ::DeleteDC(memory);
+    }
+    ::RestoreDC(dc, saved);
 }
 
 COLORREF blendColor(COLORREF from, COLORREF to, int percent)

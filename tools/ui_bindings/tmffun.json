@@ -613,11 +613,220 @@
           "text": "遇品牌电脑则设置相应品牌计算机属性"
         }
       }
+    },
+    "MlSkinTabSheet1": {
+      "note": "模块1设置：四套模块里「四格进度」这一套的配色与四段文字（SC 的 Gb_DM1_Fontset / Gb_DM1_Probarset / Gb_DM1_Textset）",
+      "controls": {
+        "Gb_DM1_Fontset": {
+          "kind": "group",
+          "text": "字体颜色设置"
+        },
+        "Lab_DM1_FontColor": {
+          "kind": "label",
+          "text": "文字常态颜色:"
+        },
+        "Ed_DM1_FontColor": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.fontColor"
+        },
+        "Btn_DM1_FontColorSet": {
+          "kind": "button",
+          "text": "取色(&C)",
+          "binding": "deploy.style.grid.fontColor",
+          "role": "color"
+        },
+        "Lab_DM1_FontHotColor": {
+          "kind": "label",
+          "text": "文字高亮颜色:"
+        },
+        "Ed_DM1_FontHotColor": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.fontHotColor"
+        },
+        "Btn_DM1_FontHotColorSet": {
+          "kind": "button",
+          "text": "取色(&D)",
+          "binding": "deploy.style.grid.fontHotColor",
+          "role": "color"
+        },
+        "Gb_DM1_Probarset": {
+          "kind": "group",
+          "text": "进度条颜色设置"
+        },
+        "Lab_DM1_ProBarColor": {
+          "kind": "label",
+          "text": "进度条底部颜色:"
+        },
+        "Ed_DM1_ProBarColor": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.barColor"
+        },
+        "Btn_DM1_ProBarColor": {
+          "kind": "button",
+          "text": "取色(&C)",
+          "binding": "deploy.style.grid.barColor",
+          "role": "color"
+        },
+        "Lab_DM1_ProBarHotColor": {
+          "kind": "label",
+          "text": "进度条高亮颜色:"
+        },
+        "Ed_DM1_ProBarHotColor": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.barHotColor"
+        },
+        "Btn_DM1_ProBarHotColor": {
+          "kind": "button",
+          "text": "取色(&D)",
+          "binding": "deploy.style.grid.barHotColor",
+          "role": "color"
+        },
+        "Gb_DM1_Textset": {
+          "kind": "group",
+          "text": "文字设置"
+        },
+        "Text1_DM1_Tilte": {
+          "kind": "label",
+          "text": "部署前标题:"
+        },
+        "Text1Ed_DM1_Tilte": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.title0"
+        },
+        "Text1_DM1_Text": {
+          "kind": "label",
+          "text": "部署前内容:"
+        },
+        "Text1Ed_DM1_Text": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.text0"
+        },
+        "Text2_DM1_Tilte": {
+          "kind": "label",
+          "text": "部署中标题:"
+        },
+        "Text2Ed_DM1_Tilte": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.title1"
+        },
+        "Text2_DM1_Text": {
+          "kind": "label",
+          "text": "部署中内容:"
+        },
+        "Text2Ed_DM1_Text": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.text1"
+        },
+        "Text3_DM1_Tilte": {
+          "kind": "label",
+          "text": "注册组件标题:"
+        },
+        "Text3Ed_DM1_Tilte": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.title2"
+        },
+        "Text3_DM1_Text": {
+          "kind": "label",
+          "text": "注册组件内容:"
+        },
+        "Text3Ed_DM1_Text": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.text2"
+        },
+        "Text4_DM1_Tilte": {
+          "kind": "label",
+          "text": "部署后标题:"
+        },
+        "Text4Ed_DM1_Tilte": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.title3"
+        },
+        "Text4_DM1_Text": {
+          "kind": "label",
+          "text": "部署后内容:"
+        },
+        "Text4Ed_DM1_Text": {
+          "kind": "edit",
+          "binding": "deploy.style.grid.text3"
+        },
+        "Btn_DM1_Save": {
+          "kind": "button",
+          "text": "保存(&S)",
+          "role": "save"
+        },
+        "Cb_DM1_Timer": {
+          "kind": "check",
+          "text": "开启安装计时",
+          "binding": "deploy.showElapsed"
+        }
+      }
+    },
+    "MlSkinTabSheet2": {
+      "note": "模块2设置：多彩进度条模块的进度条样式（SC 的 Gb_DM3_Pbset：Pbtype_* 三项 + 自定义样式的两张图）",
+      "controls": {
+        "Gb_DM3_Pbset": {
+          "kind": "group",
+          "text": "进度条设置"
+        },
+        "Lab_Pbtype": {
+          "kind": "label",
+          "text": "进度条样式 :"
+        },
+        "Cb_Pbtypes": {
+          "kind": "combo",
+          "binding": "deploy.progressBarStyle",
+          "items": [
+            "直角彩色",
+            "圆角彩色",
+            "自定义样式"
+          ]
+        },
+        "Lab_PbtypeDiybg": {
+          "kind": "label",
+          "text": "背景图:"
+        },
+        "Ed_PbtypeDiybg": {
+          "kind": "edit",
+          "binding": "deploy.progressBarBgImage"
+        },
+        "Btn_PbtypeDiybg": {
+          "kind": "button",
+          "text": "浏览(&B)",
+          "binding": "deploy.progressBarBgImage",
+          "role": "browse"
+        },
+        "Lab_PbtypeDiypro": {
+          "kind": "label",
+          "text": "进度图:"
+        },
+        "Ed_PbtypeDiypro": {
+          "kind": "edit",
+          "binding": "deploy.progressBarFillImage"
+        },
+        "Btn_PbtypeDiypro": {
+          "kind": "button",
+          "text": "浏览(&K)",
+          "binding": "deploy.progressBarFillImage",
+          "role": "browse"
+        },
+        "Gb_DM3_Basic": {
+          "kind": "group",
+          "text": "基本设置"
+        },
+        "Cb_DM2usetime": {
+          "kind": "check",
+          "text": "开启安装已用时间",
+          "binding": "deploy.showElapsed"
+        },
+        "Btn_DM2_Save": {
+          "kind": "button",
+          "text": "保存(&S)",
+          "role": "save"
+        }
+      }
     }
   },
   "unimplemented": {
-    "MlSkinTabSheet1": "模块1设置的控件尚未逐个核对（见 docs/SC窗体对照.md §4.4），本轮不做",
-    "MlSkinTabSheet2": "模块2设置同上，本轮不做",
     "MlSkinTabSheet5": "新增用户：账号/组/密码的落地方式待定，本轮不做",
     "MlSkinTabSheet8": "固定文件：主窗体字段已实现，这里的清单页待下一轮",
     "MlSkinTabSheet9": "取消固定：同上",
@@ -646,6 +855,13 @@
     "SA_Swb_oembgpic": "「遇品牌电脑则设置相应品牌桌面壁纸」：按品牌换图要先有全套品牌素材，本仓库不含任何品牌素材（宪章 §5）；壁纸在 OEM 页直接给一张图即可，不需要这个开关",
     "SA_Lab_oembgpic": "随上面的开关一起去掉",
     "SA_Swb_oemDeploy": "「遇品牌电脑则改变相应品牌部署图片」：同上，按品牌换部署图要先有素材；部署图片在部署过程页直接给路径",
-    "SA_Lab_oemDeploy": "随上面的开关一起去掉"
+    "SA_Lab_oemDeploy": "随上面的开关一起去掉",
+    "Pan_DM1_FontColor": "色块预览：SC 用 TMlSkinPanel 直接填纯色。我们的编辑框里就是 #RRGGBB，取色按钮回填后立刻可见，色块只是装饰；不建它免得出现一个永远不会变色的方块",
+    "Pan_DM1_FontHotColor": "同上，随色块预览一起去掉",
+    "Pan_DM1_ProBarColor": "同上，随色块预览一起去掉",
+    "Pan_DM1_ProBarHotColor": "同上，随色块预览一起去掉",
+    "ProBar_Demo": "进度条预览条：SC 的 TAeroColorProgressBar 现场画一条样例。部署页本身能看真效果（--preview-presentation），这里再画一条只是重复",
+    "Pb_Demo": "同上",
+    "Cb_DM2systime": "「显示系统当前时间」：部署页目前只画已用时间（elapsed），系统时间那一格还没画。绑定上去就是「存了不生效」，所以先不建这个勾选框；等部署页真的画出时钟再加"
   }
 }

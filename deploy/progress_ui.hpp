@@ -12,6 +12,8 @@
 // 取不到就退回纯色背景，绝不因为缺 DLL 而崩）。
 
 #include <cstdint>
+#include <memory>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -34,8 +36,27 @@ struct Presentation
     int resolutionY = 0;
     COLORREF fontColor = RGB(240, 240, 240);
     bool hasFontColor = false;
+    // 当前模块自己的配色（SC 的 Lab_DM*_FontHotColor / ProBarColor / ProBarHotColor）。
+    // 取不到该模块的配置时保持 false，模块用自己那套默认色。
+    COLORREF fontHotColor = RGB(255, 200, 96);
+    bool hasFontHotColor = false;
+    COLORREF barColor = RGB(52, 62, 78);
+    bool hasBarColor = false;
+    COLORREF barHotColor = RGB(58, 150, 240);
+    bool hasBarHotColor = false;
+    // 进度条样式（SC 的 Pbtype_*）：straight / fillet / diy
+    std::string barStyle;
+    std::string barBackgroundImage;
+    std::string barFillImage;
     // 三段部署文案（SC 部署模块的 Text1/2/4）与已用时间开关
     std::vector<StageText> stages;
+    // 当前模块自己的四段文案（SC 的 Text1~4_DM*：部署前/部署中/注册组件/部署后）。
+    // 下标 0..3；空串表示这段没配，stageFor() 回落到上面的三段 stages。
+    std::array<std::string, 4> moduleStageTitles;
+    std::array<std::string, 4> moduleStageTexts;
+    bool hasModuleStages = false;
+    // stageFor() 是 const 但要把「模块四段」当 StageText 返回，所以这里放一个可写缓存
+    mutable StageText moduleStage_;
     bool showElapsed = true;
 
     static Presentation fromPlan(const Plan& plan);
@@ -123,6 +144,13 @@ private:
     HGDIOBJ oldBitmap_ = nullptr;
     int width_ = 0;
     int height_ = 0;
+
+    // 进度条「自定义样式」的两张图（SC 的 Ed_PbtypeDiybg / Ed_PbtypeDiypro）。
+    // 用 GDI+ 解码，模块只拿到 BarImageSource 接口 —— core 里不出现 GDI+ 类型。
+    class GdiplusBarImage;
+    std::unique_ptr<GdiplusBarImage> barBackgroundImage_;
+    std::unique_ptr<GdiplusBarImage> barFillImage_;
+    void loadBarImages();
 
     // 背景图：多图模式下 imagePaths_ 里轮换，currentImage_ 是当前索引
     std::vector<std::string> imagePaths_;

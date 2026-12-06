@@ -85,22 +85,65 @@ private:
     static void paintBar(HDC dc, const Scene& scene)
     {
         const Layout rects = ColorBarModule().layout(scene.width, scene.height);
-        const ModuleColor colors = colorBarColors();
-        fillRectColor(dc, rects.progress, colors.track);
+        const ModuleColor colors = resolveColors(scene, colorBarColors());
 
         const int width = rects.progress.right - rects.progress.left;
+        const int height = rects.progress.bottom - rects.progress.top;
         const int filled = width * std::max(0, std::min(100, scene.percent)) / 100;
-        for (int x = 0; x < filled; ++x)
+
+        // 进度条样式（SC 的 Pbtype_*）在这里分三路：
+        //   0 直角彩色   —— 实心矩形（默认，和原来一样）
+        //   1 圆角彩色   —— 同一条，但两端做成胶囊圆角
+        //   2 自定义样式 —— 用用户给的两张图：底图铺满整条，进度图按百分比裁切
+        // 自定义样式缺图时退回直角彩色，绝不画一个空条出来。
+        const int style = scene.barStyle;
+        const bool custom = style == 2 && scene.barBackground != nullptr;
+        if (custom)
         {
-            // 每一列按「整条的进度位置」取色：越往后越往下走色相，
-            // 所以半条时是红橙，满条时是整道彩虹
-            const RECT line = {
-                rects.progress.left + x,
-                rects.progress.top,
-                rects.progress.left + x + 1,
-                rects.progress.bottom
+            scene.barBackground->paint(dc, rects.progress);
+        }
+        else if (style == 1)
+        {
+            fillRoundedRect(dc, rects.progress, height / 2, colors.track);
+        }
+        else
+        {
+            fillRectColor(dc, rects.progress, colors.track);
+        }
+        if (custom && scene.barFill != nullptr)
+        {
+            // 进度图按「整条」拉伸，再用裁剪区只露前面 filled 像素 —— 这样进度图不会
+            // 随着进度被横向压扁，视觉上才是「图在往前长」而不是「图越来越瘦」。
+            const RECT clip = {
+                rects.progress.left, rects.progress.top, rects.progress.left + filled, rects.progress.bottom
             };
-            fillRectColor(dc, line, hueAt(width <= 0 ? 0 : x * 100 / width));
+            const int saved = ::SaveDC(dc);
+            ::IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+            scene.barFill->paint(dc, rects.progress);
+            ::RestoreDC(dc, saved);
+        }
+        else
+        {
+            for (int x = 0; x < filled; ++x)
+            {
+                // 每一列按「整条的进度位置」取色：越往后越往下走色相，
+                // 所以半条时是红橙，满条时是整道彩虹
+                const RECT line = {
+                    rects.progress.left + x,
+                    rects.progress.top,
+                    rects.progress.left + x + 1,
+                    rects.progress.bottom
+                };
+                // 用户配了「进度条高亮色」就按 底槽色→高亮色 走渐变（SC 的
+                // Lab_DM1_ProBarColor / ProBarHotColor 就是这个意思）；
+                // 没配才用彩虹色相 —— 彩虹是这个模块的默认外观，不是唯一外观。
+                const int position = width <= 0 ? 0 : x * 100 / width;
+                fillRectColor(
+                    dc,
+                    line,
+                    scene.hasBarHotColor ? blendColor(colors.track, colors.fill, position) : hueAt(position)
+                );
+            }
         }
         // 顶部高光 + 底边阴影，做出「有厚度」的条
         if (filled > 0)

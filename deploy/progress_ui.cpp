@@ -223,6 +223,91 @@ std::vector<std::string> listImages(const std::string& directory)
 
 } // namespace
 
+// 进度条自定义样式的两张图：GDI+ 解码 + 按 rect 拉伸绘制。
+// 为什么不在 core 里直接收 HBITMAP：PNG/JPG 得靠 GDI+，而 core 不链 gdiplus，
+// 所以这里用接口把「怎么解码」留在页面侧，模块只问「帮我画到这个矩形」。
+class GraphProgressPage::GdiplusBarImage final : public BarImageSource
+{
+public:
+    explicit GdiplusBarImage(const std::string& utf8Path)
+    {
+        const GdiplusApi& api = gdiplus();
+        if (!api.available)
+        {
+            return;
+        }
+        const std::wstring wide = toWide(utf8Path);
+        void* image = nullptr;
+        if (api.createBitmapFromFile(wide.c_str(), &image) == 0)
+        {
+            image_ = image;
+        }
+    }
+
+    ~GdiplusBarImage() override
+    {
+        const GdiplusApi& api = gdiplus();
+        if (image_ != nullptr && api.available && api.disposeImage != nullptr)
+        {
+            api.disposeImage(image_);
+        }
+    }
+
+    GdiplusBarImage(const GdiplusBarImage&) = delete;
+    GdiplusBarImage& operator=(const GdiplusBarImage&) = delete;
+
+    bool valid() const
+    {
+        return image_ != nullptr;
+    }
+
+    bool paint(HDC dc, const RECT& rect) override
+    {
+        const GdiplusApi& api = gdiplus();
+        if (image_ == nullptr || !api.available)
+        {
+            return false;
+        }
+        void* graphics = nullptr;
+        if (api.createFromHdc(dc, &graphics) != 0 || graphics == nullptr)
+        {
+            return false;
+        }
+        api.drawImageRect(
+            graphics, image_, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+        );
+        api.deleteGraphics(graphics);
+        return true;
+    }
+
+private:
+    void* image_ = nullptr;
+};
+
+void GraphProgressPage::loadBarImages()
+{
+    if (presentation_.barStyle != "diy")
+    {
+        return;
+    }
+    if (!presentation_.barBackgroundImage.empty())
+    {
+        auto image = std::make_unique<GdiplusBarImage>(presentation_.barBackgroundImage);
+        if (image->valid())
+        {
+            barBackgroundImage_ = std::move(image);
+        }
+    }
+    if (!presentation_.barFillImage.empty())
+    {
+        auto image = std::make_unique<GdiplusBarImage>(presentation_.barFillImage);
+        if (image->valid())
+        {
+            barFillImage_ = std::move(image);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- Presentation
 
 Presentation Presentation::fromPlan(const Plan& plan)
@@ -242,6 +327,35 @@ Presentation Presentation::fromPlan(const Plan& plan)
     presentation.resolutionX = plan.presentationResolutionX;
     presentation.resolutionY = plan.presentationResolutionY;
     presentation.hasFontColor = parseHexColor(plan.presentationFontColor, presentation.fontColor);
+    // 四套模块各自的配色：先按当前 module 找自己那条，找不到就用全局字段/模块默认。
+    for (const Plan::ModuleStyle& style : plan.presentationModuleStyles)
+    {
+        if (style.id != presentation.module)
+        {
+            continue;
+        }
+        if (!style.fontColor.empty())
+        {
+            presentation.hasFontColor = parseHexColor(style.fontColor, presentation.fontColor);
+        }
+        presentation.hasFontHotColor = parseHexColor(style.fontHotColor, presentation.fontHotColor);
+        presentation.hasBarColor = parseHexColor(style.barColor, presentation.barColor);
+        presentation.hasBarHotColor = parseHexColor(style.barHotColor, presentation.barHotColor);
+        // Pictype：SC 是换位图，我们换成同一组的主色。用户显式填了 barHotColor 时以填的为准。
+        COLORREF paletteColor = 0;
+        if (!presentation.hasBarHotColor && picTypeColor(style.picType, paletteColor))
+        {
+            presentation.barHotColor = paletteColor;
+            presentation.hasBarHotColor = true;
+        }
+        presentation.moduleStageTitles = style.stageTitles;
+        presentation.moduleStageTexts = style.stageTexts;
+        presentation.hasModuleStages = true;
+        break;
+    }
+    presentation.barStyle = plan.presentationProgressBarStyle.empty() ? "straight" : plan.presentationProgressBarStyle;
+    presentation.barBackgroundImage = plan.presentationProgressBarBgImage;
+    presentation.barFillImage = plan.presentationProgressBarFillImage;
     presentation.stages = plan.presentationStages;
     presentation.showElapsed = plan.presentationShowElapsed;
     return presentation;
@@ -249,6 +363,36 @@ Presentation Presentation::fromPlan(const Plan& plan)
 
 const StageText* Presentation::stageFor(const std::string& phaseId) const
 {
+    // 模块自己的四段文案优先（SC 的 Text1~4_DM*）：
+    //   0 部署前 = preinstall，1 部署中 = install，2 注册组件 = postinstall，
+    //   3 部署后 = logon / desktop。
+    // 这一段和下面三段老字段并存，是因为「四段」是 SC 模块页里填的，
+    // 「三段」是部署设置页里填的全局兜底 —— 两边都填了就以模块页为准。
+    if (hasModuleStages)
+    {
+        int index = 3;
+        if (phaseId == "preinstall")
+        {
+            index = 0;
+        }
+        else if (phaseId == "install")
+        {
+            index = 1;
+        }
+        else if (phaseId == "postinstall")
+        {
+            index = 2;
+        }
+        const std::string& stageTitle = moduleStageTitles[static_cast<std::size_t>(index)];
+        const std::string& stageText = moduleStageTexts[static_cast<std::size_t>(index)];
+        if (!stageTitle.empty() || !stageText.empty())
+        {
+            moduleStage_.id = phaseId;
+            moduleStage_.title = stageTitle;
+            moduleStage_.text = stageText;
+            return &moduleStage_;
+        }
+    }
     // 与 core/deploy 的 stageTextFor 同一套映射：desktop / logon 都算「部署后」
     const char* wanted = "after";
     if (phaseId == "preinstall")
@@ -307,6 +451,7 @@ GraphProgressPage::GraphProgressPage(const Presentation& presentation, int total
     }
     applyResolution();
     loadImages();
+    loadBarImages();
 }
 
 GraphProgressPage::~GraphProgressPage()
@@ -791,6 +936,15 @@ void GraphProgressPage::paint(HDC dc)
     scene.showElapsed = presentation_.showElapsed;
     scene.hasFontColor = presentation_.hasFontColor;
     scene.fontColor = presentation_.fontColor;
+    scene.hasFontHotColor = presentation_.hasFontHotColor;
+    scene.fontHotColor = presentation_.fontHotColor;
+    scene.hasBarColor = presentation_.hasBarColor;
+    scene.barColor = presentation_.barColor;
+    scene.hasBarHotColor = presentation_.hasBarHotColor;
+    scene.barHotColor = presentation_.barHotColor;
+    scene.barStyle = presentation_.barStyle == "fillet" ? 1 : (presentation_.barStyle == "diy" ? 2 : 0);
+    scene.barBackground = barBackgroundImage_.get();
+    scene.barFill = barFillImage_.get();
 
     PageBackground background(*this);
     // 背景是页面级图层（SC 的 ScDeployBG 就在这里）：先铺背景，再让模块往上画。

@@ -4,6 +4,65 @@
 
 namespace {
 
+const ControlSpec kControlsSheet1[] = {
+    {"Gb_DM1_Fontset", "group", "字体颜色设置", 7, 3, 725, 62, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Lab_DM1_FontColor", "label", "文字常态颜色:", 3, 18, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Fontset"},
+    {"Ed_DM1_FontColor", "edit", "", 159, 11, 114, 26, "deploy.style.grid.fontColor", "", "", "", "", nullptr, 0, "Gb_DM1_Fontset"},
+    {"Btn_DM1_FontColorSet", "button", "取色(&C)", 279, 10, 75, 27, "deploy.style.grid.fontColor", "", "", "", "color", nullptr, 0, "Gb_DM1_Fontset"},
+    {"Btn_DM1_FontHotColorSet", "button", "取色(&D)", 647, 10, 75, 27, "deploy.style.grid.fontHotColor", "", "", "", "color", nullptr, 0, "Gb_DM1_Fontset"},
+    {"Ed_DM1_FontHotColor", "edit", "", 527, 11, 114, 26, "deploy.style.grid.fontHotColor", "", "", "", "", nullptr, 0, "Gb_DM1_Fontset"},
+    {"Lab_DM1_FontHotColor", "label", "文字高亮颜色:", 360, 18, 105, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Fontset"},
+    {"Gb_DM1_Probarset", "group", "进度条颜色设置", 7, 71, 725, 74, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Lab_DM1_ProBarColor", "label", "进度条底部颜色:", 3, 18, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Probarset"},
+    {"Ed_DM1_ProBarColor", "edit", "", 159, 11, 114, 26, "deploy.style.grid.barColor", "", "", "", "", nullptr, 0, "Gb_DM1_Probarset"},
+    {"Btn_DM1_ProBarColor", "button", "取色(&C)", 279, 10, 75, 27, "deploy.style.grid.barColor", "", "", "", "color", nullptr, 0, "Gb_DM1_Probarset"},
+    {"Btn_DM1_ProBarHotColor", "button", "取色(&D)", 647, 10, 75, 27, "deploy.style.grid.barHotColor", "", "", "", "color", nullptr, 0, "Gb_DM1_Probarset"},
+    {"Ed_DM1_ProBarHotColor", "edit", "", 527, 11, 114, 26, "deploy.style.grid.barHotColor", "", "", "", "", nullptr, 0, "Gb_DM1_Probarset"},
+    {"Lab_DM1_ProBarHotColor", "label", "进度条高亮颜色:", 360, 18, 105, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Probarset"},
+    {"Gb_DM1_Textset", "group", "文字设置", 7, 151, 725, 146, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Text1_DM1_Tilte", "label", "部署前标题:", 3, 10, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text1Ed_DM1_Tilte", "edit", "", 103, 3, 251, 26, "deploy.style.grid.title0", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text1_DM1_Text", "label", "部署前内容:", 371, 10, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text1Ed_DM1_Text", "edit", "", 471, 3, 251, 26, "deploy.style.grid.text0", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text2_DM1_Tilte", "label", "部署中标题:", 3, 42, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text2Ed_DM1_Tilte", "edit", "", 103, 35, 251, 26, "deploy.style.grid.title1", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text2_DM1_Text", "label", "部署中内容:", 371, 42, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text2Ed_DM1_Text", "edit", "", 471, 35, 251, 26, "deploy.style.grid.text1", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text3_DM1_Tilte", "label", "注册组件标题:", 3, 74, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text3Ed_DM1_Tilte", "edit", "", 103, 67, 251, 26, "deploy.style.grid.title2", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text3_DM1_Text", "label", "注册组件内容:", 371, 74, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text3Ed_DM1_Text", "edit", "", 471, 67, 251, 26, "deploy.style.grid.text2", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text4_DM1_Tilte", "label", "部署后标题:", 3, 106, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text4Ed_DM1_Tilte", "edit", "", 103, 99, 251, 26, "deploy.style.grid.title3", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text4_DM1_Text", "label", "部署后内容:", 371, 106, 94, 21, "", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Text4Ed_DM1_Text", "edit", "", 471, 99, 251, 26, "deploy.style.grid.text3", "", "", "", "", nullptr, 0, "Gb_DM1_Textset"},
+    {"Btn_DM1_Save", "button", "保存(&S)", 640, 303, 89, 27, "", "", "", "", "save", nullptr, 0, nullptr},
+    {"Cb_DM1_Timer", "check", "开启安装计时", 10, 311, 163, 17, "deploy.showElapsed", "", "", "", "", nullptr, 0, nullptr},
+};
+const int kControlCountSheet1 = static_cast<int>(sizeof(kControlsSheet1) / sizeof(kControlsSheet1[0]));
+
+const char* const kItems_Cb_Pbtypes[] = {
+    "直角彩色",
+    "圆角彩色",
+    "自定义样式",
+};
+const ControlSpec kControlsSheet2[] = {
+    {"Gb_DM3_Pbset", "group", "进度条设置", 7, 11, 725, 78, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Lab_Pbtype", "label", "进度条样式 :", 3, 10, 76, 21, "", "", "", "", "", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Cb_Pbtypes", "combo", "", 85, 3, 108, 26, "deploy.progressBarStyle", "", "", "", "", kItems_Cb_Pbtypes, 3, "Gb_DM3_Pbset"},
+    {"Lab_PbtypeDiybg", "label", "背景图:", 199, 10, 74, 21, "", "", "", "", "", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Ed_PbtypeDiybg", "edit", "", 279, 3, 105, 26, "deploy.progressBarBgImage", "", "", "", "", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Btn_PbtypeDiybg", "button", "浏览(&B)", 390, 3, 75, 27, "deploy.progressBarBgImage", "", "", "", "browse", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Lab_PbtypeDiypro", "label", "进度图:", 483, 10, 54, 21, "", "", "", "", "", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Ed_PbtypeDiypro", "edit", "", 536, 3, 105, 26, "deploy.progressBarFillImage", "", "", "", "", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Btn_PbtypeDiypro", "button", "浏览(&K)", 647, 2, 75, 27, "deploy.progressBarFillImage", "", "", "", "browse", nullptr, 0, "Gb_DM3_Pbset"},
+    {"Gb_DM3_Basic", "group", "基本设置", 7, 95, 725, 210, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Cb_DM2usetime", "check", "开启安装已用时间", 211, 43, 163, 17, "deploy.showElapsed", "", "", "", "", nullptr, 0, "Gb_DM3_Basic"},
+    {"Cb_DM2systime", "check", "显示系统当前时间", 363, 43, 163, 17, "deploy.showSystemTime", "", "", "", "", nullptr, 0, "Gb_DM3_Basic"},
+    {"Btn_DM2_Save", "button", "保存(&S)", 643, 311, 89, 27, "", "", "", "", "save", nullptr, 0, nullptr},
+};
+const int kControlCountSheet2 = static_cast<int>(sizeof(kControlsSheet2) / sizeof(kControlsSheet2[0]));
+
 const ControlSpec kControlsSheet3[] = {
     {"Rb_SmartMoveDocuments", "radio", "智能转移目录", 19, 37, 134, 17, "optimization.documentsSmart", "moveDocuments", "smart", "", "", nullptr, 0, nullptr},
     {"Rb_DiyMoveDocuments", "radio", "指定转移目录", 19, 140, 134, 17, "optimization.documentsSmart", "moveDocuments", "diy", "", "", nullptr, 0, nullptr},
@@ -175,17 +234,17 @@ const int kControlCountSheet15 = static_cast<int>(sizeof(kControlsSheet15) / siz
 const TabSpec kTabSheet1 = {
     "MlSkinTabSheet1",
     "模块1设置",
-    "模块1设置的控件尚未逐个核对（见 docs/SC窗体对照.md §4.4），本轮不做",
-    nullptr,
-    0,
+    "模块1设置：四套模块里「四格进度」这一套的配色与四段文字（SC 的 Gb_DM1_Fontset / Gb_DM1_Probarset / Gb_DM1_Textset）",
+    kControlsSheet1,
+    kControlCountSheet1,
 };
 
 const TabSpec kTabSheet2 = {
     "MlSkinTabSheet2",
     "模块2设置",
-    "模块2设置同上，本轮不做",
-    nullptr,
-    0,
+    "模块2设置：多彩进度条模块的进度条样式（SC 的 Gb_DM3_Pbset：Pbtype_* 三项 + 自定义样式的两张图）",
+    kControlsSheet2,
+    kControlCountSheet2,
 };
 
 const TabSpec kTabSheet3 = {

@@ -159,6 +159,35 @@ json encode(const Config& cfg)
         j["deploy"]["tamperFiles"] = std::move(tamper);
     }
 
+    // 四套模块各自的配色与文字（SC 的 Gb_DM*_Fontset/Probarset/Textset）。
+    // 只写用户真填了的模块，空表就是不覆盖任何模块的默认色。
+    {
+        json styles = json::object();
+        for (const auto& item : dp.moduleStyles)
+        {
+            json style;
+            style["fontColor"] = item.second.fontColor;
+            style["fontHotColor"] = item.second.fontHotColor;
+            style["barColor"] = item.second.barColor;
+            style["barHotColor"] = item.second.barHotColor;
+            style["picType"] = item.second.picType;
+            json titles = json::array();
+            json texts = json::array();
+            for (std::size_t i = 0; i < 4; ++i)
+            {
+                titles.push_back(item.second.stageTitles[i]);
+                texts.push_back(item.second.stageTexts[i]);
+            }
+            style["stageTitles"] = std::move(titles);
+            style["stageTexts"] = std::move(texts);
+            styles[item.first] = std::move(style);
+        }
+        j["deploy"]["moduleStyles"] = std::move(styles);
+        j["deploy"]["progressBarStyle"] = dp.progressBarStyle;
+        j["deploy"]["progressBarBgImage"] = dp.progressBarBgImage;
+        j["deploy"]["progressBarFillImage"] = dp.progressBarFillImage;
+    }
+
     j["oem"] = {
         {"manufacturer", om.manufacturer},
         {"model", om.model},
@@ -331,6 +360,41 @@ ParseResult fromJson(const std::string& text)
             cfg.deploy.deployResolutionX = dp.value("deployResolutionX", 0);
             cfg.deploy.deployResolutionY = dp.value("deployResolutionY", 0);
             cfg.deploy.fontColor = dp.value("fontColor", std::string{});
+            // 四套模块各自的配色与文字（SC 的 Gb_DM*_Fontset/Probarset/Textset）
+            cfg.deploy.moduleStyles.clear();
+            if (dp.contains("moduleStyles") && dp["moduleStyles"].is_object())
+            {
+                for (const auto& entry : dp["moduleStyles"].items())
+                {
+                    const auto& style = entry.value();
+                    DeploySettings::ModuleStyle parsed;
+                    parsed.fontColor = style.value("fontColor", std::string());
+                    parsed.fontHotColor = style.value("fontHotColor", std::string());
+                    parsed.barColor = style.value("barColor", std::string());
+                    parsed.barHotColor = style.value("barHotColor", std::string());
+                    parsed.picType = style.value("picType", std::string());
+                    if (style.contains("stageTitles") && style["stageTitles"].is_array())
+                    {
+                        const auto& titles = style["stageTitles"];
+                        for (std::size_t i = 0; i < 4 && i < titles.size(); ++i)
+                        {
+                            parsed.stageTitles[i] = titles[i].get<std::string>();
+                        }
+                    }
+                    if (style.contains("stageTexts") && style["stageTexts"].is_array())
+                    {
+                        const auto& texts = style["stageTexts"];
+                        for (std::size_t i = 0; i < 4 && i < texts.size(); ++i)
+                        {
+                            parsed.stageTexts[i] = texts[i].get<std::string>();
+                        }
+                    }
+                    cfg.deploy.moduleStyles[entry.key()] = std::move(parsed);
+                }
+            }
+            cfg.deploy.progressBarStyle = dp.value("progressBarStyle", std::string{});
+            cfg.deploy.progressBarBgImage = dp.value("progressBarBgImage", std::string{});
+            cfg.deploy.progressBarFillImage = dp.value("progressBarFillImage", std::string{});
             cfg.deploy.verifyIntegrity = dp.value("verifyIntegrity", false);
             cfg.deploy.hijackMode = dp.value("hijackMode", std::string("terminate"));
             cfg.deploy.hijackTip = dp.value("hijackTip", std::string{});

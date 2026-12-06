@@ -5,8 +5,28 @@
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
+- **四套模块各自的配色与文字设置（SC 的 `Gb_DM1_Fontset` / `Gb_DM1_Probarset` / `Text1~4_DM1_*` /
+  `Pbtype_*` / `Pictype*`）**：以前整页标着「不做」，理由是「部署端是命令行没有外壳」——
+  那句话在四个呈现模块真拆开之后就过期了。现在每套模块可以有自己的一组颜色与四段文案：
+
+  - 配置 `deploy.moduleStyles[grid|trueTrans|colorBar|image]`：`fontColor` / `fontHotColor` /
+    `barColor` / `barHotColor` / `picType` + `stageTitles[4]` / `stageTexts[4]`
+    （四段 = 部署前/部署中/注册组件/部署后，SC 的 Text1~4）
+  - 计划文件带 `presentation.moduleStyles`，部署端按当前模块取自己那条；
+    颜色非法（非 `#RRGGBB`）在生成计划时就拒绝，而不是部署时静默忽略
+  - `Pbtype`：`deploy.progressBarStyle` = straight（直角）/ fillet（圆角，真的切角）/
+    diy（自定义：`progressBarBgImage` + `progressBarFillImage` 两张图，页面用 GDI+ 解码后交给模块）
+  - `Pictype`：`Pictype1_*`（四格图片 5 色）/ `Pictype2_*`（流星进度 5 色）映射成同一组的主色 ——
+    SC 是换位图，我们没有那批素材也不从 SC 抠图（§5），所以文案与 id 照抄、实现是矢量色
+  - 界面：模块1页 38 个控件（4 组颜色 + 4×2 段文字 + 保存 + 计时）、模块2页 12 个控件
+    （进度条样式 + 两张图 + 保存），坐标全部来自 DFM；取色按钮弹 `ChooseColorW` 回填 `#RRGGBB`
+  - 新增 `tools/verify_module_styles.py`（已进 CI）：`--preview-presentation` 出 BMP 后**比像素**，
+    证明换色/换样式/换文案真的改画面。第一版它是红的 —— 多彩模块填充色写死走彩虹环，
+    根本没读 `colors.fill`，这条断言就是为抓这个写的
+
+### Fixed
 - **虚拟内存大小（倍数 / 固定值）补齐 SC 的三件事**：之前倍数额是 `int`，`1.5` 会被
   `stoi` 静默截成 `1`；`PagingFiles` 只写一条；也不检查目标分区放不放得下。
   反汇编 `ScDeploy`（`unpack/FUNM.exe` 的 `DiyPageFiles`，0x68656c）后确认：

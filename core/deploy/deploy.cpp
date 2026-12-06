@@ -312,6 +312,44 @@ Plan load(const std::string& utf8Directory)
                 }
             }
         }
+        plan.presentationModuleStyles.clear();
+        if (presentation.contains("moduleStyles") && presentation["moduleStyles"].is_array())
+        {
+            for (const auto& item : presentation["moduleStyles"])
+            {
+                Plan::ModuleStyle style;
+                style.id = item.value("id", std::string());
+                if (style.id.empty())
+                {
+                    continue;
+                }
+                style.fontColor = item.value("fontColor", std::string());
+                style.fontHotColor = item.value("fontHotColor", std::string());
+                style.barColor = item.value("barColor", std::string());
+                style.barHotColor = item.value("barHotColor", std::string());
+                style.picType = item.value("picType", std::string());
+                if (item.contains("stageTitles") && item["stageTitles"].is_array())
+                {
+                    const auto& titles = item["stageTitles"];
+                    for (std::size_t i = 0; i < 4 && i < titles.size(); ++i)
+                    {
+                        style.stageTitles[i] = titles[i].get<std::string>();
+                    }
+                }
+                if (item.contains("stageTexts") && item["stageTexts"].is_array())
+                {
+                    const auto& texts = item["stageTexts"];
+                    for (std::size_t i = 0; i < 4 && i < texts.size(); ++i)
+                    {
+                        style.stageTexts[i] = texts[i].get<std::string>();
+                    }
+                }
+                plan.presentationModuleStyles.push_back(std::move(style));
+            }
+        }
+        plan.presentationProgressBarStyle = presentation.value("progressBarStyle", std::string());
+        plan.presentationProgressBarBgImage = presentation.value("progressBarBgImage", std::string());
+        plan.presentationProgressBarFillImage = presentation.value("progressBarFillImage", std::string());
         plan.presentationShowElapsed = presentation.value("showElapsed", true);
         plan.rebootAfterDeploy = presentation.value("rebootAfterDeploy", false);
         plan.rebootSilent = presentation.value("rebootSilent", true);

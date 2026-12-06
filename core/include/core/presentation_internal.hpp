@@ -15,6 +15,13 @@ struct ModuleColor
     COLORREF track = RGB(52, 62, 78);
 };
 
+// 把 Scene 里用户配的颜色叠到模块默认色上：配了就用配的，没配就用模块自己的默认色。
+// 为什么放在这里而不是每个模块里各写一遍：四个模块的默认色不同，
+// 「哪些值被用户覆盖了」这件事必须只有一处判断，否则同一个配置在四个模块里表现不一致。
+ModuleColor resolveColors(const Scene& scene, ModuleColor defaults);
+// 强调色（SC 的 Lab_DM1_FontHotColor）：没配就用模块默认的高亮色
+COLORREF resolveHotColor(const Scene& scene, COLORREF fallback);
+
 ModuleColor gridColors();
 ModuleColor trueTransColors();
 ModuleColor colorBarColors();

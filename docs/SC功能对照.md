@@ -185,7 +185,7 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | 跳过 OOBE / 自动新增用户 / 开启 Administrator | `Cb_Skipoobe` / `Cb_AddUser` / `Cb_Admin` | ✅ |
 | **禁止在虚拟机里部署** | `Btn_DisableVmrun` | ✅（CPUID hypervisor 位 + 厂商串判定） |
 | **校验文件防篡改**（锁定文件 + MD5 + 篡改提示） | `Cb_Tampering` + `Items_Tampering` / `Items_FileMd5` / `Lab_TamperingTip` | ✅（部署前闸门，MD5 用 RFC 1321 实现，与 certutil 交叉验证） |
-| **四套模块各自的配色与文字设置** | `Gb_DM1_Fontset` / `Gb_DM1_Probarset` / `Text1~4_DM1_*` / `Pbtype_*` / `Pictype*` | ⬜ |
+| **四套模块各自的配色与文字设置** | `Gb_DM1_Fontset` / `Gb_DM1_Probarset` / `Text1~4_DM1_*` / `Pbtype_*` / `Pictype*` | ✅ 每套模块四条颜色 + 四段文案（`deploy.moduleStyles`）；模块1/2 两页按 DFM 坐标建出 50 个控件；Pbtype 三种样式（直角/圆角/自定义图）真的改画法；Pictype 两组各五色（SC 换位图、我们换主色）。见 §11.27 |
 | 模块附加开关（安装计时 / 已用时间 / 系统时间 / 快捷键启动） | `Cb_DM1_Timer` / `Cb_DM2usetime` / `Cb_DM2systime` / `Cb_Openhotkey` | ⬜ |
 
 ---

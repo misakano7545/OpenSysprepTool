@@ -71,7 +71,7 @@ private:
     static void paintCells(HDC dc, const Scene& scene)
     {
         const Layout rects = GridModule().layout(scene.width, scene.height);
-        const ModuleColor colors = gridColors();
+        const ModuleColor colors = resolveColors(scene, gridColors());
         const int gap = 14;
         const int cellWidth = (rects.progress.right - rects.progress.left - gap * 3) / 4;
         // 100% 时才填满四格；0% 时一格都不填

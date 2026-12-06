@@ -21,6 +21,15 @@
 
 namespace osp::deploy {
 
+// 进度条「自定义样式」的两张图（SC 的 Ed_PbtypeDiybg / Ed_PbtypeDiypro）。
+// 和背景图一样用接口而不是 HBITMAP：页面用 GDI+ 解码 PNG/JPG，模块只负责「铺到哪」。
+class BarImageSource
+{
+public:
+    virtual ~BarImageSource() = default;
+    // 把图画进 rect；返回 false 表示这张图不可用（模块应退回纯色）
+    virtual bool paint(HDC dc, const RECT& rect) = 0;
+};
 // 模块执行时需要的一切状态（只读）。页面每帧组一份，模块不持有任何页面状态。
 struct Scene
 {
@@ -50,6 +59,20 @@ struct Scene
     bool hasBackground = false;
     bool hasFontColor = false;
     COLORREF fontColor = RGB(226, 232, 240);
+    // 模块自己的配色（SC 的 Lab_DM1_FontHotColor / ProBarColor / ProBarHotColor）。
+    // 没配置时保持 has* = false，模块用自己那套默认色 —— 四个模块的默认色本来就不同，
+    // 这正是「真的拆开了」的可见证据。
+    bool hasFontHotColor = false;
+    COLORREF fontHotColor = RGB(255, 200, 96);
+    bool hasBarColor = false;
+    COLORREF barColor = RGB(52, 62, 78);
+    bool hasBarHotColor = false;
+    COLORREF barHotColor = RGB(58, 150, 240);
+    // 进度条样式（SC 的 Pbtype_*）：0 = 直角彩色，1 = 圆角彩色，2 = 自定义（用下面两张图）
+    int barStyle = 0;
+    // 自定义样式用的两张图（页面加载好塞进来；空 = 退回纯色）
+    BarImageSource* barBackground = nullptr;
+    BarImageSource* barFill = nullptr;
 };
 
 // 模块决定的版面。单测拿它断言「四个模块的布局确实不一样」，
@@ -113,6 +136,12 @@ void drawTextAligned(
     HDC dc, const RECT& area, const std::wstring& text, COLORREF color, HFONT font, UINT flags
 );
 COLORREF blendColor(COLORREF from, COLORREF to, int percent);
+// Pictype1_* / Pictype2_* → 主色（SC 用位图换色，我们画矢量色块，取同一组的代表色）
+bool picTypeColor(const std::string& picType, COLORREF& color);
+// 圆角实心矩形（进度条「圆角彩色」样式用；radius 会被夹到高度的一半）
+void fillRoundedRect(HDC dc, const RECT& rect, int radius, COLORREF color);
+// 把位图拉伸铺满 rect（进度条「自定义样式」的底图/进度图）
+void drawStretchedBitmap(HDC dc, const RECT& rect, HBITMAP bitmap);
 
 // 背景图上的可读性压暗（GDI 没有 alpha）：从 topRatio 处开始，逐行加深到 base。
 // 上半屏保持原图可见，文字区才压暗 —— 一块实心暗带会把图整片盖掉，

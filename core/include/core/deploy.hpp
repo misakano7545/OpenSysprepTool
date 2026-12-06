@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,6 +79,23 @@ struct Plan
     int presentationResolutionY = 0;
     std::string presentationFontColor;         // "#RRGGBB"，空 = 默认
     std::vector<StageText> presentationStages; // 三段部署文案（SC 部署模块的 Text1/2/4）
+    // 四套模块各自的配色与文字（SC 的 Gb_DM*_Fontset / Probarset / Textset）。
+    // 与 runplan 里的同名结构一一对应，部署端按当前 module 取自己那条。
+    struct ModuleStyle
+    {
+        std::string id;
+        std::string fontColor;
+        std::string fontHotColor;
+        std::string barColor;
+        std::string barHotColor;
+        std::string picType;
+        std::array<std::string, 4> stageTitles;
+        std::array<std::string, 4> stageTexts;
+    };
+    std::vector<ModuleStyle> presentationModuleStyles;
+    std::string presentationProgressBarStyle;
+    std::string presentationProgressBarBgImage;
+    std::string presentationProgressBarFillImage;
     bool presentationShowElapsed = true;
     // 部署完成后的重启（SC 的 Cb_Reboot + Rb_Silence/Rb_Show）
     bool rebootAfterDeploy = false;

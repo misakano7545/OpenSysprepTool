@@ -84,7 +84,7 @@ private:
     static void paintBar(HDC dc, const Scene& scene)
     {
         const Layout rects = TrueTransModule().layout(scene.width, scene.height);
-        const ModuleColor colors = trueTransColors();
+        const ModuleColor colors = resolveColors(scene, trueTransColors());
         fillRectColor(dc, rects.progress, colors.track);
 
         RECT fillArea = rects.progress;

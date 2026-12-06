@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -191,10 +193,41 @@ struct DeploySettings
     std::string stageTextDuring;
     std::string stageTitleAfter;
     std::string stageTextAfter;
-    bool showElapsed = true;        // Cb_DM1_Timer / Cb_DM2usetime：显示已用时间
-    bool rebootAfterDeploy = false; // Cb_Reboot：部署完成后重启计算机
-    bool rebootSilent = true;       // Rb_Silence=静默重启 / Rb_Show=倒计时重启
-    int rebootSeconds = 10;         // 倒计时秒数（SC「程序将在(N)秒后重启计算机」）
+
+    // ---- 四套模块各自的配色与文字（SC 的 MlSkinTabSheet1「模块1设置」、
+    // Sheet2「模块2设置」、Sheet14「图片部署」里的 Gb_DM*_Fontset / Gb_DM*_Probarset /
+    // Gb_DM*_Textset）----
+    //
+    // SC 让用户给**每套模块**分别填一组颜色和四段文字：
+    //   文字常态色（Lab_DM1_FontColor）、文字高亮色（Lab_DM1_FontHotColor）、
+    //   进度条底部色（Lab_DM1_ProBarColor）、进度条高亮色（Lab_DM1_ProBarHotColor）、
+    //   部署前/部署中/注册组件/部署后 四组标题+内容（Text1~4_DM1_Tilte/Text）。
+    // 上面那六个 stageTitle*/stageText* 是三段的老字段，保留做「所有模块共用」的回退。
+    struct ModuleStyle
+    {
+        std::string fontColor;    // #RRGGBB，空 = 模块默认色
+        std::string fontHotColor; // 高亮/强调文字
+        std::string barColor;     // 进度条底槽
+        std::string barHotColor;  // 进度条填充（高亮）
+        // Pictype1_* / Pictype2_*：四格图片与流星进度的配色组。
+        // SC 用位图换色，我们画的是矢量色块，所以这里选的是**主色**，
+        // 见 docs/SC行为对照.md §11.27。
+        std::string picType;
+        // 四段文案，下标 0..3 = 部署前 / 部署中 / 注册组件 / 部署后
+        std::array<std::string, 4> stageTitles;
+        std::array<std::string, 4> stageTexts;
+    };
+    // key = 模块 id（grid / trueTrans / colorBar / image）。缺项时用上面的全局字段与模块默认色。
+    std::map<std::string, ModuleStyle> moduleStyles;
+    // 进度条样式（SC 的 Pbtype_*，在「模块2设置」页）：straight 直角彩色 /
+    // fillet 圆角彩色 / diy 自定义（用下面两张图）。空 = straight。
+    std::string progressBarStyle;
+    std::string progressBarBgImage;   // Ed_PbtypeDiybg
+    std::string progressBarFillImage; // Ed_PbtypeDiypro
+    bool showElapsed = true;          // Cb_DM1_Timer / Cb_DM2usetime：显示已用时间
+    bool rebootAfterDeploy = false;   // Cb_Reboot：部署完成后重启计算机
+    bool rebootSilent = true;         // Rb_Silence=静默重启 / Rb_Show=倒计时重启
+    int rebootSeconds = 10;           // 倒计时秒数（SC「程序将在(N)秒后重启计算机」）
 };
 
 struct SysprepSettings

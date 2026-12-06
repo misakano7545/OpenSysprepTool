@@ -663,6 +663,34 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
         stage.text = *source.text;
         plan.presentation.stages.push_back(std::move(stage));
     }
+    // 四套模块各自的配色与文字：只搬用户真填了的模块（空模块不写，运行时用默认色）
+    plan.presentation.moduleStyles.clear();
+    for (const auto& item : deploy.moduleStyles)
+    {
+        const config::DeploySettings::ModuleStyle& src = item.second;
+        const bool empty = src.fontColor.empty() && src.fontHotColor.empty() && src.barColor.empty() &&
+            src.barHotColor.empty() && src.picType.empty() && src.stageTitles[0].empty() &&
+            src.stageTitles[1].empty() && src.stageTitles[2].empty() && src.stageTitles[3].empty() &&
+            src.stageTexts[0].empty() && src.stageTexts[1].empty() && src.stageTexts[2].empty() &&
+            src.stageTexts[3].empty();
+        if (empty)
+        {
+            continue;
+        }
+        Presentation::ModuleStyle style;
+        style.id = item.first;
+        style.fontColor = src.fontColor;
+        style.fontHotColor = src.fontHotColor;
+        style.barColor = src.barColor;
+        style.barHotColor = src.barHotColor;
+        style.picType = src.picType;
+        style.stageTitles = src.stageTitles;
+        style.stageTexts = src.stageTexts;
+        plan.presentation.moduleStyles.push_back(std::move(style));
+    }
+    plan.presentation.progressBarStyle = deploy.progressBarStyle;
+    plan.presentation.progressBarBgImage = deploy.progressBarBgImage;
+    plan.presentation.progressBarFillImage = deploy.progressBarFillImage;
     plan.presentation.showElapsed = deploy.showElapsed;
     plan.presentation.rebootAfterDeploy = deploy.rebootAfterDeploy;
     plan.presentation.rebootSilent = deploy.rebootSilent;
@@ -693,6 +721,26 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
     {
         plan.error =
             "deploy.hijackMode 只接受 continue / terminate，当前为 \"" + plan.checks.hijackMode + "\"";
+        return plan;
+    }
+    // 每套模块的颜色也必须是 #RRGGBB —— 非法值在部署时会被静默忽略，那等于「填了没生效」
+    for (const Presentation::ModuleStyle& style : plan.presentation.moduleStyles)
+    {
+        for (const std::string* color :
+             {&style.fontColor, &style.fontHotColor, &style.barColor, &style.barHotColor})
+        {
+            if (!color->empty() && !isHexColor(*color))
+            {
+                plan.error = "模块 " + style.id + " 的颜色不是 #RRGGBB：" + *color;
+                return plan;
+            }
+        }
+    }
+    if (!plan.presentation.progressBarStyle.empty() && plan.presentation.progressBarStyle != "straight" &&
+        plan.presentation.progressBarStyle != "fillet" && plan.presentation.progressBarStyle != "diy")
+    {
+        plan.error =
+            "未知进度条样式: \"" + plan.presentation.progressBarStyle + "\"（允许: straight/fillet/diy）";
         return plan;
     }
     if (!plan.presentation.fontColor.empty() && !isHexColor(plan.presentation.fontColor))
@@ -907,6 +955,31 @@ std::string toJson(const PlanResult& plan)
         stages.push_back(std::move(item));
     }
     presentation["stages"] = std::move(stages);
+    json styles = json::array();
+    for (const auto& style : plan.presentation.moduleStyles)
+    {
+        json item;
+        item["id"] = style.id;
+        item["fontColor"] = style.fontColor;
+        item["fontHotColor"] = style.fontHotColor;
+        item["barColor"] = style.barColor;
+        item["barHotColor"] = style.barHotColor;
+        item["picType"] = style.picType;
+        json titles = json::array();
+        json texts = json::array();
+        for (std::size_t i = 0; i < 4; ++i)
+        {
+            titles.push_back(style.stageTitles[i]);
+            texts.push_back(style.stageTexts[i]);
+        }
+        item["stageTitles"] = std::move(titles);
+        item["stageTexts"] = std::move(texts);
+        styles.push_back(std::move(item));
+    }
+    presentation["moduleStyles"] = std::move(styles);
+    presentation["progressBarStyle"] = plan.presentation.progressBarStyle;
+    presentation["progressBarBgImage"] = plan.presentation.progressBarBgImage;
+    presentation["progressBarFillImage"] = plan.presentation.progressBarFillImage;
 
     // 部署校验（SC 的 Cb_Tampering / Btn_DisableVmrun / SA_Rb_hijack_*）
     json& checks = root["deployChecks"];

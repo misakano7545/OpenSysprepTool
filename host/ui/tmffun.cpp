@@ -3,6 +3,9 @@
 #include <windows.h>
 #include <commctrl.h>
 
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -99,6 +102,32 @@ std::string narrow(const std::wstring& text)
     ::WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out.data(), size, nullptr, nullptr);
     out.resize(static_cast<std::size_t>(size - 1));
     return out;
+}
+
+// "#RRGGBB" → COLORREF。tmffun 不链 core/presentation（那是部署端的东西），
+// 取色按钮只需要这一小段解析，就地写一份比拖一个依赖干净。
+bool parseHexColorText(const std::string& text, COLORREF& color)
+{
+    std::string hex = text;
+    if (!hex.empty() && hex[0] == '#')
+    {
+        hex.erase(hex.begin());
+    }
+    if (hex.size() != 6)
+    {
+        return false;
+    }
+    unsigned int value = 0;
+    for (char ch : hex)
+    {
+        if (!std::isxdigit(static_cast<unsigned char>(ch)))
+        {
+            return false;
+        }
+    }
+    value = static_cast<unsigned int>(std::stoul(hex, nullptr, 16));
+    color = RGB((value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF);
+    return true;
 }
 
 int toInt(const std::string& text, int fallback)
@@ -348,6 +377,88 @@ BindResult readBinding(const std::string& path, const config::Config& cfg, std::
         out = std::to_string(cfg.optimization.pageFileMaxFixedMb);
         return BindResult::Ok;
     }
+    // ---- 四套模块各自的配色与文字（SC 的 Gb_DM*_Fontset / Probarset / Textset）
+    // 路径形如 deploy.style.grid.fontColor；模块 id 与四段文案下标直接写在路径里，
+    // 这样一套绑定代码覆盖四套模块，不用为每个模块各写一份 if。
+    if (path.rfind("deploy.style.", 0) == 0)
+    {
+        const std::string rest = path.substr(std::string("deploy.style.").size());
+        const std::size_t dot = rest.find('.');
+        if (dot == std::string::npos)
+        {
+            return BindResult::Unknown;
+        }
+        const std::string module = rest.substr(0, dot);
+        const std::string field = rest.substr(dot + 1);
+        const auto found = cfg.deploy.moduleStyles.find(module);
+        if (found == cfg.deploy.moduleStyles.end())
+        {
+            out = std::string();
+            return BindResult::Ok;
+        }
+        const config::DeploySettings::ModuleStyle& style = found->second;
+        if (field == "fontColor")
+        {
+            out = style.fontColor;
+            return BindResult::Ok;
+        }
+        if (field == "fontHotColor")
+        {
+            out = style.fontHotColor;
+            return BindResult::Ok;
+        }
+        if (field == "barColor")
+        {
+            out = style.barColor;
+            return BindResult::Ok;
+        }
+        if (field == "barHotColor")
+        {
+            out = style.barHotColor;
+            return BindResult::Ok;
+        }
+        if (field == "picType")
+        {
+            out = style.picType;
+            return BindResult::Ok;
+        }
+        if (field.rfind("title", 0) == 0 || field.rfind("text", 0) == 0)
+        {
+            const std::string index = field.substr(field.rfind("title", 0) == 0 ? 5 : 4);
+            const int slot = toInt(index, -1);
+            if (slot < 0 || slot > 3)
+            {
+                return BindResult::Unknown;
+            }
+            out = field.rfind("title", 0) == 0 ? style.stageTitles[static_cast<std::size_t>(slot)]
+                                               : style.stageTexts[static_cast<std::size_t>(slot)];
+            return BindResult::Ok;
+        }
+        return BindResult::Unknown;
+    }
+    if (path == "deploy.progressBarStyle")
+    {
+        // 界面上是中文三项，配置里存 straight / fillet / diy
+        const std::string& style = cfg.deploy.progressBarStyle;
+        out = style == "fillet" ? "圆角彩色" : (style == "diy" ? "自定义样式" : "直角彩色");
+        return BindResult::Ok;
+    }
+    if (path == "deploy.progressBarBgImage")
+    {
+        out = cfg.deploy.progressBarBgImage;
+        return BindResult::Ok;
+    }
+    if (path == "deploy.progressBarFillImage")
+    {
+        out = cfg.deploy.progressBarFillImage;
+        return BindResult::Ok;
+    }
+    if (path == "deploy.showElapsed")
+    {
+        out = std::string();
+        flag = cfg.deploy.showElapsed;
+        return BindResult::Ok;
+    }
     return BindResult::Unknown;
 }
 
@@ -532,6 +643,103 @@ writeBinding(const std::string& path, const std::string& text, bool flag, bool h
     if (path == "optimization.pageFileMaxFixedMb")
     {
         cfg.optimization.pageFileMaxFixedMb = toInt(text, 0);
+        return BindResult::Ok;
+    }
+    if (path.rfind("deploy.style.", 0) == 0)
+    {
+        const std::string rest = path.substr(std::string("deploy.style.").size());
+        const std::size_t dot = rest.find('.');
+        if (dot == std::string::npos)
+        {
+            return BindResult::Unknown;
+        }
+        const std::string module = rest.substr(0, dot);
+        const std::string field = rest.substr(dot + 1);
+        config::DeploySettings::ModuleStyle& style = cfg.deploy.moduleStyles[module];
+        if (field == "fontColor" || field == "fontHotColor" || field == "barColor" ||
+            field == "barHotColor" || field == "picType")
+        {
+            // 颜色只收 #RRGGBB（含 #）；空串表示「不覆盖，用模块默认色」
+            std::string value = text;
+            if (!value.empty() && value[0] != '#')
+            {
+                value.insert(value.begin(), '#');
+            }
+            if (field == "fontColor")
+            {
+                style.fontColor = value;
+            }
+            else if (field == "fontHotColor")
+            {
+                style.fontHotColor = value;
+            }
+            else if (field == "barColor")
+            {
+                style.barColor = value;
+            }
+            else if (field == "barHotColor")
+            {
+                style.barHotColor = value;
+            }
+            else
+            {
+                style.picType = value;
+            }
+            return BindResult::Ok;
+        }
+        if (field.rfind("title", 0) == 0 || field.rfind("text", 0) == 0)
+        {
+            const bool isTitle = field.rfind("title", 0) == 0;
+            const int slot = toInt(field.substr(isTitle ? 5 : 4), -1);
+            if (slot < 0 || slot > 3)
+            {
+                return BindResult::Unknown;
+            }
+            if (isTitle)
+            {
+                style.stageTitles[static_cast<std::size_t>(slot)] = text;
+            }
+            else
+            {
+                style.stageTexts[static_cast<std::size_t>(slot)] = text;
+            }
+            return BindResult::Ok;
+        }
+        return BindResult::Unknown;
+    }
+    if (path == "deploy.progressBarStyle")
+    {
+        // 中文三项 → 配置里的 id；认不出的按直角彩色处理（下拉里只有这三项）
+        if (text == "圆角彩色")
+        {
+            cfg.deploy.progressBarStyle = "fillet";
+        }
+        else if (text == "自定义样式")
+        {
+            cfg.deploy.progressBarStyle = "diy";
+        }
+        else
+        {
+            cfg.deploy.progressBarStyle = "straight";
+        }
+        return BindResult::Ok;
+    }
+    if (path == "deploy.progressBarBgImage")
+    {
+        cfg.deploy.progressBarBgImage = text;
+        return BindResult::Ok;
+    }
+    if (path == "deploy.progressBarFillImage")
+    {
+        cfg.deploy.progressBarFillImage = text;
+        return BindResult::Ok;
+    }
+    if (path == "deploy.showElapsed")
+    {
+        if (hasFlag)
+        {
+            cfg.deploy.showElapsed = flag;
+        }
         return BindResult::Ok;
     }
     (void)hasFlag;
@@ -1545,6 +1753,67 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
                 {
                     ::SetWindowTextW(edit, path);
                 }
+            }
+            return 0;
+        }
+        if (action == "color")
+        {
+            // 取色（SC 的 Btn_DM1_FontColorSet 一类）：把选中的颜色写回同一个绑定的编辑框。
+            // 颜色统一存 #RRGGBB，和 deploy.fontColor 一致 —— 部署端只用一种解析函数。
+            HWND edit = spec->binding == nullptr ? nullptr : findBoundEdit(*state, spec->binding);
+            if (edit == nullptr)
+            {
+                setStatus(*state, "取色失败：找不到对应的编辑框");
+                return 0;
+            }
+            wchar_t current[32] = {};
+            ::GetWindowTextW(edit, current, 32);
+            COLORREF initial = RGB(240, 240, 240);
+            parseHexColorText(narrow(current), initial);
+            COLORREF chosen[16] = {initial};
+            CHOOSECOLORW picker = {};
+            picker.lStructSize = sizeof(picker);
+            picker.hwndOwner = wnd;
+            picker.rgbResult = initial;
+            picker.lpCustColors = chosen;
+            picker.Flags = CC_FULLOPEN | CC_RGBINIT;
+            if (::ChooseColorW(&picker) != FALSE)
+            {
+                char text[16] = {};
+                std::snprintf(
+                    text,
+                    sizeof(text),
+                    "#%02X%02X%02X",
+                    GetRValue(picker.rgbResult),
+                    GetGValue(picker.rgbResult),
+                    GetBValue(picker.rgbResult)
+                );
+                ::SetWindowTextW(edit, wide(text).c_str());
+                page.dirty = true;
+                setStatus(*state, std::string("已选颜色 ") + text + "，点保存生效");
+            }
+            return 0;
+        }
+        if (action == "browse")
+        {
+            // 进度条自定义样式的两张图（SC 的 Ed_PbtypeDiybg / Ed_PbtypeDiypro）
+            HWND edit = spec->binding == nullptr ? nullptr : findBoundEdit(*state, spec->binding);
+            if (edit == nullptr)
+            {
+                return 0;
+            }
+            wchar_t path[MAX_PATH * 4] = {};
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = wnd;
+            ofn.lpstrFile = path;
+            ofn.nMaxFile = MAX_PATH * 4;
+            ofn.lpstrFilter = L"图片文件\0*.bmp;*.png;*.jpg;*.jpeg\0所有文件\0*.*\0";
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (::GetOpenFileNameW(&ofn) != FALSE)
+            {
+                ::SetWindowTextW(edit, path);
+                page.dirty = true;
             }
             return 0;
         }

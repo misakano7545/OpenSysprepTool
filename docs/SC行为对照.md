@@ -2561,3 +2561,99 @@ RESULT: OK（3 个动作已执行）
        配置里必须是 1.5（用 toInt 会存成 1，这种「看着存了、其实少一半」最难查）
 verify_prepare 216 项（PagingFiles 断言改成两条）
 ```
+
+### 11.27 四套模块各自的配色与文字：一套配置，四条独立样式
+
+这一栏（`Gb_DM1_Fontset` / `Gb_DM1_Probarset` / `Text1~4_DM1_*` / `Pbtype_*` / `Pictype*`）
+以前整页标着「本轮不做」。理由是「我们的部署端是命令行 + 结构化进度通道，没有那个外壳」——
+那句话在阶段 42 把四个呈现模块真拆开之后就过期了：现在部署页是真的画窗口。
+
+#### 控件树（DFM 逐字，坐标来自 docs/sc_layout/TMFFUN.json）
+
+**模块1设置（MlSkinTabSheet1）**——四格进度模块的颜色与四段文字：
+
+| 组 | 控件 | 说明 |
+|---|---|---|
+| `Gb_DM1_Fontset` 7,3 725×62 | `Lab_DM1_FontColor` / `Ed_DM1_FontColor` / `Btn_DM1_FontColorSet`（取色(&C)） | 文字常态色 |
+| | `Lab_DM1_FontHotColor` / `Ed_*` / `Btn_DM1_FontHotColorSet`（取色(&D)） | 文字高亮色 |
+| `Gb_DM1_Probarset` 7,71 725×74 | `Lab_DM1_ProBarColor` / `Ed_*` / `Btn_DM1_ProBarColor` | 进度条底部色 |
+| | `Lab_DM1_ProBarHotColor` / `Ed_*` / `Btn_*` | 进度条高亮色 |
+| | `ProBar_Demo` 3,45 719×12 | 预览条 |
+| `Gb_DM1_Textset` 7,151 725×146 | `Text1~4_DM1_Tilte` + `Text1~4Ed_DM1_Tilte` | 部署前/部署中/注册组件/部署后 的标题 |
+| | `Text1~4_DM1_Text` + `Text1~4Ed_DM1_Text` | 四段的正文 |
+| 页脚 | `Btn_DM1_Save` 640,303 / `Cb_DM1_Timer` 10,311 | 保存 / 开启安装计时 |
+
+**模块2设置（MlSkinTabSheet2）**——进度条样式（`Gb_DM3_Pbset` 7,11 725×78）：
+
+```
+Lab_Pbtype "进度条样式 :"   Cb_Pbtypes (85,3 108×26)
+Lab_PbtypeDiybg "背景图:"   Ed_PbtypeDiybg + Btn_PbtypeDiybg (浏览(&B))
+Lab_PbtypeDiypro "进度图:"  Ed_PbtypeDiypro + Btn_PbtypeDiypro (浏览(&K))
+Pb_Demo 3,37 719×17
+```
+
+三项文案取自语言文件：`Pbtype_Default=直角彩色`、`Pbtype_FilletColor=圆角彩色`、
+`Pbtype_Diy=自定义样式`。
+
+**Pictype**（`Pictype1_*` / `Pictype2_*`）是两组配色，各五项，同样逐字来自语言文件：
+
+```
+Pictype1_Default=四格图片[灰]  Pictype1_blue=四格图片[蓝]  Pictype1_Red=四格图片[红]
+Pictype1_green=四格图片[绿]    Pictype1_Orange=四格图片[橙]
+Pictype2_blue=流星进度[蓝]     Pictype2_Orange=流星进度[橙]  Pictype2_green=流星进度[绿]
+Pictype2_Red=流星进度[红]      Pictype2_purple=流星进度[紫]
+```
+
+DFM 里**没有**叫 Pictype 的控件：这两组只在语言文件里出现，说明 SC 是运行时把它们填进
+某个下拉的（`Cb_DM4type` 在「图片部署」页，`Cb_Pbtypes` 在模块2页）。
+
+#### 我们怎么做
+
+| 层 | 做法 |
+|---|---|
+| 配置 | `deploy.moduleStyles[模块id] = {fontColor, fontHotColor, barColor, barHotColor, picType, stageTitles[4], stageTexts[4]}`；`deploy.progressBarStyle` = straight / fillet / diy；`deploy.progressBarBgImage` / `progressBarFillImage` |
+| 计划 | 写进 `runplan.json` 的 `presentation.moduleStyles`（数组），部署端按 `module` 取自己那条 |
+| 画面 | `Scene` 带 `hasFontHotColor/hasBarColor/hasBarHotColor/barStyle/barBackground/barFill`；`resolveColors()` 把用户配的叠到模块默认色上 |
+| 界面 | 模块1页 38 个控件、模块2页 12 个控件，全部按 DFM 坐标；取色按钮弹 `ChooseColorW` 回填 `#RRGGBB`；浏览按钮选图 |
+
+三处「刻意不照抄」：
+
+1. **Pictype 换成主色**。SC 是换位图（四格图片/流星进度各 5 套位图），我们没有那批素材，
+   也绝不从 SC 里抠图（宪章 §5）。所以选 Pictype 得到的是**同一组的主色**：
+   选「蓝」得到蓝色进度条，选「橙」得到橙色。文案与 id 一字不改，视觉等价但实现是矢量。
+2. **彩虹仍是默认**。多彩进度条模块默认按色相环走彩虹（那是它的招牌外观）；
+   只有用户**填了**高亮色才改成「底槽色 → 高亮色」的渐变。没填就不该动它。
+3. **色块预览框（`Pan_DM1_*`）不建**。SC 用 `TMlSkinPanel` 直接填纯色当色块；
+   我们的编辑框里就是 `#RRGGBB`，取色后立刻可见，色块只是装饰。
+   `ProBar_Demo` / `Pb_Demo` 同理不建 —— `--preview-presentation` 能看真效果。
+
+`Cb_DM2systime`（显示系统当前时间）也暂不建：部署页目前只画已用时间，
+系统时间那一格还没画，绑定上去就是「存了不生效」。
+
+#### 验收（`tools/verify_module_styles.py`，已进 CI）
+
+用 `--preview-presentation --screenshot` 出 BMP，再**比像素**——
+只断言「配置里有字段」等于没验：
+
+```
+== 同一模块换进度条颜色，画面必须变
+  PASS  默认配色退出码 0 / 指定红色退出码 0
+  PASS  换 barHotColor 后像素不同
+== 进度条圆角样式与直角样式必须不同
+  PASS  圆角样式像素不同
+== 模块自己的四段文案要被用上
+  PASS  模块四段文案真的画上去了
+== 非法颜色要被拒绝，而不是静默忽略
+  PASS  非法颜色不崩溃 / 有 RESULT 行
+RESULT: ALL PASSED（10 项检查）
+```
+
+第一版这个脚本是红的：`barHotColor` 改了像素却一模一样 —— 因为多彩模块的填充色写死走
+`hueAt()` 彩虹环，根本没读 `colors.fill`。这条断言就是为抓这个而写的。
+
+```
+单测   356 例 / 30,086 断言（新增：resolveColors 覆盖/不覆盖两条路径、Pictype 两组各五色且不撞色、
+       三种进度条样式画出的像素不同）
+冒烟   400 项（模块1页 38 个控件、模块2页 12 个控件按 DFM 建出来）
+x64 + x86 两架构 0 warning（/WX）
+```

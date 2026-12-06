@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -202,6 +203,25 @@ struct Presentation
         std::string text;
     };
     std::vector<StageText> stages;
+
+    // 四套模块各自的配色与文字（SC 的 Gb_DM*_Fontset / Probarset / Textset）。
+    // 一条对应一套模块；运行时按 module 取自己那条，取不到就用上面的全局字段。
+    struct ModuleStyle
+    {
+        std::string id; // grid / trueTrans / colorBar / image
+        std::string fontColor;
+        std::string fontHotColor;
+        std::string barColor;
+        std::string barHotColor;
+        std::string picType; // Pictype1_* / Pictype2_*
+        std::array<std::string, 4> stageTitles;
+        std::array<std::string, 4> stageTexts;
+    };
+    std::vector<ModuleStyle> moduleStyles;
+    // 进度条样式（Pbtype_*）：straight / fillet / diy
+    std::string progressBarStyle;
+    std::string progressBarBgImage;
+    std::string progressBarFillImage;
     bool showElapsed = true;        // 是否显示已用时间（Cb_DM1_Timer 等）
     bool rebootAfterDeploy = false; // 部署完成后是否重启（Cb_Reboot）
     bool rebootSilent = true;       // 静默重启 / 倒计时重启

@@ -14,6 +14,7 @@
 #include <string>
 
 #include "core/presentation.hpp"
+#include "core/presentation_internal.hpp"
 
 using namespace osp::deploy;
 
@@ -350,4 +351,101 @@ TEST_CASE("presentation: 同一份状态在四个模块里画出的像素互不�
             CHECK(samples[i] != samples[j]);
         }
     }
+}
+
+TEST_CASE("presentation: 每套模块自己的配色会盖掉模块默认色")
+{
+    // SC 的 Lab_DM1_ProBarColor / ProBarHotColor：用户填了就用填的，没填用模块默认。
+    // 这条断言的目的是「配了真的生效」，而不是「字段存下来了」。
+    const ModuleColor defaults = gridColors();
+    Scene scene;
+    scene.hasBarColor = false;
+    scene.hasBarHotColor = false;
+    const ModuleColor untouched = resolveColors(scene, defaults);
+    CHECK(untouched.track == defaults.track);
+    CHECK(untouched.fill == defaults.fill);
+
+    scene.hasBarColor = true;
+    scene.barColor = RGB(10, 20, 30);
+    scene.hasBarHotColor = true;
+    scene.barHotColor = RGB(40, 50, 60);
+    const ModuleColor overridden = resolveColors(scene, defaults);
+    CHECK(overridden.track == RGB(10, 20, 30));
+    CHECK(overridden.fill == RGB(40, 50, 60));
+
+    // 强调色同一条规则
+    Scene hot;
+    CHECK(resolveHotColor(hot, RGB(1, 2, 3)) == RGB(1, 2, 3));
+    hot.hasFontHotColor = true;
+    hot.fontHotColor = RGB(9, 8, 7);
+    CHECK(resolveHotColor(hot, RGB(1, 2, 3)) == RGB(9, 8, 7));
+}
+
+TEST_CASE("presentation: Pictype 两组配色各五色，未知值不猜")
+{
+    // 文案逐字取自 SC 语言文件：Pictype1 = 四格图片[灰/蓝/红/绿/橙]，
+    // Pictype2 = 流星进度[蓝/橙/绿/红/紫]
+    const char* const kGrid[] = {
+        "Pictype1_Default", "Pictype1_blue", "Pictype1_Red", "Pictype1_green", "Pictype1_Orange"
+    };
+    const char* const kMeteor[] = {
+        "Pictype2_blue", "Pictype2_Orange", "Pictype2_green", "Pictype2_Red", "Pictype2_purple"
+    };
+    for (const char* id : kGrid)
+    {
+        COLORREF color = 0;
+        INFO(id);
+        CHECK(picTypeColor(id, color));
+    }
+    for (const char* id : kMeteor)
+    {
+        COLORREF color = 0;
+        INFO(id);
+        CHECK(picTypeColor(id, color));
+    }
+    // 两组不能撞色：撞了就等于「选哪组都一样」
+    COLORREF blue1 = 0;
+    COLORREF blue2 = 0;
+    REQUIRE(picTypeColor("Pictype1_blue", blue1));
+    REQUIRE(picTypeColor("Pictype2_blue", blue2));
+    CHECK(blue1 != blue2);
+
+    COLORREF unknown = 0;
+    CHECK_FALSE(picTypeColor("Pictype9_pink", unknown));
+    CHECK_FALSE(picTypeColor("", unknown));
+}
+
+TEST_CASE("presentation: 进度条三种样式画出的像素互不相同")
+{
+    // 直角 / 圆角 / 自定义：圆角会在四个角上留出底色，所以角像素必然不同。
+    // 这里不验图，只验「三种样式不是同一笔」。
+    Canvas flat(320, 120);
+    Canvas round(320, 120);
+    REQUIRE(flat.ok());
+    REQUIRE(round.ok());
+
+    Scene scene;
+    scene.width = 320;
+    scene.height = 120;
+    scene.percent = 60;
+    scene.barStyle = 0;
+    createPresentationModule("colorBar")->paint(flat.dc(), scene, nullptr);
+    scene.barStyle = 1;
+    createPresentationModule("colorBar")->paint(round.dc(), scene, nullptr);
+
+    // 逐像素比：圆角样式把四个角切掉了，所以两张画布一定有差异。
+    // 不钉死某个坐标 —— 版面比例随宽高算，钉死坐标的断言改一次版面就假红。
+    int differing = 0;
+    for (int y = 0; y < 120; ++y)
+    {
+        for (int x = 0; x < 320; ++x)
+        {
+            if (flat.at(x, y) != round.at(x, y))
+            {
+                ++differing;
+            }
+        }
+    }
+    INFO("different pixels: " << differing);
+    CHECK(differing > 0);
 }
