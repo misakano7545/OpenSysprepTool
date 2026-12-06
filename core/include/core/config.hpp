@@ -60,6 +60,10 @@ struct Optimization
     bool moveFavorites = false;
     bool favoritesSmart = true;
     std::string favoritesTarget;
+    // 「封装前收藏夹」的源目录。空 = 当前用户的 <USERPROFILE>\Favorites。
+    // 显式给出来有实际用途：想把别的机器的收藏夹带进来，或在部署脚本里以 SYSTEM 跑时
+    // （那时 %USERPROFILE% 是 systemprofile，没有 Favorites）指明真正的来源。
+    std::string favoritesSource;
     // 任务栏固定 / 取消固定（SC 的 Cb_Locktaskbar / Cb_Unlocktaskbar）。
     // 只接受用户自己填的文件清单 —— SC 用这两个开关推自家推广快捷方式，
     // 那是宪章 §7 明令禁止的，我们不预置任何条目。

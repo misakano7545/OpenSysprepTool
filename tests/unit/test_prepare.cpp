@@ -822,6 +822,92 @@ TEST_CASE("prepare: 默认用户 hive 不存在时 IE 主页只写机器默认�
     CHECK(warned);
 }
 
+TEST_CASE("prepare: 转移收藏夹时把封装前的收藏夹数据一起搬过去")
+{
+    namespace fs = std::filesystem;
+    const fs::path source = fs::temp_directory_path() / "ospt_prepare_fav_src";
+    std::error_code ec;
+    fs::remove_all(source, ec);
+    fs::create_directories(source / "Sub", ec);
+    {
+        std::ofstream out(source / "bookmark.url");
+        out << "[InternetShortcut]\r\nURL=http://fav.test/\r\n";
+    }
+    REQUIRE(fs::exists(source / "bookmark.url"));
+
+    osp::config::Config cfg;
+    cfg.optimization.moveFavorites = true;
+    cfg.optimization.favoritesSmart = false;
+    cfg.optimization.favoritesTarget = "D:\\Favs";
+    cfg.optimization.favoritesSource = source.string();
+
+    osp::prepare::Options options = testOptions();
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+
+    // 改路径的那条动作还在
+    CHECK(findAction(plan, "optimization.moveFavorites") != nullptr);
+    // 数据也要搬：只改路径等于给新用户一个空收藏夹
+    const osp::prepare::Action* copy = findAction(plan, "optimization.moveFavorites.data");
+    REQUIRE(copy != nullptr);
+    CHECK(copy->kind == osp::prepare::ActionKind::CopyTree);
+    CHECK(copy->path == source.string());
+    CHECK(copy->destination == "D:\\Favs");
+    // 搬数据是可回滚的复制，不是移动
+    CHECK_FALSE(copy->irreversible);
+
+    fs::remove_all(source, ec);
+}
+
+TEST_CASE("prepare: 找不到封装前的收藏夹就只改路径，并如实告警")
+{
+    osp::config::Config cfg;
+    cfg.optimization.moveFavorites = true;
+    cfg.optimization.favoritesSmart = false;
+    cfg.optimization.favoritesTarget = "D:\\Favs";
+    cfg.optimization.favoritesSource = "T:\\no-such-favorites";
+
+    osp::prepare::Options options = testOptions();
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+
+    CHECK(findAction(plan, "optimization.moveFavorites") != nullptr);
+    CHECK(findAction(plan, "optimization.moveFavorites.data") == nullptr);
+    bool warned = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("同步收藏夹数据：找不到封装前的收藏夹目录") != std::string::npos)
+        {
+            warned = true;
+        }
+    }
+    CHECK(warned);
+}
+
+TEST_CASE("prepare: 收藏夹目标指到公共/所有用户位置必须明确告警")
+{
+    // Win10 上 C:\Users\Public\Favorites 默认不存在，IE 也不读它；
+    // 配上去不会报错，但一条收藏夹都不会显示 —— 不许它悄悄过去。
+    osp::config::Config cfg;
+    cfg.optimization.moveFavorites = true;
+    cfg.optimization.favoritesSmart = false;
+    cfg.optimization.favoritesTarget = "C:\\Users\\Public\\Favorites";
+
+    osp::prepare::Options options = testOptions();
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+
+    bool warned = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("公共/所有用户位置") != std::string::npos)
+        {
+            warned = true;
+        }
+    }
+    CHECK(warned);
+}
+
 TEST_CASE("prepare: 默认用户 hive 路径可覆盖")
 {
     osp::config::Config cfg;

@@ -166,6 +166,20 @@
   （漏掉体检会少报两项）。现在 34 个 `optimize_*` 语言键全部能对上记录，
   `tweaks::unresolvedLabels()` 返回空。新增 `tests/unit/test_tweaks.cpp`（9 例）。
 
+- **「同步封装前 IE 收藏夹数据」补上真正的数据搬运**：以前只往默认用户 hive 写一个新的
+  `Favorites` 路径，新用户进桌面是个**空收藏夹** —— 位置变了、内容没跟过去。
+  现在多一条 `optimization.moveFavorites.data`（`CopyTree`，同名文件不覆盖），
+  把封装前的收藏夹树复制到新位置；新增配置 `optimization.favoritesSource` 指定来源
+  （空则取 `<USERPROFILE>\Favorites`）—— 以 SYSTEM 跑时 `%USERPROFILE%` 是
+  `systemprofile`、没有收藏夹，必须能显式指定来源。源目录不存在时只改路径并如实告警。
+
+- **`C:\Users\Public\Favorites` 这条落点排除，并改成明确告警**：实测 Win10 22H2 上
+  这个目录**默认不存在**，`HKLM\...\Shell Folders` / `User Shell Folders` 都没有
+  `CommonFavorites` 值，`SHGetFolderPathW(CSIDL_COMMON_FAVORITES)` 返回
+  `ERROR_FILE_NOT_FOUND`；微软 2009 年的 Old New Thing 说明公共收藏夹「从来没接上」。
+  也就是说写进去能成功、但 IE 一条都不显示 —— 比报错更坑。现在配到这个位置会出
+  「公共/所有用户位置」告警（见 §11.25）。
+
 - **启动项_文件（SC 的 `Osstartrun_Path`）补成真正的体检项**：以前只把条目收进
   `startupItems`，报告里没有对应的 Check —— 界面上看不到这一行，等于 SC 的三栏只做了两栏。
   现在扫全 SC 的落点：`Run` / `RunOnce` / `Policies\Explorer\Run(Once)` 四个键 × 两个 hive

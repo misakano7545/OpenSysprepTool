@@ -497,6 +497,11 @@ def main() -> int:
     # ------------------------------------------------------------ 离线 hive 三项（B3）
     section("离线 hive：我的文档 / 收藏夹 / IE 主页")
     hive_cfg = full_config()
+    # 造一份「封装前收藏夹」：数据搬运只有在源目录存在时才会生成动作
+    fav_source = os.path.join(work, "favsrc")
+    os.makedirs(os.path.join(fav_source, "Sub"), exist_ok=True)
+    with open(os.path.join(fav_source, "bookmark.url"), "w", encoding="ascii") as handle:
+        handle.write("[InternetShortcut]\nURL=http://fav.test/\n")
     hive_cfg["optimization"] = dict(hive_cfg.get("optimization") or {})
     hive_cfg["optimization"].update({
         "moveDocuments": True,
@@ -505,6 +510,8 @@ def main() -> int:
         "moveFavorites": True,
         "favoritesSmart": False,
         "favoritesTarget": "D:\\OspFavs",
+        # 收藏夹数据要真的搬：源目录必须存在，否则只会改路径（并告警）
+        "favoritesSource": fav_source,
         "saveIeHomePage": True,
         "ieHomePage": "http://osp.example/home",
     })
@@ -531,6 +538,14 @@ def main() -> int:
     check("收藏夹走 hiveSet 动作", favs.get("kind") == "hiveSet")
     check("收藏夹写到 Favorites", favs.get("valueName") == "Favorites")
     check("收藏夹值是配置里的目录", favs.get("value") == "D:\\OspFavs")
+
+    # 只改路径 = 新用户拿到空收藏夹；数据必须一起搬（源在测试机上是现造的）
+    fav_data = hive_actions.get("optimization.moveFavorites.data") or {}
+    check("收藏夹数据走 copyTree 动作", fav_data.get("kind") == "copyTree", str(fav_data)[:160])
+    check("收藏夹数据的目标是配置里的目录", fav_data.get("destination") == "D:\\OspFavs",
+          str(fav_data.get("destination")))
+    check("收藏夹数据的来源是 favoritesSource", fav_data.get("path") == fav_source,
+          str(fav_data.get("path")))
 
     ie = hive_actions.get("optimization.saveIeHomePage") or {}
     check("IE 主页走 hiveSet 动作", ie.get("kind") == "hiveSet")

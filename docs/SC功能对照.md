@@ -139,7 +139,7 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | 设置指定分辨率 / 刷新率 / 颜色质量 | `Cb_SetResolution` / `Ed_Refresh` / `Ed_ColorQuality` | ✅ |
 | 黑屏急救 Ctrl+F11 | `Cb_ResolutionSos` | ✅ |
 | **同步封装前 IE 主页网址** | `Cb_Saveiehp` | ✅ 三个落点：默认用户配置单元 + `HKLM\...\Internet Explorer\Main` 的 `Start Page` 与 `Default_Page_URL`。实测 Win10 22H2 / Win11 这条键**没有**拒绝写入的 ACL（SYSTEM 就是 FullControl），旧注释里的「写不进只告警」是误判（见 §11.24） |
-| **同步封装前 IE 收藏夹数据** | `Cb_SaveieFavorites` | ✅（写默认用户 hive 的 Favorites 路径） |
+| **同步封装前 IE 收藏夹数据** | `Cb_SaveieFavorites` | ✅ 改默认用户的 `Favorites` 路径，**并把封装前的收藏夹树复制到新位置**（`optimization.moveFavorites.data`，同名不覆盖）。公共位置（`C:\Users\Public\Favorites`）无效：Win10 默认没这个目录、也没有 `CommonFavorites` 值、微软明确说这功能从来没接上 → 配到那里会明确告警（见 §11.25） |
 
 ### 系统优化（`Gb_ScTools` 与相邻控件）
 

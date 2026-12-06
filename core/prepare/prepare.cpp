@@ -634,6 +634,27 @@ bool fileExists(const std::string& utf8Path)
     return ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+// 目录是否真的存在（fileExists 对目录也返回 true，这里要区分「能搬」和「只是个同名文件」）。
+bool dirExists(const std::string& utf8Path)
+{
+    const std::filesystem::path path = osp::win7::pathFromUtf8(utf8Path);
+    const DWORD attributes = ::GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// 收藏夹目标是不是「公共/所有用户」那种位置。
+// 为什么要在意：Win10 22H2 上 C:\Users\Public\Favorites 根本不存在，
+// HKLM 的 Shell Folders/User Shell Folders 也没有 CommonFavorites 这个值，
+// CSIDL_COMMON_FAVORITES 直接返回 ERROR_FILE_NOT_FOUND；
+// 而且微软早就说过这个公共收藏夹「从来没接上」（见 docs/SC行为对照.md §11.25）。
+// 所以配到这里不会报错，但 IE 一条也不会显示 —— 必须明确告警，不能让人以为成了。
+bool looksLikeSharedFavorites(const std::string& utf8Path)
+{
+    const std::string lowered = lowerAscii(utf8Path);
+    return lowered.find("\\users\\public\\favorites") != std::string::npos ||
+        lowered.find("\\all users\\favorites") != std::string::npos;
+}
+
 // 当前用户的 IE 主页。SC 的「同步封装前 IE 主页」就是把它搬到默认配置里去。
 std::string currentUserIeHomePage()
 {
@@ -2207,6 +2228,50 @@ Plan build(const config::Config& cfg, const Options& options)
                 action.text = target;
                 action.note = "离线写 " + defaultHive + "；已存在的用户配置不受影响";
                 plan.actions.push_back(std::move(action));
+            }
+
+            // 公共位置（C:\Users\Public\Favorites 这类）单独告警：配上去不会报错，
+            // 但 IE 一条也不会显示 —— 实测三个证据见 §11.25。不拦着，只是不许它悄悄过去。
+            if (looksLikeSharedFavorites(target))
+            {
+                plan.warnings.push_back(
+                    "收藏夹目标 " + target +
+                    " 是公共/所有用户位置：Win10 起这个文件夹默认不存在，IE 也只读每个用户自己的收藏夹，"
+                    "写进去不会显示在 IE 里（见 docs/SC行为对照.md §11.25）"
+                );
+            }
+
+            // 只改路径 = 新用户拿到一个空收藏夹。SC 那一栏叫「同步封装前收藏夹数据」，
+            // 数据本身也要搬过去：取封装前那个用户的 <USERPROFILE>\Favorites（可用
+            // optimization.favoritesSource 指定），整棵树复制到新位置，同名文件不覆盖。
+            const std::string source = cfg.optimization.favoritesSource.empty()
+                ? joinPath(opt.userProfile, "Favorites")
+                : cfg.optimization.favoritesSource;
+            const bool samePlace = lowerAscii(normalizeDir(source)) == lowerAscii(normalizeDir(target));
+            if (!samePlace)
+            {
+                if (dirExists(source))
+                {
+                    Action copy;
+                    copy.kind = ActionKind::CopyTree;
+                    copy.id = "optimization.moveFavorites.data";
+                    copy.group = "系统优化";
+                    copy.title = "把封装前的收藏夹数据搬到新位置";
+                    copy.sourceField = cfg.optimization.favoritesSource.empty()
+                        ? "optimization.moveFavorites"
+                        : "optimization.favoritesSource";
+                    copy.path = source;
+                    copy.destination = target;
+                    copy.note = "源 " + source + "；已存在的同名文件不覆盖";
+                    plan.actions.push_back(std::move(copy));
+                }
+                else
+                {
+                    plan.warnings.push_back(
+                        "同步收藏夹数据：找不到封装前的收藏夹目录 " + source +
+                        "，只改路径（新用户的收藏夹会是空的）。可用 optimization.favoritesSource 指定来源"
+                    );
+                }
             }
         }
     }

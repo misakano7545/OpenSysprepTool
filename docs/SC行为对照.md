@@ -2382,3 +2382,99 @@ HKLM 读回来就是配置的网址、跑完把本机 HKLM 原样还原」。客
   `表达式或语句中包含意外的标记`。仓库里的 `.ps1` 必须存成 **UTF-8 with BOM**；
   用 Python 改写这类文件时用 `encoding='utf-8-sig'`，并且 `newline=''` + 手工换行会写出 `\r\r\n`，
   要先按通用换行读进来再以 `newline='\r\n'` 写。
+
+### 11.25 收藏夹：Public\Favorites 写了也没用；真正的缺口是「只改路径，没搬数据」
+
+问题：能不能把收藏夹写进 Public（所有用户）？
+
+答：能写，但一条都不会显示 —— 而且 Win10 上这个文件夹**默认根本不存在**。
+所以这一项按「每个用户自己的收藏夹」来做，不做 Public 落点。
+
+#### 三条实测（Win10 22H2 客机，SYSTEM 身份）
+
+| 检查 | 结果 |
+|---|---|
+| `dir C:\Users\Public` | 只有 `Documents` / `Downloads` / `Music` / `Pictures` / `Videos`，**没有 Favorites** |
+| `reg query HKLM\...\Explorer\Shell Folders /v CommonFavorites` | 找不到该值 |
+| `reg query HKLM\...\Explorer\User Shell Folders /v CommonFavorites` | 找不到该值（同键里 `Common Desktop` = `%PUBLIC%\Desktop` 是有的） |
+| `SHGetFolderPathW(CSIDL_COMMON_FAVORITES)` | 返回 `0x80070002`（ERROR_FILE_NOT_FOUND），路径为空 |
+| `icacls C:\Users\Public\Favorites` / 往里写 `.url` | 路径不存在，写不进去（要先自建目录） |
+
+微软自己的说明（The Old New Thing，2009-03-10「Why don't the favorites I copy into the
+common Favorites directory show up in the Favorites menu of all users?」）讲得很直白：
+公共收藏夹是「从来没接上、连残迹都没清干净」的遗留物 —— 桌面和开始菜单是逐个特例接的，
+收藏夹没接。所以它不是权限问题，是**功能不存在**。
+
+结论：`C:\Users\Public\Favorites` 这条落点直接排除。配上不报错、但用户看不到任何东西，
+比「报错」更坑，所以代码里改成**明确告警**（`looksLikeSharedFavorites()`），
+允许你配（有人可能只是想集中放文件），但不许它悄悄过去。
+
+#### 那 SC 是怎么「同步」的
+
+反汇编 `Scpt_unpacked.exe` 的 `SaveieFavorites` 分支（`0x89ccf4`–`0x89ce47`，孪生副本 `0x8a2484`）：
+
+```
+0x89cd97  mov ecx, 0x89fd80 "Favorites"
+0x89cd9c  mov edx, 0x89fda0 "Software\...\Explorer\Shell Folders"
+0x89cda1  mov eax, 0x80000001        ; HKCU
+0x89cda6  call 0x7ded14              ; 读「收藏夹路径」
+
+0x89cdca  push "mstauxo.dll"
+0x89cdc5  push "\System32\"
+0x89cdbf  push <系统目录>
+0x89cdda  call 0x40b3a8              ; 拼成 C:\Windows\System32\mstauxo.dll
+0x89cde5  mov ecx, 0x89fe54 "noime562628018s"   ; 口令
+0x89cdea  mov edx, [收藏夹路径]                  ; 目的地
+0x89cded  call 0x88dc40
+0x89ce2a  call 0x427020
+0x89ce3d  失败则记 "[Sysprep.AddDeployfiles] SynchroFavorites Fail!"
+```
+
+两点值得注意：
+
+1. 它读的只是收藏夹**路径**，没有任何「枚举封装前收藏夹目录 / 复制文件树」的代码 ——
+   也就是说它并不搬运用户自己的收藏。
+2. 它拿 `System32\mstauxo.dll` 配口令 `noime562628018s` 往那个路径里写东西
+   （`noime` 是作者标识，跟 `ScSRS` 那个 7z 口令同一风格）。
+
+合起来就是「往用户收藏夹里注入自带的一包内容」—— 按宪章 §7「捆绑收藏夹」不做。
+（包里具体是什么没解，标为推定；但「读的只是路径、没有源目录遍历」这一点是代码事实。）
+
+#### 我们自己的缺口：以前只改路径，没搬数据
+
+`optimization.moveFavorites` 以前只往默认用户的 `User Shell Folders\Favorites` 写一个新路径。
+新用户进桌面看到的是**空目录** —— 收藏夹位置变了，收藏夹内容没跟过去。
+这一栏叫「同步封装前 IE 收藏夹数据」，数据才是主体。
+
+现在补上一条动作 `optimization.moveFavorites.data`（`CopyTree`，同名文件不覆盖）：
+
+- 源：`optimization.favoritesSource`（新配置项）；空则取当前用户的
+  `<USERPROFILE>\Favorites`
+- 目标：`optimization.favoritesTarget`（或智能选盘算出来的那个目录）
+- 源和目标同一个目录时不生成动作；源目录不存在时**只改路径并告警**，
+  不假装同步过
+
+为什么需要 `favoritesSource`：`--prepare` 常以 SYSTEM 跑，那时
+`%USERPROFILE%` 是 `systemprofile`，没有 `Favorites` —— 和 §11.24 里 IE 主页那个坑同源。
+显式给来源还能把别的机器的收藏夹带进来。
+
+#### 客机实测（Win10 22H2，SYSTEM）
+
+```
+源   C:\osp\fav\src  →  A.url、Sub\B.url
+执行 [系统优化] optimization.moveFavorites      HiveSet  ...\User Shell Folders "Favorites" = C:\osp\fav\dst
+     [系统优化] optimization.moveFavorites.data 复制目录（2 个文件）
+RESULT: OK（3 个动作已执行）
+实测 C:\osp\fav\dst：A.url、Sub\B.url 都在（True/True）
+离线 hive 卸载后重挂读回：Favorites = C:\osp\fav\dst (REG_EXPAND_SZ)
+重跑第二次：warning「目标已存在，跳过」两条，RESULT: OK（幂等，不覆盖）
+
+目标改成 C:\Users\Public\Favorites 的 dry-run：
+[警告] 收藏夹目标是公共/所有用户位置：Win10 起这个文件夹默认不存在，
+       IE 也只读每个用户自己的收藏夹，写进去不会显示在 IE 里
+```
+
+```
+单测   349 例 / 30,046 断言（新增 3 例：数据动作生成、源缺失时只改路径并告警、
+       公共位置告警）
+```

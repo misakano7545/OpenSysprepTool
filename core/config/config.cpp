@@ -254,6 +254,7 @@ ParseResult fromJson(const std::string& text)
             cfg.optimization.moveFavorites = op.value("moveFavorites", false);
             cfg.optimization.favoritesSmart = op.value("favoritesSmart", true);
             cfg.optimization.favoritesTarget = op.value("favoritesTarget", std::string{});
+            cfg.optimization.favoritesSource = op.value("favoritesSource", std::string{});
             cfg.optimization.lockTaskbarFiles = op.value("lockTaskbarFiles", std::vector<std::string>{});
             cfg.optimization.unlockTaskbarFiles = op.value("unlockTaskbarFiles", std::vector<std::string>{});
             cfg.optimization.saveIeHomePage = op.value("saveIeHomePage", false);
