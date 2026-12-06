@@ -9,6 +9,14 @@
 
 ### Added
 
+- **四个部署呈现模块真的拆开（对标 ScProcessBar / ScColourPb / Scpicm / TrueTrans）**：
+  之前 `presentation.module` 的四取值共用一套布局、只换进度条画法，等于一个模块。
+  现在 `core/presentation/` 下是接口 + 四个实现，各自决定版面（进度区 110px/20px/56px/6px、
+  落点 40%/52%/44%/86%）、配色、窗口样式（只有 TrueTrans 用 DWM 玻璃）。
+  新增 8 例单测：版面矩形两两不同 + 离屏逐像素断言（四格 0/2/4 格、多彩色相走向、
+  Aero 高光、图片模块有无图的两种情况）。实机四个模块各出一张 1718x918 截图，
+  6 对画面全不同；顺手修掉看截图才发现的「总进度被右缘裁掉」与「标题重影」。
+
 - **对标 ScDeploy 主程序：部署三段文案、部署分辨率、部署后重启**：
   配置新增 `stage*` 六段文字、`showElapsed`、`rebootAfterDeploy/rebootSilent/rebootSeconds`，
   随 `runplan.json` 的 `presentation.stages` 下发；部署页按阶段显示对应文案。

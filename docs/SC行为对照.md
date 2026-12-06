@@ -137,7 +137,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 |---|---|---|
 | ScDeploy（主程序） | `osptd.exe` + `core/deploy` + `deploy/progress_ui.cpp`；三段文案 / 分辨率 / 重启策略见 §11.15 | ✅ |
 | ScTasks（任务执行） | `core/runplan`（1041 行）+ 5 阶段脚本 + `osptd --register` | ✅ |
-| ScProcessBar / ScColourPb / Scpicm / TrueTrans | `presentation.module` 四选一，同一 exe 内切换 | ✅ 按配置渲染，不拆成 4 个进程 |
+| ScProcessBar / ScColourPb / Scpicm / TrueTrans | `core/presentation/` 四模块：版面、配色、窗口样式各自决定（§11.16） | ✅ 同一 exe 四种渲染，不拆成 4 个进程 |
 | ScDeployBG | `presentation.background` + `backgroundFile` | ✅ |
 | ScRestart | `state.json` 账本 + `--resume` + `--allow-reboot` | ✅ 实测重启后续跑（§11.14） |
 | ScClosebox | — | ⛔ 不实现：把用户挡在系统之外，宪章 §7 不收 |
@@ -1485,3 +1485,75 @@ EXIT=0
   —— 改主页 / 同步收藏夹，宪章 §7 第 1、4 项，不实现。
 - `[DeskTop.DrvCeo]` —— 拉起驱动总裁在线安装器（就是 `Dcinst.exe`），§7 第 2 项。
 - `[ScProtect.nt5]` —— NT5 的注册表保护逻辑，我们不做内核级防护（§7 第 6 项）。
+
+### 11.16 四个呈现模块真的拆开（ScProcessBar / ScColourPb / Scpicm / TrueTrans）
+
+这一行之前一直是 🟡「三选一的皮肤模块未拆」：`presentation.module` 有四个取值，
+但四个分支共用同一套布局，只有进度条那一条画法不同 —— 名字有四个，模块只有一个。
+
+SC 那边是**四个独立的 exe**（`ScProcessBar.exe` / `ScColourPb.exe` / `Scpicm.exe` /
+TrueTrans 控件），语言文件的描述也各说各的：
+
+| SC 组件 | 语言文件 | 它的本质 |
+|---|---|---|
+| ScProcessBar | `Items_Line11/12` 四格进度部署模块 | 四个步骤带进度的**步骤条** |
+| ScColourPb | `Items_Line31/32` 多彩进度条部署模块 | 一条**会换色的粗进度条** |
+| Scpicm | `Items_Line41/42` 图片控件部署模块 | **加载图片**的图形化界面 |
+| TrueTrans | `Items_Line22` | 让部署窗体拥有 **Aero 风格**的控件 |
+
+宪章不允许拆成四个进程（§七 第 8 条：同一 exe 的四种渲染模式）。所以拆的是**模块边界**：
+`core/presentation/` 下一个接口 + 四个实现，每个实现自己决定**版面、配色、窗口样式**：
+
+| 模块 | 版面特征（1280x720） | 窗口 | 画法 |
+|---|---|---|---|
+| grid | 进度区 110px 高、位于 40%，标题在 10% | 置顶无边框 | 四格按 25% 递进填充，每格带顶部高光与步骤名 |
+| trueTrans | 进度区 20px、位于 52%，整体靠下 | **DWM 玻璃**（`DwmExtendFrameIntoClientArea`） | 纵向渐变玻璃底 + 单色填充 + 上半段高光 |
+| colorBar | 进度区 56px、位于 44%，四周留白多 | 置顶无边框 | 逐列色相循环（红→橙→黄→绿→青→蓝→紫），上方右对齐「总进度 NN%」 |
+| image | 进度区 6px、位于 86%，标题压到 68% | 置顶无边框 | 铺背景图 + 下 1/3 渐变暗带；无图时老实用深色底 |
+
+接口见 `core/include/core/presentation.hpp`：`Scene`（状态快照）/ `Layout`（版面矩形）/
+`BackgroundSource`（页面把「有没有图、怎么铺」交给模块）/ `PresentationModule`。
+
+#### 单测（`tests/unit/test_presentation.cpp`，8 例）
+
+- 四个 id 与 SC 语言文件里的模块名一一对应，未知 id 回落 grid
+- 只有 TrueTrans 声明 `usesGlassFrame()`
+- 六个版面矩形两两不同（不是一套布局换四个名字）
+- 离屏渲染到 32 位 DIB 后逐像素断言：
+  - 四格在 0/50/100% 时填的格子数分别是 0/2/4
+  - 多彩条左端 R>B、右端 B>R（色相确实在走）
+  - Aero 填充段上半截比下半截亮（高光在）
+  - 图片模块有图时铺图、无图时是深色底
+  - 同一份状态在四个模块里采样到的像素两两不同
+
+#### 实机四张截图（2026-12-06 20:23，Win10 Education 22H2 x64）
+
+在 `dev` 的交互会话里用计划任务拉起（Session 0 拿不到可见窗口站）：
+
+```
+EXIT grid=0        shot-grid.bmp      1718x918  sha256 2a17126242…
+EXIT trueTrans=0   shot-trueTrans.bmp 1718x918  sha256 987533cfb4…
+EXIT colorBar=0    shot-colorBar.bmp  1718x918  sha256 5aae95e0a0…
+EXIT image=0       shot-image.bmp     1718x918  sha256 c03ad6b9d0…
+四张两两不同（6 对全不同）
+```
+
+肉眼核过四张：四格是「① 部署前 / ② 部署中 / ③ 部署后 / ④ 完成」四格条 + 每格步骤名；
+Aero 是带高光的细条、文字压在中部；多彩是红橙渐变的粗条 + 右上「总进度 20%」；
+图片模块文字压在下 1/3、6px 细线。
+
+#### 截图抓出来的两个自己的 bug（都已修）
+
+1. **多彩的「总进度」被屏幕右缘裁掉**：标签放在 `progress.right + 16`，而进度条本身
+   已经铺到 `width - 80`，等于把标签画到了屏幕外。改成条上方右对齐。
+2. **图片模块标题与文案重叠出重影**：标题框 72%~+52px 与文案框 76% 叠了 15px。
+   改成标题 68%、文案 78%，中间留 10% 空档。
+
+两处都只有**看真截图**才发现 —— 单测当时是绿的，因为它只断言「有内容、颜色够多」。
+
+#### 验收脚本
+
+`verify_presentation.py` 新增两段：四张画面两两不同（行签名比较）、
+模块版面落点差得开（四格 vs 图片、多彩 vs Aero）。这里刻意只用 `abs(差) > 0.05`
+而不断言谁高谁低：最花的那一行会随屏幕尺寸漂，方向性断言在换分辨率时会变成假失败
+（1024x768 与 1718x918 实测出现过翻转）。
