@@ -145,7 +145,14 @@ using ProgressFn = std::function<void(const Stage&)>;
 // 只计算：跑体检、算封装前设置、生成应答文件文本、拼命令行，不改任何东西。
 Report plan(const Options& options);
 
+// SC 的真实执行顺序（不是工序表 1..13 的编号顺序）。
+// 依据是解包后的 Scpt：`[Sysprep.*]` 各节日志的唯一引用点都落在同一个函数体内，
+// 按地址顺序排出来是 1,3,4,5,6,7,8,2,10,11,9,12,13 —— 工序 2 在 sysprep 之后，
+// 10/11 也在之后，而 9 排在 10/11 之后。工序表仍按 1..13 显示。
+std::vector<std::string> executionOrder();
+
 // 真跑。onStage 在每个阶段开始/结束时触发（在工作线程里，调用方负责转线程）。
+// 阶段按 executionOrder() 的顺序推进，不是工序表顺序。
 Report run(const Options& options, const ProgressFn& onStage = ProgressFn());
 
 std::string toJson(const Report& report);

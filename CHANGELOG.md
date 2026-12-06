@@ -9,6 +9,23 @@
 
 ### Changed
 
+- **执行顺序按 SC 反汇编钉死：工序 2 在 sysprep 之后，9 在 10/11 之后**：
+  以前编排器按工序号 1..13 跑，文档也写着「按工序号顺序、实测可跑通」。
+  现在从 `Scpt_unpacked.exe` 里把 `[Sysprep.*]` 各节的唯一引用点按地址排出来
+  （全在 0x8b3c10 起的同一函数体，只有向前跳转与统一错误出口），得到真实顺序：
+  `1 → 3 → 4 → 5 → 6 → 7 → 8 → 2 → 10 → 11 → 9 → 12 → 13`。
+  新增 `pipeline::executionOrder()`，`run()` 按它推进；工序表仍按 1..13 显示，
+  文本报告多一行「执行顺序」，JSON 多 `executionOrder`。
+
+- **工序 11 改成 MS SRS（修正上一版把 `-ms` 算进工序 10 的错误）**：实际 `-ms` 的调用点
+  读的配置键是 `LoadmsDrivers`，那正是工序 11 的词；工序 10 的开关是 `LoadsrsDrivers`，
+  传的是 `-winxpx86`。现在工序 10 只装厂商 SRS，工序 11 先 `Set::MsSrs`（srs/MS）
+  再 `Set::SystemDrivers`（vmd/ 的 INF，本工具额外加的）。新增单测两条：
+  `executionOrder()` 恰好是那一串且 13 个 id 一个不少；工序 10 的说明不许出现 `MS SRS`。
+  附带一条没做成的动态验证：本想先在 guest 里写测试 CDD 再 `/generalize`，看它会不会被清掉；
+  实测 `sysprep /generalize /oobe /quiet /quit` 11 秒退出、退出码 0、无 tag，
+  `GeneralizationState=0x7`（已封装过）——这台母盘本身就不能再封，实验需要一张未封装的安装。
+
 - **srs/ 按 SC 的做法拆成「厂商 SRS」与「MS SRS」两个包**：以前 `srs/` 是一棵整树，
   工序 10 会把 `srs/MS` 一起带上（文档里也写着这是「一处如实的差异」）。
   SC 的 `ScSRS.exe`（资源 `FUNK`）里其实是**两套内嵌数据**：`SRS` 与 `MS SRS`，

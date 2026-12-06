@@ -166,8 +166,8 @@ enum class Exec
     Settings,        // 工序 7：系统信息 / 优化 / 首次进桌面 / 部署设置 / OEM
     Sysprep,         // 工序 8：真执行 sysprep.exe
     HalAudit,        // 工序 9：封装后核对 HAL 与设备树（不删任何键）
-    SrsDrivers,      // 工序 10：磁盘控制器扩展驱动（srs/ 或 srs64/，按 OS 版本选包）
-    DriverPack,      // 工序 11：系统驱动（vmd/ 标准 INF，x86 再加 srs/MS）
+    SrsDrivers,      // 工序 10：厂商 SRS（srs/ 除 MS，或 srs64/），ScSRS.exe -winxpx86/-win7x64
+    MsDrivers,       // 工序 11：MS SRS（srs/MS，ScSRS.exe -ms）+ 标准 INF 包（vmd/）
     DeployFiles,     // 工序 12：把部署组件（osptd + 运行计划）铺到目标机
     Junk,            // 工序 13：清理临时文件与封装前清理
     Missing,         // 本版本没有等价实现
@@ -205,7 +205,7 @@ Exec execOf(const std::string& id)
     }
     if (id == "loadMsDrivers")
     {
-        return Exec::DriverPack;
+        return Exec::MsDrivers;
     }
     if (id == "writeUnattend")
     {
@@ -631,10 +631,8 @@ Report plan(const Options& options)
                                           : "将卸载 " + std::to_string(picked.size()) + " 个第三方驱动包";
             break;
         }
-        case Exec::SrsDrivers:
-        case Exec::DriverPack: {
-            const bool isSrs = execOf(stage.id) == Exec::SrsDrivers;
-            drvpack::Plan& target = isSrs ? report.srsPlan : report.driverPlan;
+        case Exec::SrsDrivers: {
+            // 工序 10：厂商 SRS。选包规则：x64 有 srs64/ 就用它，否则 srs/ 里除 MS 以外的厂商目录。
             if (options.cfg.sysprep.driverPackPath.empty())
             {
                 stage.state = StageState::Skipped;
@@ -643,55 +641,83 @@ Report plan(const Options& options)
                     "要跑这一步请指向 OpenSysprepDriver 的克隆目录：ospt --pack --driver-pack <目录>";
                 break;
             }
-            target = drvpack::plan(
+            report.srsPlan = drvpack::plan(
                 options.cfg.sysprep.driverPackPath,
                 std::string(),
                 {},
                 drvpack::TargetArch::Auto,
-                isSrs ? drvpack::Set::VendorSrs : drvpack::Set::SystemDrivers
+                drvpack::Set::VendorSrs
             );
-            if (!target.ok)
+            if (!report.srsPlan.ok)
             {
                 stage.state = StageState::Failed;
-                stage.detail = "驱动包不可用：" + target.error;
+                stage.detail = "驱动包不可用：" + report.srsPlan.error;
                 break;
             }
-            for (const std::string& warning : target.warnings)
+            for (const std::string& warning : report.srsPlan.warnings)
             {
-                report.warnings.push_back("驱动包：" + warning);
+                report.warnings.push_back("驱动包（厂商 SRS）：" + warning);
             }
-            if (target.srsUnsupported)
+            if (report.srsPlan.srsUnsupported)
             {
                 stage.state = StageState::Skipped;
-                stage.detail = "No Support：目标 " + std::string(drvpack::archId(target.arch)) + " / " +
-                    target.os.name + " 没有对应的驱动包，本步不做";
+                stage.detail = "No Support：目标 " + std::string(drvpack::archId(report.srsPlan.arch)) +
+                    " / " + report.srsPlan.os.name + " 没有对应的驱动包，本步不做";
                 break;
             }
             stage.state = StageState::Pending;
-            stage.detail = describeDriverPlan(target);
-            if (isSrs)
+            stage.detail = describeDriverPlan(report.srsPlan);
+            break;
+        }
+        case Exec::MsDrivers: {
+            // 工序 11：MS SRS（srs/MS）+ 标准 INF 包（vmd/）。两块各自可缺，缺了不算失败。
+            if (options.cfg.sysprep.driverPackPath.empty())
             {
-                // 工序 10 的第二趟：MS SRS（SC 用 ScSRS.exe /ms 单独解这一套）。
-                report.msSrsPlan = drvpack::plan(
-                    options.cfg.sysprep.driverPackPath,
-                    std::string(),
-                    {},
-                    drvpack::TargetArch::Auto,
-                    drvpack::Set::MsSrs
-                );
-                if (report.msSrsPlan.ok && !report.msSrsPlan.srsUnsupported &&
-                    !report.msSrsPlan.msUnsupported)
-                {
-                    stage.detail += "；第二趟 MS SRS：" + describeDriverPlan(report.msSrsPlan);
-                }
-                else
-                {
-                    stage.detail += "；第二趟 MS SRS 跳过（" +
-                        (report.msSrsPlan.warnings.empty() ? std::string("没有可用的包")
-                                                           : report.msSrsPlan.warnings.front()) +
-                        "）";
-                }
+                stage.state = StageState::Skipped;
+                stage.detail = "没有配置驱动包（sysprep.driverPackPath 为空），本步不做";
+                break;
             }
+            report.msSrsPlan = drvpack::plan(
+                options.cfg.sysprep.driverPackPath,
+                std::string(),
+                {},
+                drvpack::TargetArch::Auto,
+                drvpack::Set::MsSrs
+            );
+            report.driverPlan = drvpack::plan(
+                options.cfg.sysprep.driverPackPath,
+                std::string(),
+                {},
+                drvpack::TargetArch::Auto,
+                drvpack::Set::SystemDrivers
+            );
+
+            std::string detail;
+            if (report.msSrsPlan.ok && !report.msSrsPlan.msUnsupported && !report.msSrsPlan.srsUnsupported)
+            {
+                detail = "MS SRS：" + describeDriverPlan(report.msSrsPlan);
+            }
+            else
+            {
+                detail = "MS SRS 跳过（" +
+                    (report.msSrsPlan.warnings.empty() ? std::string("没有可用的包")
+                                                       : report.msSrsPlan.warnings.front()) +
+                    "）";
+            }
+            if (report.driverPlan.ok)
+            {
+                for (const std::string& warning : report.driverPlan.warnings)
+                {
+                    report.warnings.push_back("驱动包（INF）：" + warning);
+                }
+                detail += "；标准 INF 包：" + describeDriverPlan(report.driverPlan);
+            }
+            else
+            {
+                detail += "；标准 INF 包：无（" + report.driverPlan.error + "）";
+            }
+            stage.state = StageState::Pending;
+            stage.detail = detail;
             break;
         }
         case Exec::Unattend:
@@ -738,6 +764,33 @@ Report plan(const Options& options)
 
 // ---------------------------------------------------------------- 执行
 
+// SC 的真实执行顺序（不是工序表 1..13 的编号顺序）。
+// 依据：解包后的 Scpt 里 `[Sysprep.*]` 各节日志的唯一引用点，落在同一个函数体内
+// （0x8b3c10 起），按地址顺序是：
+//   ChangeHdc → ChangeStandardPC → WriteUnattend → Decodesysprep → ClearDllcache
+//   → Systemsettings → Run（sysprep.exe） → RemoveDriver → LoadsrsDrivers(-winxpx86)
+//   → LoadmsDrivers(-ms) → Shal → AddDeployfiles → ClearJunkfiles
+// 也就是说：**工序 2 在 sysprep 之后**，10/11 也在之后，而 9 排在 10/11 之后。
+// 工序表仍按 1..13 显示（与 SC 的进度文案同序），执行走这一份。
+std::vector<std::string> executionOrder()
+{
+    return {
+        "changeHdc",        // 1
+        "changeStandardPc", // 3
+        "writeUnattend",    // 4
+        "decodeSysprep",    // 5
+        "clearDllCache",    // 6
+        "systemSettings",   // 7
+        "runSysprep",       // 8
+        "removeDrivers",    // 2 —— SC 放在 sysprep 之后
+        "loadSrsDrivers",   // 10 —— 厂商 SRS（ScSRS.exe -winxpx86 / -win7x64）
+        "loadMsDrivers",    // 11 —— MS SRS（ScSRS.exe -ms）
+        "setHal",           // 9 —— 排在 10/11 之后
+        "addDeployFiles",   // 12
+        "clearJunkFiles",   // 13
+    };
+}
+
 Report run(const Options& options, const ProgressFn& onStage)
 {
     Report report = plan(options);
@@ -771,9 +824,22 @@ Report run(const Options& options, const ProgressFn& onStage)
         }
     };
 
-    for (std::size_t i = 0; i < report.stages.size(); ++i)
+    for (const std::string& stageId : executionOrder())
     {
-        Stage& stage = report.stages[i];
+        Stage* found = nullptr;
+        for (Stage& candidate : report.stages)
+        {
+            if (candidate.id == stageId)
+            {
+                found = &candidate;
+                break;
+            }
+        }
+        if (found == nullptr)
+        {
+            continue; // 工序表里没有这个 id，属于配置错误，plan() 已经报过
+        }
+        Stage& stage = *found;
 
         if (stage.state == StageState::Skipped)
         {
@@ -903,12 +969,9 @@ Report run(const Options& options, const ProgressFn& onStage)
             continue;
         }
 
-        if (exec == Exec::SrsDrivers || exec == Exec::DriverPack)
+        if (exec == Exec::SrsDrivers)
         {
-            const bool isSrs = exec == Exec::SrsDrivers;
-            drvpack::Plan& target = isSrs ? report.srsPlan : report.driverPlan;
-            drvpack::Result& outcome = isSrs ? report.srsResult : report.driverResult;
-
+            // 工序 10：厂商 SRS。SC 这一步调 ScSRS.exe 带 -winxpx86 / -win7x64 那一套。
             if (options.cfg.sysprep.driverPackPath.empty())
             {
                 stage.state = StageState::Skipped;
@@ -916,113 +979,185 @@ Report run(const Options& options, const ProgressFn& onStage)
                 notify(stage);
                 continue;
             }
-            if (!target.ok)
+            if (!report.srsPlan.ok)
             {
-                target = drvpack::plan(
+                report.srsPlan = drvpack::plan(
                     options.cfg.sysprep.driverPackPath,
                     std::string(),
                     {},
                     drvpack::TargetArch::Auto,
-                    isSrs ? drvpack::Set::VendorSrs : drvpack::Set::SystemDrivers
+                    drvpack::Set::VendorSrs
                 );
             }
-            if (!target.ok)
+            if (!report.srsPlan.ok)
             {
                 stage.state = StageState::Failed;
-                stage.detail = "驱动包不可用：" + target.error;
+                stage.detail = "驱动包不可用：" + report.srsPlan.error;
                 failed = true;
                 notify(stage);
                 continue;
             }
-            if (target.srsUnsupported)
+            if (report.srsPlan.srsUnsupported)
             {
                 stage.state = StageState::Skipped;
-                stage.detail = "No Support：目标 " + std::string(drvpack::archId(target.arch)) + " / " +
-                    target.os.name + " 没有对应的驱动包，本步不做";
+                stage.detail = "No Support：目标 " + std::string(drvpack::archId(report.srsPlan.arch)) +
+                    " / " + report.srsPlan.os.name + " 没有对应的驱动包，本步不做";
                 notify(stage);
                 continue;
             }
 
-            outcome = drvpack::apply(target);
-            stage.lines = outcome.log;
-            for (const std::string& warning : outcome.warnings)
+            report.srsResult = drvpack::apply(report.srsPlan);
+            stage.lines = report.srsResult.log;
+            for (const std::string& warning : report.srsResult.warnings)
             {
-                report.warnings.push_back("驱动包：" + warning);
+                report.warnings.push_back("驱动包（厂商 SRS）：" + warning);
             }
-
-            if (!outcome.ok)
+            if (!report.srsResult.ok)
             {
                 stage.state = StageState::Failed;
-                stage.detail = outcome.error;
+                stage.detail = report.srsResult.error;
                 failed = true;
             }
-            else if (target.useSrs64)
+            else if (report.srsPlan.useSrs64)
             {
                 stage.state = StageState::Ok;
-                stage.detail = "铺设 srs64：" + std::to_string(outcome.copied) + " 个文件（" +
-                    std::to_string(outcome.unchanged) + " 个已是最新）、CDD " +
-                    std::to_string(outcome.cddWritten) + " 条" +
-                    (outcome.packagesAdded > 0 ? "、" + std::to_string(outcome.packagesAdded) + " 个 INF 包"
-                                               : std::string()) +
-                    "；" + outcome.verifySummary;
+                stage.detail = "铺设 srs64：" + std::to_string(report.srsResult.copied) + " 个文件（" +
+                    std::to_string(report.srsResult.unchanged) + " 个已是最新）、CDD " +
+                    std::to_string(report.srsResult.cddWritten) + " 条" +
+                    (report.srsResult.packagesAdded > 0
+                         ? "、" + std::to_string(report.srsResult.packagesAdded) + " 个 INF 包"
+                         : std::string()) +
+                    "；" + report.srsResult.verifySummary;
             }
             else
             {
                 stage.state = StageState::Ok;
-                stage.detail = "注入 " + std::to_string(outcome.copied) + " 个 .sys（" +
-                    std::to_string(outcome.unchanged) + " 个已是最新）、" +
-                    std::to_string(outcome.servicesWritten) + " 条服务键、" +
-                    std::to_string(outcome.cddWritten) + " 条 CDD 键" +
-                    (outcome.packagesAdded > 0 ? "、" + std::to_string(outcome.packagesAdded) + " 个 INF 包"
-                                               : std::string()) +
-                    "；" + outcome.verifySummary;
+                stage.detail = "注入 " + std::to_string(report.srsResult.copied) + " 个 .sys（" +
+                    std::to_string(report.srsResult.unchanged) + " 个已是最新）、" +
+                    std::to_string(report.srsResult.servicesWritten) + " 条服务键、" +
+                    std::to_string(report.srsResult.cddWritten) + " 条 CDD 键；" +
+                    report.srsResult.verifySummary;
+            }
+            notify(stage);
+            continue;
+        }
+
+        if (exec == Exec::MsDrivers)
+        {
+            // 工序 11：MS SRS（srs/MS）+ 标准 INF 包（vmd/）。
+            // 依据：SC 在这一步调 ScSRS.exe 带 -ms，配置键就叫 LoadmsDrivers；
+            // 工序 10 的开关是 LoadsrsDrivers、带 -winxpx86/-win7x64。
+            if (options.cfg.sysprep.driverPackPath.empty())
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = "没有配置驱动包（sysprep.driverPackPath 为空），本步不做";
+                notify(stage);
+                continue;
             }
 
-            // 工序 10 的第二趟：MS SRS。SC 的日志里这一趟打的是
-            // `[Sysprep.LoadsrsDrivers] -ms|`，也就是同一个 exe 带 /ms 再解一套数据。
-            if (isSrs && outcome.ok)
+            std::string summary;
+            bool anyFailed = false;
+            bool anyApplied = false;
+
+            // 11a：MS SRS。全是 i386，x64 目标上这一趟不装（不是失败）。
+            report.msSrsPlan = drvpack::plan(
+                options.cfg.sysprep.driverPackPath,
+                std::string(),
+                {},
+                drvpack::TargetArch::Auto,
+                drvpack::Set::MsSrs
+            );
+            if (!report.msSrsPlan.ok)
             {
-                report.msSrsPlan = drvpack::plan(
-                    options.cfg.sysprep.driverPackPath,
-                    std::string(),
-                    {},
-                    drvpack::TargetArch::Auto,
-                    drvpack::Set::MsSrs
-                );
-                if (report.msSrsPlan.ok && !report.msSrsPlan.msUnsupported &&
-                    !report.msSrsPlan.srsUnsupported)
+                summary = "MS SRS 不可用：" + report.msSrsPlan.error;
+                anyFailed = true;
+            }
+            else if (report.msSrsPlan.msUnsupported || report.msSrsPlan.srsUnsupported)
+            {
+                summary = "MS SRS 跳过（" +
+                    (report.msSrsPlan.warnings.empty() ? std::string("没有可用的包")
+                                                       : report.msSrsPlan.warnings.front()) +
+                    "）";
+                stage.lines.push_back("[MS SRS] " + summary);
+            }
+            else
+            {
+                report.msSrsResult = drvpack::apply(report.msSrsPlan);
+                for (const std::string& line : report.msSrsResult.log)
                 {
-                    report.msSrsResult = drvpack::apply(report.msSrsPlan);
-                    for (const std::string& line : report.msSrsResult.log)
-                    {
-                        stage.lines.push_back("[MS SRS] " + line);
-                    }
-                    for (const std::string& warning : report.msSrsResult.warnings)
-                    {
-                        report.warnings.push_back("驱动包（MS SRS）：" + warning);
-                    }
-                    if (!report.msSrsResult.ok)
-                    {
-                        stage.state = StageState::Failed;
-                        stage.detail += "；MS SRS 失败：" + report.msSrsResult.error;
-                        failed = true;
-                    }
-                    else
-                    {
-                        stage.detail += "；MS SRS：" + std::to_string(report.msSrsResult.copied) +
-                            " 个 .sys、" + std::to_string(report.msSrsResult.servicesWritten) +
-                            " 条服务键、" + std::to_string(report.msSrsResult.cddWritten) + " 条 CDD 键";
-                    }
+                    stage.lines.push_back("[MS SRS] " + line);
+                }
+                for (const std::string& warning : report.msSrsResult.warnings)
+                {
+                    report.warnings.push_back("驱动包（MS SRS）：" + warning);
+                }
+                if (!report.msSrsResult.ok)
+                {
+                    summary = "MS SRS 失败：" + report.msSrsResult.error;
+                    anyFailed = true;
                 }
                 else
                 {
-                    // 不是失败：x64 目标上 MS 那一套（i386）本来就不装。
-                    stage.lines.push_back(
-                        "[MS SRS] 跳过：" +
-                        (report.msSrsPlan.warnings.empty() ? std::string("没有可用的包")
-                                                           : report.msSrsPlan.warnings.front())
-                    );
+                    anyApplied = true;
+                    summary = "MS SRS：" + std::to_string(report.msSrsResult.copied) + " 个 .sys、" +
+                        std::to_string(report.msSrsResult.servicesWritten) + " 条服务键、" +
+                        std::to_string(report.msSrsResult.cddWritten) + " 条 CDD 键";
                 }
+            }
+
+            // 11b：标准 INF 包（vmd/）。这一块是本工具额外加的：SC 那套在驱动总裁里，
+            // 宪章 §7 不做，所以这里只装用户自己提供的标准 INF 包。
+            report.driverPlan = drvpack::plan(
+                options.cfg.sysprep.driverPackPath,
+                std::string(),
+                {},
+                drvpack::TargetArch::Auto,
+                drvpack::Set::SystemDrivers
+            );
+            if (!report.driverPlan.ok)
+            {
+                // 驱动包里没有 vmd/ 不是失败：这一块本来就是可选的。
+                stage.lines.push_back("[INF] 没有可装的标准 INF 包（" + report.driverPlan.error + "）");
+            }
+            else
+            {
+                report.driverResult = drvpack::apply(report.driverPlan);
+                for (const std::string& line : report.driverResult.log)
+                {
+                    stage.lines.push_back("[INF] " + line);
+                }
+                for (const std::string& warning : report.driverResult.warnings)
+                {
+                    report.warnings.push_back("驱动包（INF）：" + warning);
+                }
+                if (!report.driverResult.ok)
+                {
+                    summary += "；标准 INF 包失败：" + report.driverResult.error;
+                    anyFailed = true;
+                }
+                else if (report.driverResult.packagesAdded > 0 || report.driverResult.packagesFailed > 0)
+                {
+                    anyApplied = true;
+                    summary +=
+                        "；标准 INF 包 " + std::to_string(report.driverResult.packagesAdded) + " 个装上";
+                }
+            }
+
+            if (anyFailed)
+            {
+                stage.state = StageState::Failed;
+                stage.detail = summary;
+                failed = true;
+            }
+            else if (!anyApplied)
+            {
+                stage.state = StageState::Skipped;
+                stage.detail = summary.empty() ? "没有可装的系统驱动" : summary;
+            }
+            else
+            {
+                stage.state = StageState::Ok;
+                stage.detail = summary;
             }
             notify(stage);
             continue;
@@ -1376,6 +1511,8 @@ std::string toJson(const Report& report)
         stages.push_back(std::move(item));
     }
     root["stages"] = std::move(stages);
+    // 执行顺序与工序表顺序不同（见 executionOrder 的说明）：落盘一份，便于核对。
+    root["executionOrder"] = executionOrder();
     root["blockers"] = report.blockers;
     root["warnings"] = report.warnings;
 
@@ -1510,7 +1647,21 @@ std::string textReport(const Report& report)
     {
         out += "Panther 副本: " + report.pantherPath + "\n";
     }
-    out += "命令行     : " + report.commandLine + "\n\n";
+    out += "命令行     : " + report.commandLine + "\n";
+    // 工序表按 1..13 显示，实际执行顺序取自 SC 的反汇编（工序 2 在 sysprep 之后）。
+    std::string orderText;
+    for (const std::string& id : executionOrder())
+    {
+        for (const Stage& stage : report.stages)
+        {
+            if (stage.id == id)
+            {
+                orderText += (orderText.empty() ? "" : " → ") + std::to_string(stage.index);
+                break;
+            }
+        }
+    }
+    out += "执行顺序   : " + orderText + "\n\n";
 
     for (const Stage& stage : report.stages)
     {
@@ -1571,7 +1722,7 @@ std::string textReport(const Report& report)
             }
         };
     driverText("磁盘控制器扩展驱动（工序 10 · 厂商 SRS）", report.srsPlan, report.srsResult);
-    driverText("磁盘控制器扩展驱动（工序 10 · MS SRS）", report.msSrsPlan, report.msSrsResult);
+    driverText("系统驱动（工序 11 · MS SRS）", report.msSrsPlan, report.msSrsResult);
     driverText("系统驱动（工序 11）", report.driverPlan, report.driverResult);
 
     // 部署组件

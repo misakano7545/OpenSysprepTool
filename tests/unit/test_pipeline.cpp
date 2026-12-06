@@ -168,6 +168,100 @@ TEST_CASE("工序 1/3/9 已经挂上等价实现，不再是「永远跳过」")
     CHECK_FALSE(dllcache->detail.empty());
 }
 
+TEST_CASE("执行顺序按 SC 的真实先后：工序 2 在 sysprep 之后，9 在 10/11 之后")
+{
+    // 依据：解包后的 Scpt 里 `[Sysprep.*]` 各节日志的唯一引用点都落在同一个函数体
+    // （0x8b3c10 起），按地址顺序 = 执行顺序。见 docs/SC行为对照.md §11.20。
+    const std::vector<std::string> order = pipeline::executionOrder();
+    const std::vector<sysprep::Step> steps = sysprep::sequence();
+    REQUIRE(order.size() == steps.size());
+
+    // 13 个 id 一个不少、一个不重
+    for (const sysprep::Step& step : steps)
+    {
+        INFO("step id = " << step.id);
+        CHECK(std::count(order.begin(), order.end(), step.id) == 1);
+    }
+
+    const auto pos = [&order](const char* id) {
+        return static_cast<int>(std::find(order.begin(), order.end(), id) - order.begin());
+    };
+    // 写盘族必须先于 sysprep
+    CHECK(pos("writeUnattend") < pos("runSysprep"));
+    CHECK(pos("decodeSysprep") < pos("runSysprep"));
+    CHECK(pos("clearDllCache") < pos("runSysprep"));
+    CHECK(pos("systemSettings") < pos("runSysprep"));
+    // 工序 2 / 10 / 11 / 9 都在 sysprep 之后，且 9 排在 10/11 之后
+    CHECK(pos("runSysprep") < pos("removeDrivers"));
+    CHECK(pos("runSysprep") < pos("loadSrsDrivers"));
+    CHECK(pos("removeDrivers") < pos("loadSrsDrivers"));
+    CHECK(pos("loadSrsDrivers") < pos("loadMsDrivers"));
+    CHECK(pos("loadMsDrivers") < pos("setHal"));
+    CHECK(pos("setHal") < pos("addDeployFiles"));
+    CHECK(pos("addDeployFiles") < pos("clearJunkFiles"));
+}
+
+TEST_CASE("工序 10 只报厂商 SRS，工序 11 报 MS SRS —— 与 SC 的两套数据对齐")
+{
+    // SC 的 LoadsrsDrivers 带 -winxpx86，LoadmsDrivers 带 -ms；配置键与步骤词同名。
+    const std::filesystem::path root = makeTempDir("osp_pipeline_drv");
+    const std::filesystem::path vendor = root / "srs" / "AMD" / "0";
+    const std::filesystem::path ms = root / "srs" / "MS";
+    std::error_code ec;
+    std::filesystem::create_directories(vendor / "drivers", ec);
+    std::filesystem::create_directories(ms / "drivers", ec);
+
+    // .reg 必须是 UTF-16LE + BOM，否则解析器读不到
+    const auto writeUtf16 = [](const std::filesystem::path& path, const std::string& text) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.put(static_cast<char>(0xFF));
+        out.put(static_cast<char>(0xFE));
+        for (char ch : text)
+        {
+            out.put(ch);
+            out.put(0);
+        }
+    };
+    writeUtf16(
+        vendor / "Drv.reg",
+        "Windows Registry Editor Version 5.00\r\n\r\n"
+        "[HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\Services\\vendorSata]\r\n"
+        "\"Type\"=dword:00000001\r\n\"Start\"=dword:00000000\r\n"
+        "\"ImagePath\"=\"system32\\\\drivers\\\\vendorSata.sys\"\r\n"
+    );
+    writeUtf16(
+        ms / "Drv.reg",
+        "Windows Registry Editor Version 5.00\r\n\r\n"
+        "[HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\Services\\msSata]\r\n"
+        "\"Type\"=dword:00000001\r\n\"Start\"=dword:00000001\r\n"
+        "\"ImagePath\"=\"system32\\\\drivers\\\\msSata.sys\"\r\n"
+    );
+    // 两个 .sys 都写成当前平台的架构，避免被架构过滤掉
+    std::ofstream(vendor / "drivers" / "vendorSata.sys", std::ios::binary) << "stub";
+    std::ofstream(ms / "drivers" / "msSata.sys", std::ios::binary) << "stub";
+
+    pipeline::Options options = cleanOptions();
+    options.cfg.sysprep.driverPackPath = pathUtf8(root);
+    const pipeline::Report report = pipeline::plan(options);
+
+    const pipeline::Stage* srs = stageOf(report, "loadSrsDrivers");
+    const pipeline::Stage* msStage = stageOf(report, "loadMsDrivers");
+    REQUIRE(srs != nullptr);
+    REQUIRE(msStage != nullptr);
+
+    INFO("工序 10 detail = " << srs->detail);
+    INFO("工序 11 detail = " << msStage->detail);
+    // 工序 10 只说厂商那一套，不许把 MS 混进来
+    CHECK(srs->detail.find("MS SRS") == std::string::npos);
+    const bool namesVendor =
+        srs->detail.find("厂商") != std::string::npos || srs->detail.find("srs") != std::string::npos;
+    CHECK(namesVendor);
+    // 工序 11 必须点名 MS SRS
+    CHECK(msStage->detail.find("MS SRS") != std::string::npos);
+
+    std::filesystem::remove_all(root, ec);
+}
+
 TEST_CASE("体检出现 critical 项时整条流程被拦下，一次都不许执行")
 {
     pipeline::Options options = cleanOptions();
@@ -241,6 +335,19 @@ TEST_CASE("sysprep 起不来或没生成成功标记时，工序 8 判失败而�
         {
             CHECK(each.state != pipeline::StageState::Ok);
         }
+    }
+
+    // 执行顺序里排在 sysprep 之后的每一步都不许是 Ok（§11.20）。
+    // 为什么不用「工序 2 变成前序失败」来证顺序：if 顺序真的错了，2 会真去跑 pnputil，
+    // 在开发机上删驱动包是不可接受的副作用。顺序本身由 executionOrder() 的表用例压住。
+    const std::vector<std::string> order = pipeline::executionOrder();
+    const auto runPos = std::find(order.begin(), order.end(), "runSysprep") - order.begin();
+    for (std::size_t i = static_cast<std::size_t>(runPos) + 1; i < order.size(); ++i)
+    {
+        const pipeline::Stage* after = stageOf(report, order[i]);
+        REQUIRE(after != nullptr);
+        INFO("stage " << order[i] << " = " << pipeline::stageStateId(after->state));
+        CHECK(after->state != pipeline::StageState::Ok);
     }
 
     std::error_code ec;

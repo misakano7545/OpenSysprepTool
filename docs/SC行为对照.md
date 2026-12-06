@@ -527,8 +527,8 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 | 7 系统配置 | `prepare` 的五个组 | 系统信息 / 系统优化 / 首次进桌面 / 部署设置 / OEM |
 | 8 执行 sysprep | `sysprep::run()` | 判定只看 `Sysprep_succeeded.tag`，退出码 0 但没 tag 算失败 |
 | 9 清 HAL | 跳过 | 删 `Enum\*_HAL` 键属破坏性改写 |
-| 10 加载 SRS | `core/drvpack`（`Set::VendorSrs`） | 按目标架构与 NT 版本选包：x64 → `srs64/`，x86 → `srs/`，x64 无 `srs64/` 时退回 `srs/` 并逐个过滤架构；没有包 → `No Support`（跳过，不报失败） |
-| 11 调整系统驱动 | `core/drvpack`（`Set::SystemDrivers`） | 只装标准 INF 包 `vmd/`。`srs/MS` 已归工序 10 的第二趟（见 §11.10），这里不再补 |
+| 10 加载 SRS | `core/drvpack`（`Set::VendorSrs`） | 厂商 SRS：x64 → `srs64/`，x86 → `srs/` 里除 MS 以外的厂商目录，x64 无 `srs64/` 时退回 `srs/` 并逐个过滤架构；没有包 → `No Support`（跳过，不报失败）。对应 SC 的 `ScSRS.exe -winxpx86`（§11.20） |
+| 11 调整系统驱动 | `core/drvpack`（`Set::MsSrs` + `Set::SystemDrivers`） | MS SRS（`srs/MS`，对应 SC 的 `ScSRS.exe -ms`）+ 标准 INF 包 `vmd/`（我们额外加的）。两块都可缺，缺了不算失败 |
 | 12 加载部署组件 | 跳过 | 部署件由 `--deploy-smoke-test` / 部署流程铺设 |
 | 13 清理临时文件 | `prepare` 的 `封装前清理` 与 `sysprep.cleanTemp.*` | 配置未开启则跳过 |
 
@@ -1017,10 +1017,15 @@ CDD 键在不在、`.sys` 落没落地。
 两步是同一套注入引擎，靠 `Set` 区分装哪一批：
 
 ```
-工序 10 第一趟  Set::VendorSrs      厂商 SRS：srs/ 里除 MS 以外的厂商目录，或 srs64/
-工序 10 第二趟  Set::MsSrs           MS SRS：srs/MS 这一套（全是 i386）
-工序 11         Set::SystemDrivers   系统驱动：vmd/ 的标准 INF 包
+工序 10  Set::VendorSrs      厂商 SRS：srs/ 里除 MS 以外的厂商目录，或 srs64/
+工序 11  Set::MsSrs          MS SRS：srs/MS 这一套（全是 i386）
+工序 11  Set::SystemDrivers  标准 INF 包：vmd/（本工具额外加的，SC 那套在驱动总裁里，§7 不做）
 ```
+
+> **2026-12-07 修正**：上一版把 `-ms` 那一趟算成「工序 10 的第二趟」是错的。
+> 反汇编看到 `-ms` 的调用点在 `0x8b4bb5`，它读的配置键是 **`LoadmsDrivers`** ——
+> 那正是工序 11 的词（`LoadmsDrivers=正在调整系统驱动`）。工序 10 的开关是
+> `LoadsrsDrivers`，传给 `ScSRS.exe` 的是 `-winxpx86`（见 §11.20 的地址表）。
 
 `Set::All` 是 `ospt --adjust-drivers` 的默认档（一次装全，用来单独取证）。
 
@@ -1034,17 +1039,17 @@ CDD 键在不在、`.sys` 落没落地。
 | `SRS` / `SRS Data does not exist` / `SRS Decode Fail!` | `ScSRS.exe`（资源 `FUNK`） | 第一套数据：厂商 SRS |
 | `MS SRS` / `MS SRS Data does not exist` / `MS Decode Fail` / `MS Fail\|` | 同一个 exe | **第二套数据**：MS SRS，独立一块内嵌数据 |
 | `/ms` 与 `-ms` | 同一个 exe 的开关表，紧挨着上面那串 | 带 `/ms` 解第二套，不带解第一套 |
-| `[Sysprep.LoadsrsDrivers] -ms\|` | `Scpt_unpacked.exe` | 工序 10 自己打这行日志 —— 说明 `/ms` 那一趟就发生在工序 10 |
-| `[Sysprep.LoadsrsDrivers] Cmdline Nil \|` | 同上 | 另一趟：不带 `/ms` 的那次 |
+| `[Sysprep.LoadsrsDrivers] -ms\|` | `Scpt_unpacked.exe` | `-ms` 那趟失败时打的日志；它的调用点读 `LoadmsDrivers` 配置键 → 属工序 11 |
+| `[Sysprep.LoadsrsDrivers] Cmdline Nil \|` | 同上 | 厂商那趟没命令行时打的 |
 
-也就是说 SC 在工序 10 里**用同一个 exe 解两套数据**：先厂商、再 `/ms` 解 MS。
-所以我们的工序 10 现在也跑两趟（`VendorSrs` → `MsSrs`），两趟各自出结论、各自计数，
-不再把 MS 混进厂商那一批。
+也就是说 SC 用同一个 `ScSRS.exe` 解两套数据，但**分属两道工序**：
+工序 10 带 `-winxpx86`/`-win7x64` 解厂商那套，工序 11 带 `-ms` 解 MS 那套。
 
 拆完必须连带修的两处：
 
-1. **工序 11 不再补 `srs/MS`**。以前在 x86 上「工序 11 补 MS」是替代品，现在 MS 归工序 10，
-   工序 11 只装 `vmd/` 的标准 INF 包（`infRoot` 只在 `SystemDrivers`/`All` 时设置）。
+1. **工序 11 装 MS SRS，不再是「x86 上补 srs/MS」这种补丁式写法**：`Set::MsSrs`
+   成了工序 11 的第一块，`vmd/` 的标准 INF 包是第二块（我们额外加的）。
+   工序 10 只装厂商那一批，`infRoot` 只在 `SystemDrivers`/`All` 时设置。
 2. **MS 只在 x86 目标装**。真实包里 `srs/MS` 的 18 个 `.sys` 全是 `0x14c`（i386）——
    实测逐个读 PE 头确认。x64 目标上这一趟直接标「不装」，不是失败，理由写进 warning。
    这也与「给 x64 目标有 `srs64/`（67 个 amd64）」的分工一致。
@@ -1066,16 +1071,19 @@ CDD 键在不在、`.sys` 落没落地。
 
 拆之前 `--set srs` 在 x86 上会把 MS 一起带上（16 个包）；现在两档各管各的。
 
-#### 顺序：与工序 8 的先后仍未钉死
+#### 顺序：钉死了 —— 10/11 在 sysprep 之后（见 §11.20）
 
-SC 的日志证明不了 10/11 在 `RunSysprep` 之前还是之后 —— 那一次实跑没有留下带全序的
-日志。我们的编排器按工序号顺序执行，因此 10/11 落在工序 8（真调 sysprep）**之后**：
+反汇编把这件事定下来了：`[Sysprep.LoadsrsDrivers] Begin` 的唯一引用点在 `0x8b4a72`，
+而 `[Sysprep.Run] End` 在 `0x8b4919`，中间只夹着工序 2 的删除块。同一函数体内
+地址顺序 = 执行顺序，所以**工序 10/11 都在 sysprep 之后**，工序 9 又排在 10/11 之后。
 
-- 好处：`/generalize` 自带的驱动清理与 Appx 校验已经跑完，不会再动我们刚注入的东西
-- 代价：注入发生在镜像已被封印之后。文件与注册表照样进盘，目标机首次启动时 CDD 仍生效
-- 实测：工序 8 ok（tag 已生成、`setuperrTail` 空）→ 工序 10/11 ok → 12/13 ok，`ok=true`
+我们的编排器也据此改成了 SC 的真实顺序（`pipeline::executionOrder()`）：
 
-这里不写成「与 SC 完全一致」，只写「按工序号顺序、实测可跑通」。
+```
+1 → 3 → 4 → 5 → 6 → 7 → 8 → 2 → 10 → 11 → 9 → 12 → 13
+```
+
+工序表仍按 1..13 显示（与 SC 的进度文案同序），报告里多一行「执行顺序」把两者分开写。
 
 #### 完整封装实测（2026-12-06 07:38，干净母盘 `clean-mother`，Win10 Education 22H2 x64）
 
@@ -1884,3 +1892,89 @@ CriticalDeviceDatabase\acpi#*pnp0a03   Service=acpi       ClassName=System
 > 顺带一条 UI 之外的收获：`--stage-check` 让这五步可以在**不执行 sysprep**的前提下
 > 单独取证。以前每次验证都要把母盘封掉、重启、回滚（一次 105 秒 + 一轮重启），
 > 现在一两秒就能看到结论。
+
+### 11.20 SC 的真实执行顺序：从反汇编里钉死（工序 2 在 sysprep 之后）
+
+这一步回答的是 §11.10 留下的最后一个悬案：工序 10/11 到底在 `RunSysprep` 前后？
+SC 那次实跑没留下带全序的日志，光看日志永远定不了。于是改成看代码。
+
+#### 方法
+
+`Scpt_unpacked.exe` 的 `[Sysprep.*]` 日志标签是**内联在 `.text` 里的 UTF-16 字符串**。
+每个标签都只被引用一次（Delphi 的 `mov eax, <串地址>` + `call <AddLog>`），
+所以「引用点的地址顺序」就是「执行顺序」——只要它们落在同一个函数体里。
+
+验证：所有 13 步的标签引用点都在 `0x8b3c10`（函数起点）到 `0x8b501c`（统一出口）之间；
+用 Capstone 从每个标签点线性反汇编，可见它们之间只有**向前的条件跳转**（配置关掉时整块跳过）
+和**跳到 `0x8b501c` 的错误出口**，没有向后跳转 —— 顺序是直的。
+
+#### 地址表（即可执行顺序）
+
+| 顺序 | 标签 | 引用点 | 顺带读到的配置键 / 开关 |
+|---:|---|---|---|
+| 1 | `[Sysprep.ChangeHdc] Begin` | `0x8b3d20` | |
+| 2 | `[Sysprep.ChangeStandardPC] Begin` | `0x8b3d8a` | |
+| 3 | `[Sysprep.WriteUnattend] Begin` | `0x8b3e57` | |
+| 4 | `[Sysprep.Decodesysprep] Begin` | `0x8b3ec8` | |
+| 5 | `[Sysprep.ClearDllcache] Begin` | `0x8b418f` | |
+| 6 | `[Sysprep.Systemsettings] Begin` | `0x8b4250` | |
+| 7 | `[Sysprep.Run] Begin(Sid)` | `0x8b4300` | NT5 走 `sysprep.exe -quiet -mini -reseal -noreboot`（`0x8b4376`），NT6 走另一条 |
+| 8 | `[Sysprep.Run] End` | `0x8b4919` | |
+| 9 | `[Sysprep.RemoveDriver] Begin` | `0x8b49b9` | `UninstallDrivers`（`0x8b492d`）、`RemoveDrivers`（`0x8b496b`） |
+| 10 | `[Sysprep.LoadsrsDrivers] Begin` | `0x8b4a72` | `LoadsrsDrivers`（`0x8b4a86`）→ `ScSRS.exe -winxpx86`（`0x8b4b17`） |
+| 11 | `[Sysprep.LoadsrsDrivers]` + `LoadmsDrivers` | `0x8b4b5b`/`0x8b4be4` | `LoadmsDrivers`（`0x8b4b62`）→ `ScSRS.exe -ms`（`0x8b4bb5`） |
+| 12 | `[Sysprep.Shal] Begin` | `0x8b4c49` | |
+| 13 | `[Sysprep.AddDeployfiles] Begin` | `0x8b4cf9` | |
+| 14 | `[Sysprep.ClearJunkfiles] Begin` | `0x8b4f48` | |
+
+按工序号读这张表：**1 → 3 → 4 → 5 → 6 → 7 → 8 → 2 → 10 → 11 → 9 → 12 → 13**。
+
+三个结论：
+
+1. **10/11 在 sysprep 之后**（悬案解决，答案与我们之前「按工序号跑」落点一致，但理由换了）。
+2. **工序 2 也在 sysprep 之后** —— 这一条我们之前做错了（编排器把 2 排在 8 前面）。
+3. **工序 9 排在 10/11 之后** —— 我们之前是 9 紧跟 8。
+
+#### 结构上的旁证
+
+工序 1/3 的块里能读到一个共同的收尾跳转 `jmp 0x8b501c`（错误出口），
+而 9/10/11 的块里都有 `call 0x7e3f0c; test al,al; jne <跳过整块>`：
+**配置关掉时整块跳过，不会重排**。这与「地址顺序 = 执行顺序」互相印证。
+
+顺带钉住两件之前靠猜的事：
+
+- 工序 10 传给 `ScSRS.exe` 的是 `-winxpx86`（NT5 分支上），不是 `-ms`；
+- 工序 11 的配置键就叫 `LoadmsDrivers`，对应 `-ms` —— 所以 **MS SRS 属工序 11**，
+  不是上一版写的「工序 10 的第二趟」。§11.10 已改。
+
+#### 代码这边跟着改了什么
+
+- `pipeline::executionOrder()`：把上面那串顺序写死成一份表，`run()` 按它推进；
+  工序表仍按 1..13 显示，`textReport` 多一行「执行顺序」。
+- 工序 11 的执行器改名 `MsDrivers`：先 `Set::MsSrs`（srs/MS），再 `Set::SystemDrivers`（vmd/）。
+- 单测两条：`executionOrder()` 必须恰好是那一串、且 13 个 id 一个不少；
+  工序 10 的说明里不许出现 `MS SRS`、工序 11 必须点名它。
+
+#### 一条没做成的动态验证（如实记）
+
+想再补一个动态证据：先在 guest 里写一条测试 CDD + 一个服务键，再跑 `/generalize`，
+看它们会不会被清掉（若会被清，就说明「注入必须在 sysprep 之后」是硬约束）。
+两轮都没跑成：
+
+```
+sysprep.exe /generalize /oobe /quiet /quit
+  → 11 秒退出、退出码 0、没有生成 Sysprep_succeeded.tag
+  → HKLM\SYSTEM\Setup\Status\SysprepStatus  GeneralizationState = 0x7
+```
+
+`GeneralizationState=7` 是「已经 generalize 过」。也就是说这台 guest 的母盘本身就是
+一张已封装的映像（不是审核模式），sysprep 直接拒绝再封，连 setuperr 都没写。
+这解释了那 11 秒：**不是我们的参数问题，是这台机器不能再封**。
+
+要把这个实验补上，需要一张**未经 generalize** 的安装（重装或找回封前的快照）。
+这一轮没有，所以「generalize 会不会清 CDD」仍是空白 —— 不写成已知。
+
+> 关于 `-ms` 的语义还有一点没钉死：`ScSRS.exe -ms` 解出来的数据是 `MS SRS`，
+> 我们按「微软随系统分发的驱动集合」理解（18 个 i386 `.sys`，厂商是 LSI/Adaptec/QLogic 等）。
+> 它也可能是别的缩写。但我们**只用它来划边界**（哪一套不进厂商标），
+> 不依赖这个解释的正确性 —— 就算理解偏了，落盘的仍是 SC 自己那套文件。
