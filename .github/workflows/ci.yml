@@ -76,7 +76,7 @@ jobs:
           $work = 'build\m2'
           New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-          & '.\build\bin\Release\ospt.exe' --checkup --json (Join-Path $work 'checkup.json') | Out-Host
+          & '.\build\bin\Release\ospt.exe' --checkup --json (Join-Path $work 'checkup.json') --no-elevate | Out-Host
           if ($LASTEXITCODE -ne 0) {
             Write-Host "::error::--checkup 退出码 $LASTEXITCODE"
             exit $LASTEXITCODE

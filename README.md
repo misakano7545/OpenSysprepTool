@@ -71,7 +71,7 @@ cmake --build build --config Release --parallel
 ospt                                                    打开配置界面（等同 --ui）
 ospt --ui [--config <cfg.json>]                         打开配置界面，可带一个初始配置
 ospt --selftest                                        配置 JSON 往返自检
-ospt --checkup [--json <path>]                          系统体检
+ospt --checkup [--json <path>] [--no-elevate]           系统体检（默认自动提权）
 ospt --oem-detect [--skin <品牌目录>] [--lang CHS|EN] [--json <path>]   OEM 识别
 ospt --import-oem <nt6.ini> [--into <cfg.json>] [--out <path>]        导入 SC 的 OEM 档案
 ospt --repair [--dry-run|--execute] [--journal <json>]  一键修复（SC 的一键修复）
@@ -118,10 +118,22 @@ osptd --version                                         版本与源码地址
   启动时自动提权：未提权的会话里启动它，会用
   `runas` 重新启动自己（UAC 可能弹一次），新进程以管理员身份运行，原进程等待其退出并
   返回其退出码。
-- **只读开关不自动提权**：`--version` / `--help` / `--selftest` / `--checkup` /
-  `--gen-unattend` / `--gen-runplan` / `--prepare --dry-run` / `--prepare-selftest` /
-  `--ui-smoke-test` / `--win7-compat` / `--dry-run`
+- **只读开关不自动提权**：`--version` / `--help` / `--selftest` / `--gen-unattend` /
+  `--gen-runplan` / `--prepare --dry-run` / `--prepare-selftest` / `--ui-smoke-test` /
+  `--win7-compat` / `--dry-run`
   这些不需要管理员，直接跑（CI 也要能跑）。
+- **`--checkup` 现在也自动提权**：体检里有三项读的是 ACL 只给 SYSTEM 的东西
+  （计划任务库 → 「启动项_计划任务」、`SecurePipeServers\winreg` → 「禁止远程修改注册表」、
+  卷脏位 → 「系统卷脏位」）。不提权时它们是「无法判定」，等于三分之一没查。
+  提上去之后三项全部有结论（实测 3 项 → 0 项未判定）。
+  提不上去（UAC 被拒 / 非交互会话）不会让命令失败，而是降级继续跑，并在报告末尾打一条
+  「本次以普通权限运行：N 项需要管理员……」。脚本化场景想省掉 UAC 就加 `--no-elevate`，
+  它只禁止**重启提权**，不改变当前进程的令牌。
+- **脚本要注意 / 令牌带来的两个坑**：① 提权后的 `--checkup --json <path>` 写出来的文件
+  属主是管理员，非提权的脚本读它会 `PermissionError` —— CI 与验收脚本因此统一加
+  `--no-elevate`（CI runner 本身就是管理员，`--no-elevate` 只跳过重启，令牌不变）；
+  ② 以 `SYSTEM` 身份跑 `--repair --execute` 时 `HKCU` 那批优化项写的是 SYSTEM 的 hive，
+  要提权请用管理员账户在当前会话里跑，不要塞进 SYSTEM 计划任务。
 - 清单保持 `asInvoker`：如果写成 `requireAdministrator`，`CreateProcess` 会在未提权时
   直接拒绝（740），自动提权逻辑就没机会跑。提权是在 `main()` 开头做的。
 - 单元测试产物 `osp_unit_tests.exe` 保持 `asInvoker` 且**不自动提权**，任何会话都能直接跑。

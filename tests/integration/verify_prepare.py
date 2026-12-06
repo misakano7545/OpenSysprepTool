@@ -541,7 +541,7 @@ def main() -> int:
 
     # ------------------------------------------------------------ 体检项（M10）
     section("体检项与阻断判定")
-    code, output = run([ospt, "--checkup", "--json", checkup_path])
+    code, output = run([ospt, "--checkup", "--json", checkup_path, "--no-elevate"])
     check("--checkup --json 退出码 0", code == 0, f"exit={code}")
     checkup = {}
     if os.path.isfile(checkup_path):

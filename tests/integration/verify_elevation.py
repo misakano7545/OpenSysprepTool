@@ -152,6 +152,70 @@ def verify_enforcement(product: str) -> None:
         skip("已提权时产物能运行", "当前会话未提权；提权分支由 CI 或手动验证")
 
 
+ACL_ONLY_CHECKS = ("dirtyBit", "startupTasks", "tweak.remoteRegAccess")
+
+
+def verify_checkup_elevation(product: str) -> None:
+    """体检（--checkup）默认提权：ACL 只给 SYSTEM 的项才算得出来。
+
+    为什么要单独验这一条：--checkup 曾经不提权，于是「启动项_计划任务」
+    「禁止远程修改注册表」「卷脏位」三项永远报「无法判定」—— 报告看着正常，
+    实际上三分之一没查。现在默认提权，提不上去就降级并在报告里写明原因。
+
+    这里的取舍：**不**在闸门里跑不带 --no-elevate 的 --checkup（那会弹 UAC 并阻塞），
+    而是分别验两件事：
+      1. --no-elevate 被接受、退出码 0，且（未提权时）如实报出无法判定项
+      2. 已提权时，那三项在 JSON 里必须都有结论
+    """
+    section("体检默认提权")
+    result = subprocess.run(
+        [product, "--checkup", "--no-elevate"], capture_output=True, timeout=240
+    )
+    text = (result.stdout or b"") + (result.stderr or b"")
+    text = text.decode("utf-8", "replace")
+    check("--no-elevate 被接受（没有 unknown option）", "unknown option" not in text, text[-200:])
+    check("--no-elevate 下 --checkup 退出码 0", result.returncode == 0, f"exit={result.returncode}")
+
+    unevaluated_named = any(name in text for name in ("无法判定", "未检查"))
+    if is_elevated():
+        # 已提权：这三项都应该有结论，不该再出现「无法判定」
+        skip("未提权时如实报出无法判定项", "当前会话已提权，走另一条分支")
+    else:
+        check(
+            "未提权时如实报出无法判定项（并说明需要管理员）",
+            unevaluated_named and "普通权限" in text,
+            text[-300:],
+        )
+
+    if is_elevated():
+        import json as _json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as work:
+            out = os.path.join(work, "checkup.json")
+            run = subprocess.run(
+                [product, "--checkup", "--json", out, "--no-elevate"],
+                capture_output=True,
+                timeout=240,
+            )
+            if run.returncode != 0 or not os.path.isfile(out):
+                check("提权会话的体检能产出 JSON", False, f"exit={run.returncode}")
+                return
+            report = _json.load(open(out, encoding="utf-8"))
+            states = {item.get("id"): item.get("evaluated", True) for item in report.get("checks", [])}
+            missing = [name for name in ACL_ONLY_CHECKS if states.get(name) is False]
+            present = [name for name in ACL_ONLY_CHECKS if name in states]
+            check("ACL 受限的三项在提权会话里都能判定", present and not missing,
+                  f"未判定={missing} 有={len(present)}/3")
+            check(
+                "提权会话不该出现「未以管理员运行」的告警",
+                not any("普通权限" in w for w in report.get("warnings", [])),
+                str(report.get("warnings"))[:200],
+            )
+    else:
+        skip("提权会话的体检 JSON 全判定", "当前会话未提权；提权分支由 CI 覆盖")
+
+
 def verify_docs(readme: str) -> None:
     section("文档")
     if not os.path.isfile(readme):
@@ -178,6 +242,7 @@ def main(argv: list[str]) -> int:
     product = next((p for p in paths if os.path.basename(p) == "ospt.exe"), None)
     if product:
         verify_enforcement(product)
+        verify_checkup_elevation(product)
     verify_docs(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "README.md"))
 
     _say("")

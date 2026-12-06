@@ -82,7 +82,7 @@ def main() -> int:
     try:
         section("体检覆盖 SC 优化表")
         report = os.path.join(work, "checkup.json")
-        code, output = run([ospt, "--checkup", "--json", report])
+        code, output = run([ospt, "--checkup", "--json", report, "--no-elevate"])
         check("--checkup 退出码 0", code == 0, f"exit={code}\n{output[-300:]}")
         if not os.path.isfile(report):
             check("生成了体检 JSON", False, report)
@@ -162,7 +162,7 @@ def main() -> int:
             if os.path.isfile(journal):
                 # 复查：之前「未优化」的项现在应当变成已优化
                 after = os.path.join(work, "after.json")
-                run([ospt, "--checkup", "--json", after])
+                run([ospt, "--checkup", "--json", after, "--no-elevate"])
                 after_checks = load_checks(after)
                 # 只要求「能检查且命中」的项被修好；读不到的项（如 ACL 只给 SYSTEM 的
                 # SecurePipeServers\winreg）本就无法判定，不能算修复失败
@@ -186,7 +186,7 @@ def main() -> int:
 
                 # 回滚后再复查：应当回到修复前的「未优化」状态
                 restored = os.path.join(work, "restored.json")
-                run([ospt, "--checkup", "--json", restored])
+                run([ospt, "--checkup", "--json", restored, "--no-elevate"])
                 restored_checks = load_checks(restored)
                 back = [k for k in tweak_ids if restored_checks.get(k, {}).get("detected")]
                 check("回滚后待修项恢复", len(back) >= len([k for k in tweak_ids if checks[k].get("detected")]) - 1,

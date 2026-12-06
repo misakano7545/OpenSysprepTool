@@ -229,7 +229,8 @@ void printUsage()
     std::printf("  ospt --console                                         打开命令行窗口并显示用法\n");
     std::printf("  ospt --console --ui                                    命令行窗口 + 配置界面（调试用）\n");
     std::printf("  ospt --selftest    配置 JSON 往返自检\n");
-    std::printf("  ospt --checkup [--json <path>]  系统体检\n");
+    std::printf("  ospt --checkup [--json <path>] [--no-elevate]  系统体检（默认自动提权，"
+                "ACL 受限的项才算得出来）\n");
     std::printf("  ospt --oem-detect [--skin <品牌目录>] [--lang CHS|EN] [--json <path>]  OEM 识别\n");
     std::printf("  ospt --import-oem <nt6.ini> [--lang CHS|EN] [--into <cfg.json>] [--out <path>]\n");
     std::printf("                                                    导入 SC 的 OEM 档案\n");
@@ -472,7 +473,28 @@ int runCheckup(int argc, char** argv)
         }
     }
 
-    const osp::sysinfo::CheckupReport report = osp::sysinfo::collect();
+    osp::sysinfo::CheckupReport report = osp::sysinfo::collect();
+    // 没提权时说清「哪些项为什么没值」，别让人以为体检漏了项。
+    if (!osp::win7::isElevated())
+    {
+        int unevaluated = 0;
+        for (const osp::sysinfo::Check& check : report.checks)
+        {
+            if (!check.evaluated)
+            {
+                ++unevaluated;
+            }
+        }
+        if (unevaluated > 0)
+        {
+            report.warnings.push_back(
+                "本次以普通权限运行：" + std::to_string(unevaluated) +
+                " 项需要管理员（计划任务库 / SecurePipeServers\\winreg / 卷脏位），"
+                "已如实标为「无法判定」；要完整体检请用管理员身份运行，"
+                "或确认命令没有带 --no-elevate"
+            );
+        }
+    }
 
     if (jsonPath != nullptr)
     {
@@ -1431,11 +1453,13 @@ int main(int argc, char** argv)
     const bool wantsUi = argc < 2 || std::strcmp(argv[1], "--ui") == 0 ||
         (wantsConsole && argc >= 3 && std::strcmp(argv[2], "--ui") == 0);
 
-    // 界面与需要管理员的操作在 main 开头自动提权；只读开关和 dry-run 不提权。
+    // 界面与需要管理员的操作在 main 开头自动提权；dry-run 与明确的只读开关不提权。
     bool dryRun = false;
+    bool noElevate = false;
     for (int i = 2; i < argc; ++i)
     {
         dryRun = dryRun || std::strcmp(argv[i], "--dry-run") == 0;
+        noElevate = noElevate || std::strcmp(argv[i], "--no-elevate") == 0;
     }
     const bool operation = argc >= 2 &&
         (std::strcmp(argv[1], "--inject-drivers") == 0 || std::strcmp(argv[1], "--sysprep") == 0 ||
@@ -1449,22 +1473,57 @@ int main(int argc, char** argv)
     {
         wantsExecute = wantsExecute || std::strcmp(argv[i], "--execute") == 0;
     }
+    // 体检（--checkup）与工序取证的 --execute 也走提权：它们读的是 ACL 只给 SYSTEM 的东西
+    // （计划任务库、SecurePipeServers\winreg、卷脏位），不提权就只能报「无法判定」。
+    // 实测（Win10 19045 客机）：不提权时 3 项未检查，SYSTEM 下三项全部判定得出。
+    // --ui-shot / --ui-smoke-test 刻意不在这一档：它们要在 CI 的非提权步骤里跑，
+    // 而且冒烟本身要覆盖「读不到就如实报」那条路。
+    const bool readOnlyWantsAdmin = argc >= 2 &&
+        (std::strcmp(argv[1], "--checkup") == 0 ||
+         (std::strcmp(argv[1], "--stage-check") == 0 && wantsExecute));
+
     // --prepare / --rollback 只有 --execute 才需要管理员；--dry-run 与只打印计划不提权。
-    const bool needsAdmin =
-        wantsUi || (operation && !dryRun) || (prepareOperation && wantsExecute && !dryRun);
+    const bool needsAdmin = !noElevate &&
+        (wantsUi || (operation && !dryRun) || (prepareOperation && wantsExecute && !dryRun) ||
+         readOnlyWantsAdmin);
 
     if (needsAdmin)
     {
         const int elevatedExit = relaunchElevatedAndWait(argc, argv);
         if (elevatedExit == -2)
         {
-            std::fprintf(stderr, "需要管理员权限：用户拒绝了 UAC 提权，或系统不允许提权\n");
-            return 1;
+            // 只读命令提不上去就降级继续跑，而不是整条命令失败：
+            // 体检报告里能判定的项照样有值，判不了的会逐条标「未检查」并带一句警告。
+            // 界面与真正改系统的操作没有这个降级 —— 它们不提权就做不了事，硬失败才诚实。
+            if (!readOnlyWantsAdmin || wantsUi)
+            {
+                std::fprintf(stderr, "需要管理员权限：用户拒绝了 UAC 提权，或系统不允许提权\n");
+                return 1;
+            }
+            std::fprintf(
+                stderr,
+                "提权失败（UAC 被拒或在非交互会话里）：本次以普通权限继续，"
+                "ACL 受限的体检项会如实标注为「无法判定」\n"
+            );
         }
-        if (elevatedExit >= 0)
+        else if (elevatedExit >= 0)
         {
             return elevatedExit;
         }
+    }
+
+    // --no-elevate 只对 main 有意义，摘掉再往下发，否则每个子命令的解析器都要认识它。
+    if (noElevate && argc > 1)
+    {
+        int write = 1;
+        for (int i = 1; i < argc; ++i)
+        {
+            if (std::strcmp(argv[i], "--no-elevate") != 0)
+            {
+                argv[write++] = argv[i];
+            }
+        }
+        argc = write;
     }
 
     // ospt.exe 是 GUI 子系统：正常启动不会新建命令行窗口。
