@@ -7,7 +7,15 @@
 
 ### Fixed
 
-### Added
+### Changed
+
+- **静默重启改为强制关闭挡路的程序**（ScClosebox 的机制等价）：原来一律传
+  `bForceAppsClosed=FALSE`，一个「是否保存」的对话框就能把无人值守的部署卡在重启前。
+  现在静默模式传 `TRUE`，倒计时模式仍传 `FALSE`（那是留给用户取消的机会）。
+  同时查清 ScRestart / ScClosebox / ScSkipWLAN 三个小件的身份、调用契约与机制：
+  ScRestart 已由 `state.json` 续跑覆盖；ScSkipWLAN 实测只做「关窗口/杀进程」，
+  我们已有 `<HideWirelessSetupInOOBE>true>` 这条声明式做法，不补侵入式工具。
+  依据见 docs/SC行为对照.md §11.18。
 
 - **ScDeployBG 的等价实现：背景改成页面级图层 + 按 OEM 品牌选部署图**：
   原来只有 image 模块铺背景，grid/trueTrans/colorBar 三条直接忽略 —— 选了图也没人看。

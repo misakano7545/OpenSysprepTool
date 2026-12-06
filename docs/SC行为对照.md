@@ -140,8 +140,8 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | ScProcessBar / ScColourPb / Scpicm / TrueTrans | `core/presentation/` 四模块：版面、配色、窗口样式各自决定（§11.16） | ✅ 同一 exe 四种渲染，不拆成 4 个进程 |
 | ScDeployBG | 页面级背景图层（所有模块共用）+ 按 `oem::classifyBrand` 选品牌子目录（§11.17） | ✅ |
 | ScRestart | `state.json` 账本 + `--resume` + `--allow-reboot` | ✅ 实测重启后续跑（§11.14） |
-| ScClosebox | — | ⛔ 不实现：把用户挡在系统之外，宪章 §7 不收 |
-| ScSkipWLAN | 应答文件 `<HideWirelessSetupInOOBE>true` | ✅ |
+| ScClosebox | 静默重启时 `bForceAppsClosed=TRUE`，让系统关掉挡路的程序（§11.18） | ✅ 机制等价；之前判「把用户挡在系统外」是读错了 |
+| ScSkipWLAN | 应答文件 `<HideWirelessSetupInOOBE>true`；不做「关窗口/杀进程」那套（§11.18） | ✅ |
 | Dcinst / Mbinst | — | ⛔ 捆绑的在线安装器（驱动总裁 / 软件魔盒），§11.13 有版本资源证据 |
 | SccNet（宽带连接） | `core/netcfg/pppoe.cpp`（224 行） | ✅ |
 | NTLDR 接管（NT5） | — | ⬜ 且需评估是否值得做 |
@@ -1628,3 +1628,81 @@ y=20 (40,180,80)  y=300 (40,180,80)  y=700 (41,128,78)  y=850 (26,62,49)
 - 认不出的厂商回 `unknown`，大小写不影响判定
 - 厂商认不出时退到型号/版本（`To Be Filled By O.E.M.` + `LENOVO ThinkCentre` → lenovo）
 - 有背景时模块不许再铺满屏实底：上半屏必须还是背景色、下半屏必须已经压暗
+
+### 11.18 ScRestart / ScClosebox / ScSkipWLAN：三个小件到底是什么
+
+这三行一直是 ⬜，之前只知道名字。这一轮把它们的**身份、调用契约、机制**都取证到位了。
+
+#### 身份：三个资源 id
+
+| SC 组件 | 资源 id | 解包后 | 判定依据 |
+|---|---|---|---|
+| ScRestart | `PUBG`/`PUBCG` | 594,432 B，Delphi VCL | `VS_VERSION_INFO` 的 InternalName = `ScRestart`；窗体类 `ScRestart`；字符串 `S Will Restart the computer`、`RestartMa` |
+| ScClosebox | `FUNT` | 480,688 B，Delphi VCL | 窗体类 `ScClosemsbox`；只有它一个 PE 含这个名字 |
+| ScSkipWLAN | `FUNX` | 3,683,760 B，Delphi VCL + GR32 皮肤 | 单元名 `TSWLAN`、窗体类 `Scskipwlan`、导出名 `Scskipwlan.exe` |
+
+#### 调用契约（从 ScTasks 的字符串表逐条读出）
+
+```
+\AppPatch\ScClosebox.exe              ← 无参：关「是否重启」框
+\AppPatch\ScClosebox.exe /Net         ← 关「网络设置」框
+\System32\ScSkipWLAN.exe              ← 无参
+\AppPatch\ScRestart.exe               ← 无参
+\AppPatch\ScRestart.exe /r            ← 重启
+```
+
+配套日志与配置键：`[DeskTop.CloseBox] True`（对应复选框 `Cb_CloseRestartbox=关闭系统弹出的重启对话框`）、
+`CloseNetSetBox` / `/Net` 模式、`[DeskTop.Rebootsys] True | Show` 与 `True | Silence`
+（对应单选 `Rb_Show=倒计时重启[有界面]` / `Rb_Silence=静默重启[无界面]`）。
+ScTasks 里还有一条兜底：`cmd /c syteminfo & syteminfo & shutdown /r /t 0`
+（`syteminfo` 是 SC 自己的拼写错误，命令必然失败 —— 这条兜底其实不生效）。
+
+#### 机制：三个都是「窗口/进程操作器」
+
+它们都没有走服务、驱动或注册表大规模改写，导入表与代码里出现的是同一组 API：
+
+| 组件 | 代码里出现的 API | 说明 |
+|---|---|---|
+| ScClosebox | `EnumWindows` `FindWindowA` `GetClassNameA` `GetWindowTextA` `PostMessageA` `SendMessageA` `ShowWindow` `DestroyWindow` `IsWindowVisible` | 轮询找对话框（`#32770`），发关闭/确定 |
+| ScRestart | 同上 + `WinExec` + `CreateEventA`／`WaitForSingleObject` | 先清挡路的框，再起 `shutdown` |
+| ScSkipWLAN | `EnumWindows` `EnumChildWindows` `FindWindowW` `PostMessageW` + `OpenProcess`／`TerminateProcess` | 关窗口，关不掉就杀持有它的进程 |
+
+#### 实机取证（2026-12-06 23:0x，Win10 22H2 x64 客机，`clean-mother` 快照）
+
+**ScSkipWLAN**：跑完 `EXIT=0`，但注册表**一个字节都没动**：
+
+```
+[运行前] wlansvc  STATE=STOPPED(1077)   Start=0x3
+[运行后] wlansvc  STATE=STOPPED(1077)   Start=0x3
+HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE 导出文件：前后完全相同
+```
+
+结论：它**不是**靠停服务/改注册表来跳无线页的，而是靠上面那套「关窗口 / 杀进程」。
+我们这台客机没有无线网卡（wlansvc 本就是 STOPPED 1077），所以它无事可做、直接退出 0 ——
+这也说明它在「没有 WLAN」的机器上是完全无害的空转。
+
+**ScClosebox**：`EXIT` 不返回 —— 它是个**常驻看门狗**：
+
+```
+[无参]   6 秒后仍在：ScClosebox.exe  PID 4828  Session 0  6,844 K  MainWindowTitle 为空
+[/Net]   6 秒后仍在：ScClosebox.exe  PID 5920  Session 0  6,452 K
+```
+
+它自己不开窗、不退出，靠定时器反复扫窗口。这也解释了为什么必须在**交互会话**里跑：
+`EnumWindows` 只看得到调用者所在会话的窗口。
+
+**ScRestart `/r`**：在 Session 0 里跑完就退出，**没有触发重启**（`LastBootUpTime` 前后都是 23:01:19，
+进程也没留下）。理由同上：它是 VCL GUI 程序，要在有桌面的会话里显示倒计时窗；Session 0 里
+它既开不了窗也找不到目标，于是什么都不做就退出。
+
+#### 我们怎么办
+
+| SC 组件 | 我们的处置 |
+|---|---|
+| ScRestart | **已被等价覆盖**：`state.json` 断点 + `--resume` + `--allow-reboot`（§11.13.2 / §11.14 实机走通了「排重启 → 重启 → 登录续跑 → 自动撤销任务」） |
+| ScClosebox | **改成机制等价**：不写常驻看门狗去点别人的对话框，而是在静默重启时直接 `InitiateSystemShutdownExW(..., bForceAppsClosed=TRUE, ...)` 让系统自己关掉挡路的程序。倒计时模式仍传 `FALSE`（那是留给用户取消的机会，不该替他强杀） |
+| ScSkipWLAN | **不做**：应答文件里已有 `<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>`（§9.5 已核对），这是干净的声明式做法；而 ScSkipWLAN 的实现是关窗口／杀进程，属于对目标机的侵入式操作，且实测在无 WLAN 机器上空转。有了 OOBE 选项，再补一个「杀进程」的工具没有收益 |
+
+> 顺带一条对「不做」的修正：之前把 ScClosebox 归到「把用户挡在系统外面」是**读错了**。
+> 它的真实作用是「部署/重启时把系统弹出的对话框关掉」，SC 自己也是用一个复选框
+> `Cb_CloseRestartbox` 让用户选的。所以它该做，只是该以「强制关闭」这种更干净的形式做。

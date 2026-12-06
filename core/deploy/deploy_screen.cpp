@@ -177,7 +177,11 @@ bool requestRestart(bool silent, int delaySeconds, std::string& error)
     const DWORD timeout = silent ? 0u : static_cast<DWORD>(delaySeconds < 0 ? 0 : delaySeconds);
     const DWORD reason =
         SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_INSTALLATION | SHTDN_REASON_FLAG_PLANNED;
-    if (::InitiateSystemShutdownExW(nullptr, message, timeout, FALSE, TRUE, reason) == 0)
+    // bForceAppsClosed：静默重启必须强制关掉挡路的程序 —— 否则一个「是否保存」的对话框
+    // 就能把无人值守的部署卡在重启前（SC 为此专门写了 ScClosebox.exe 去关那个框）。
+    // 倒计时模式保持 FALSE：那是给用户留的取消机会，不该替他强杀程序。
+    const BOOL forceApps = silent ? TRUE : FALSE;
+    if (::InitiateSystemShutdownExW(nullptr, message, timeout, forceApps, TRUE, reason) == 0)
     {
         error = "InitiateSystemShutdownExW 失败，GetLastError=" + std::to_string(::GetLastError());
         return false;
