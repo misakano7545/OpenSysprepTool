@@ -22,6 +22,8 @@
 #include "task_dialog.hpp"
 #include "ui.hpp"
 
+#include "core/repair.hpp"
+
 #include <windows.h>
 
 #include <commctrl.h>
@@ -329,6 +331,13 @@ public:
     bool configDirty = false; // 有未保存的编辑
     CMenu mainMenu;
 
+    // 体检页的四个态（SC 的 Pan_Scan / Pan_Scanning / Gb_ScanOutList / Gb_Repairend）
+    ScanView scanView;
+    sysinfo::CheckupReport scanReport; // 上一次体检的结果；没有就是“还没扫过”
+    bool hasScanReport = false;
+    int repairRunCount = 0;  // 「一键修复」被点的次数（冒烟用）
+    int instantFixCount = 0; // 「立即处理」被点的次数（冒烟用）
+
     // 按钮动作的落地情况，冒烟测试按这些计数器核对「控件真的响应了」
     int scanCount = 0;
     int srsRunCount = 0;
@@ -499,6 +508,7 @@ public:
     LRESULT OnPackFinish(UINT, WPARAM, LPARAM, BOOL&);
 
     void rebuildPages();
+    void refreshSystemPage();
     void handleAction(const std::string& action, const std::string& controlId);
     void refreshStatus();
     void refreshStatusLabel();
@@ -680,6 +690,39 @@ public:
     LRESULT OnNotify(UINT, WPARAM, LPARAM lParam, BOOL&)
     {
         auto* header = reinterpret_cast<NMHDR*>(lParam);
+        // 体检结果列表的「处理」列：点一下就修这一项（SC 的 Btn_Execute）。
+        // 用 NM_CLICK 而不是 NM_DBLCLK —— 双击要选行、还容易误触，单击才像按钮。
+        if (header != nullptr && header->code == NM_CLICK && owner != nullptr)
+        {
+            for (const ControlRef& ref : controls)
+            {
+                if (ref.handle != header->hwndFrom || ref.kind != FieldKind::List)
+                {
+                    continue;
+                }
+                Field* field = fieldAt(ref.fieldIndex);
+                if (field == nullptr || field->rowActions.empty())
+                {
+                    continue;
+                }
+                auto* item = reinterpret_cast<NMITEMACTIVATE*>(lParam);
+                if (item == nullptr || item->iItem < 0)
+                {
+                    continue;
+                }
+                const int actionColumn = static_cast<int>(field->columns.size()) - 1;
+                if (item->iSubItem != actionColumn)
+                {
+                    continue; // 只有最后一列（处理）可点，点别的列不该触发修复
+                }
+                const std::size_t row = static_cast<std::size_t>(item->iItem);
+                if (row < field->rowActions.size() && !field->rowActions[row].empty())
+                {
+                    owner->handleAction("instantFix", field->rowActions[row]);
+                }
+                return 0;
+            }
+        }
         if (header != nullptr && header->code == LVN_GETINFOTIP)
         {
             auto* info = reinterpret_cast<NMLVGETINFOTIPW*>(lParam);
@@ -752,7 +795,7 @@ public:
             return TRUE;
         }
 
-        if (id == "Pic_Scan")
+        if (id == "Pic_Scan" || id == "Pic_Scanning")
         {
             // SC 体检区的示意图，逐像素量出来的（nav0_win.png，DFM 框 84x66）：
             //   显示器外框 设计坐标 (1,1)-(82,52)，圆角 2
@@ -793,6 +836,19 @@ public:
                 {dx(39), dy(22)},
             };
             ::Polygon(dc, bolt, 6);
+
+            // Pic_Scanning：同一台显示器的「扫描中」态。SC 那一张是逐帧动画，位图不能搬，
+            // 这里在屏幕里横一道扫描线表明正在扫 —— 总比落进兜底的红色叉号强：
+            // 叉号会被读成「出错了」，与实际状态正好相反。
+            if (id == "Pic_Scanning")
+            {
+                HPEN line = ::CreatePen(PS_SOLID, (std::max)(2, penWidth + 1), RGB(0x2F, 0x6F, 0xD0));
+                ::SelectObject(dc, line);
+                ::MoveToEx(dc, dx(8), dy(26), nullptr);
+                ::LineTo(dc, dx(75), dy(26));
+                ::DeleteObject(line);
+                ::SelectObject(dc, pen); // 还原给下面的收尾逻辑
+            }
 
             ::SelectObject(dc, oldBrush);
             ::SelectObject(dc, oldPen);
@@ -1082,6 +1138,13 @@ public:
                 owner->handleAction(field->action, field->id);
             }
             break;
+        case FieldKind::Info:
+            // 可点标签（SC 的 Lab_Rescan / Lab_Rescanf）：SS_NOTIFY 会把点击变成 STN_CLICKED
+            if (code == STN_CLICKED && owner != nullptr && !field->action.empty())
+            {
+                owner->handleAction(field->action, field->id);
+            }
+            break;
         default:
             break;
         }
@@ -1311,6 +1374,12 @@ public:
                     // 对齐也照图纸来
                     DWORD style = WS_CHILD | WS_VISIBLE | SS_LEFT;
                     DWORD exStyle = WS_EX_CLIENTEDGE;
+                    // 带 action 的标签是可点的（SC 的「重新扫描」就是一枚标签）。
+                    // 没有 SS_NOTIFY 的 static 根本不通知父窗口，点了毫无反应。
+                    if (!field.action.empty())
+                    {
+                        style |= SS_NOTIFY;
+                    }
                     if (field.placed())
                     {
                         exStyle = 0;
@@ -1965,10 +2034,35 @@ private:
 
 void MainFrame::rebuildPages()
 {
-    pages = pagesFromConfig(cfg);
+    // 体检结果缓存起来：每次改个配置就重跑一遍体检，既慢又会让「扫过没扫过」这件事丢掉
+    if (!hasScanReport)
+    {
+        scanReport = osp::sysinfo::collect();
+        hasScanReport = true;
+    }
+    pages = pagesFromConfig(cfg, scanReport, scanView);
     if (panel != nullptr)
     {
         panel->setPage(panel->currentPage);
+    }
+}
+
+// 只重建母盘系统页并按当前状态重排：体检 / 修复都要走这条，
+// 不重建整页表（配置页上的编辑不能被冲掉）
+void MainFrame::refreshSystemPage()
+{
+    if (Page* page = findPage(pages, "system"))
+    {
+        *page = systemPage(scanReport, scanView);
+    }
+    if (panel != nullptr && panel->currentPage == 0)
+    {
+        panel->rebuild();
+        RECT client = {};
+        ::GetClientRect(panel->m_hWnd, &client);
+        panel->layout(client.right, client.bottom, false);
+        // 立刻刷一帧：「正在扫描,请稍候...」这种中间态不刷就根本看不到
+        ::UpdateWindow(panel->m_hWnd);
     }
 }
 
@@ -2028,20 +2122,120 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
 {
     if (action == "scan")
     {
-        // 重新体检：重跑 M2 的采集，再刷新母盘系统页
+        // 重新体检：先切到「正在扫描,请稍候...」并画出来，再真去采集。
+        // 顺序不能反 —— 反了用户看到的永远只有结果，中间态一闪都没有，
+        // 与 SC 的 Pan_Scanning 不一样。
         ++scanCount;
-        if (Page* page = findPage(pages, "system"))
+        scanView = ScanView();
+        scanView.stage = ScanStage::Scanning;
+        refreshSystemPage();
+        scanReport = osp::sysinfo::collect();
+        hasScanReport = true;
+        scanView.stage = ScanStage::Results;
+        refreshSystemPage();
+        setStatus("体检完成");
+    }
+    else if (action == "repair")
+    {
+        // 一键修复（SC 的 Btn_OsRepair）：把体检里能自动修的项一次修完。
+        // 判定与执行都在 core/repair，与 --repair 共用同一份实现。
+        ++repairRunCount;
+        if (!hasScanReport)
         {
-            // 体检结果只在点过体检之后才铺出来（SC 的行为：进页面时结果区是空的）
-            *page = systemPage(osp::sysinfo::collect(), true);
+            setStatus("请先做一次封装体检");
+            return;
         }
-        if (panel != nullptr && panel->currentPage == 0)
+        const repair::Plan plan = repair::build(scanReport.checks);
+        if (!plan.ok)
         {
-            panel->rebuild();
-            RECT client = {};
-            ::GetClientRect(panel->m_hWnd, &client);
-            panel->layout(client.right, client.bottom, false);
+            setStatus("一键修复失败：" + plan.error);
+            return;
         }
+        if (plan.fixable.empty())
+        {
+            setStatus("没有可自动修复的项，剩下的需要手动处理");
+            return;
+        }
+        if (powerActionsDryRun)
+        {
+            // 冒烟里绝不真改注册表：只记意图
+            setStatus("（冒烟）已记录一键修复的意图：" + std::to_string(plan.fixable.size()) + " 项");
+            return;
+        }
+        scanView.busyId.clear();
+        const repair::Result result = repair::execute(plan);
+        if (result.ok)
+        {
+            scanView.fixedIds.clear();
+            for (const repair::Item& item : plan.fixable)
+            {
+                scanView.fixedIds.push_back(item.checkId);
+            }
+            scanView.repairedCount = result.fixed;
+            scanView.stage = ScanStage::Repaired;
+            setStatus("优化完成，已修复 " + std::to_string(result.fixed) + " 个问题");
+        }
+        else
+        {
+            setStatus("一键修复失败：" + result.error);
+        }
+        refreshSystemPage();
+        configDirty = false;
+    }
+    else if (action == "instantFix")
+    {
+        // 立即处理（SC 的 Btn_Execute）：只修被点的那一项。
+        // controlId 是体检项 id，由列表「处理」列的点击带过来。
+        ++instantFixCount;
+        if (!hasScanReport)
+        {
+            setStatus("请先做一次封装体检");
+            return;
+        }
+        if (powerActionsDryRun)
+        {
+            setStatus("（冒烟）已记录立即处理的意图：" + controlId);
+            return;
+        }
+        const repair::Plan plan = repair::buildOne(scanReport.checks, controlId);
+        if (!plan.ok)
+        {
+            setStatus(plan.error);
+            return;
+        }
+        if (plan.fixable.empty())
+        {
+            setStatus("这一项已经正常，无需处理");
+            return;
+        }
+        // 先把「执行中...」画出来再动手：执行是同步的，不先刷一帧就看不到这个状态
+        scanView.busyId = controlId;
+        refreshSystemPage();
+        const repair::Result result = repair::execute(plan);
+        scanView.busyId.clear();
+        if (result.ok && result.fixed > 0)
+        {
+            if (std::find(scanView.fixedIds.begin(), scanView.fixedIds.end(), controlId) ==
+                scanView.fixedIds.end())
+            {
+                scanView.fixedIds.push_back(controlId);
+            }
+            scanView.repairedCount += result.fixed;
+            setStatus("已修复 1 项：" + controlId);
+        }
+        else
+        {
+            // 失败要说清楚原因，不能静默停在「立即处理」上让人反复点
+            setStatus("处理失败：" + (result.error.empty() ? std::string("这一项没能修好") : result.error));
+        }
+        refreshSystemPage();
+    }
+    else if (action == "scanDone")
+    {
+        // 完成(&E)：回到「封装体检」初始页。结果不留在页面上，下次体检重新铺。
+        scanView = ScanView();
+        refreshSystemPage();
+        setStatus("已返回封装体检");
     }
     else if (action == "advancedSettings")
     {
@@ -4463,6 +4657,109 @@ SmokeResult runSmokeTest(bool visible)
         "count=" + std::to_string(context.frame.scanCount)
     );
 
+    // 体检页的状态机：点过体检必须停在「结果」态，且结果面板真的可见。
+    // 只数 scanCount 是不够的 —— 计数涨了但面板没切过去，用户看到的还是初始页。
+    // 注意：前面的走查已经切到别的页了，这里必须先切回第 1 页 ——
+    // panel->controlAt() 取的是**当前页**的控件，跨页拿到的句柄是错的
+    // （实测：不切页时点「处理」列一点反应都没有，计数器不动）。
+    {
+        context.frame.selectPageForCapture(0);
+        pumpMessages(2);
+        const Page* system = findPage(context.frame.pages, "system");
+        bool outVisible = false;
+        bool initialVisible = false;
+        if (system != nullptr)
+        {
+            for (const Group& group : system->groups)
+            {
+                if (group.id == "Gb_ScanOutList")
+                {
+                    outVisible = group.visible;
+                }
+                if (group.id == "Gb_Osallinfo")
+                {
+                    initialVisible = group.visible;
+                }
+            }
+        }
+        context.record(
+            context.frame.scanView.stage == ScanStage::Results && outVisible && !initialVisible,
+            "体检后切到扫描结果面板（Gb_ScanOutList 可见、初始面板让位）",
+            std::string("stage=") + std::to_string(static_cast<int>(context.frame.scanView.stage))
+        );
+    }
+
+    // 一键修复 / 立即处理 的接线：冒烟是 dry-run，只要求计数器涨、绝不真改注册表。
+    {
+        context.frame.selectPageForCapture(0);
+        pumpMessages(2);
+        const Page* system = findPage(context.frame.pages, "system");
+        HWND repairButton = nullptr;
+        const osp::ui::Field* list = nullptr;
+        int listFlat = -1;
+        if (system != nullptr)
+        {
+            listFlat = indexOfField(*system, "Lv_ScanOut");
+            if (const int flat = indexOfField(*system, "Btn_OsRepair"); flat >= 0)
+            {
+                repairButton = context.frame.panel->controlAt(flat);
+            }
+            list = osp::ui::findField(*system, "Lv_ScanOut");
+        }
+
+        std::size_t actionRow = static_cast<std::size_t>(-1);
+        if (list != nullptr)
+        {
+            for (std::size_t i = 0; i < list->rowActions.size(); ++i)
+            {
+                if (!list->rowActions[i].empty())
+                {
+                    actionRow = i;
+                    break;
+                }
+            }
+        }
+
+        const int repairBefore = context.frame.repairRunCount;
+        if (repairButton != nullptr && ::IsWindowVisible(repairButton))
+        {
+            ::SendMessageW(repairButton, BM_CLICK, 0, 0);
+            pumpMessages(2);
+        }
+        context.record(
+            // 没有可修项时按钮不显示，那就不该要求计数涨
+            repairButton == nullptr || !::IsWindowVisible(repairButton)
+                ? context.frame.repairRunCount == repairBefore
+                : context.frame.repairRunCount == repairBefore + 1,
+            "一键修复按钮接上了动作（冒烟只记意图，不真改注册表）",
+            "count=" + std::to_string(context.frame.repairRunCount)
+        );
+
+        // 「立即处理」在列表最后一列：发一条 NM_CLICK 走真实通知路径
+        const int instantBefore = context.frame.instantFixCount;
+        HWND listHandle = listFlat >= 0 ? context.frame.panel->controlAt(listFlat) : nullptr;
+        if (listHandle != nullptr && actionRow != static_cast<std::size_t>(-1) && list != nullptr)
+        {
+            NMITEMACTIVATE hit = {};
+            hit.hdr.hwndFrom = listHandle;
+            hit.hdr.idFrom = static_cast<UINT_PTR>(kIdcFieldBase + listFlat);
+            hit.hdr.code = NM_CLICK;
+            hit.iItem = static_cast<int>(actionRow);
+            hit.iSubItem = static_cast<int>(list->columns.size()) - 1;
+            ::SendMessageW(
+                ::GetParent(listHandle), WM_NOTIFY, hit.hdr.idFrom, reinterpret_cast<LPARAM>(&hit)
+            );
+            pumpMessages(2);
+        }
+        context.record(
+            actionRow == static_cast<std::size_t>(-1) ? (context.frame.instantFixCount == instantBefore)
+                                                      : context.frame.instantFixCount == instantBefore + 1,
+            "列表「处理」列点一下就走「立即处理」（冒烟只记意图）",
+            "count=" + std::to_string(context.frame.instantFixCount) +
+                " row=" + std::to_string(static_cast<int>(actionRow))
+        );
+    }
+
     // ---------------------------------------------------------------- 菜单与配置读写
     //
     // 外壳改成参考图的形态后，窗口上不再挂菜单条（参考图本来就没有），
@@ -5085,6 +5382,67 @@ int capturePagesToFiles(const std::string& prefix, bool fromScreen)
                 );
             }
         }
+    }
+
+    // 封装体检有四态，各截一张：只截初始页看不出「正在扫描」「立即处理」「优化完成」
+    // 这三屏到底长什么样，而这三屏正是本轮要核对的东西。
+    {
+        frame.scanReport = osp::sysinfo::collect();
+        frame.hasScanReport = true;
+        // 从真实体检结果里挑两条可修项：一条画「执行完成」、一条画「执行中...」
+        std::string firstFix;
+        std::string secondFix;
+        for (const osp::sysinfo::Check& check : frame.scanReport.checks)
+        {
+            if (check.evaluated && check.detected && !check.autoFix.empty())
+            {
+                if (firstFix.empty())
+                {
+                    firstFix = check.id;
+                }
+                else if (secondFix.empty())
+                {
+                    secondFix = check.id;
+                    break;
+                }
+            }
+        }
+
+        struct ScanShot
+        {
+            osp::ui::ScanStage stage;
+            const char* name;
+        };
+        const ScanShot shots[] = {
+            {osp::ui::ScanStage::Scanning, "scanning"},
+            {osp::ui::ScanStage::Results, "results"},
+            {osp::ui::ScanStage::Repaired, "repaired"},
+        };
+        for (const ScanShot& shot : shots)
+        {
+            frame.scanView = osp::ui::ScanView();
+            frame.scanView.stage = shot.stage;
+            frame.scanView.repairedCount = 3;
+            frame.scanView.fixedIds = {firstFix};
+            frame.scanView.busyId = secondFix;
+            frame.selectPageForCapture(0);
+            frame.refreshSystemPage();
+            frame.pumpForCapture(4);
+            if (fromScreen)
+            {
+                ::SetForegroundWindow(frame.m_hWnd);
+                ::Sleep(250);
+            }
+            const std::string path = prefix + "-" + shot.name + ".bmp";
+            if (saveWindowToBmp(frame.m_hWnd, path, fromScreen))
+            {
+                ++written;
+                std::printf("截图 %s  （体检页：%s）\n", path.c_str(), shot.name);
+            }
+        }
+        // 复原成初始态，免得后续页面截图带着体检结果
+        frame.scanView = osp::ui::ScanView();
+        frame.refreshSystemPage();
     }
 
     frame.DestroyWindow();

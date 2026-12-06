@@ -583,7 +583,7 @@ Page systemPage()
     return systemPage(sysinfo::collect());
 }
 
-Page systemPage(const sysinfo::CheckupReport& report, bool showResults)
+Page systemPage(const sysinfo::CheckupReport& report, const ScanView& view)
 {
     Page page;
     page.id = "system";
@@ -724,75 +724,198 @@ Page systemPage(const sysinfo::CheckupReport& report, bool showResults)
     }
     page.groups.push_back(std::move(basic));
 
-    // DFM: Gb_Osallinfo『封装体检』——只保留体检按钮与结果行；
-    // Cb_OsRepair/Btn_Repairend（一键修复）的修复动作在图纸与宪章里都查不到，不做
+    // ---- 封装体检（SC 的四个互斥面板，同一矩形 16,9 572x352，靠按钮切换）
+    //   Gb_Osallinfo  (20,11) → Pan_Scan 初始页 / Pan_Scanning 扫描中
+    //   Gb_ScanOutList          扫描结果（含每行的「立即处理」）
+    //   Gb_Repairend            一键修复之后（优化完成，已修复 N 个问题）
+    const bool scanning = view.stage == ScanStage::Scanning;
+    const bool results = view.stage == ScanStage::Results;
+    const bool repaired = view.stage == ScanStage::Repaired;
+
+    int detectedCount = 0;
+    int fixableCount = 0;
+    for (const sysinfo::Check& check : report.checks)
+    {
+        if (!check.evaluated || !check.detected)
+        {
+            continue;
+        }
+        ++detectedCount;
+        if (!check.autoFix.empty())
+        {
+            ++fixableCount;
+        }
+    }
+
     Group checkup;
     checkup.id = "Gb_Osallinfo";
-    checkup.caption = "系统体检";
+    // DFM 的 Caption 就是「封装体检」（原来这里写成「系统体检」，与图纸不符）
+    checkup.caption = "封装体检";
+    checkup.visible = !results && !repaired;
     // 图纸里按钮左侧的两行说明（Btn_ScanTip1/2）；不建它们，框内只剩一个按钮
-    checkup.fields.push_back(makeImage("Pic_Scan", "体检示意图", 53, 64, 84, 66));
-    checkup.fields.push_back(makeInfo("Btn_ScanTip1", "", "立即体检，检测系统封装环境"));
-    checkup.fields.push_back(makeInfo("Btn_ScanTip2", "", "全面检测系统设置和封装必备文件，提高封装成功率"));
-    // 按钮文案照 SC 实测：带快捷键提示的「封装体检(&S)」，不是光秃秃四个字
-    checkup.fields.push_back(
-        makeButton("Btn_Scan", "封装体检(&S)", "scan", "重跑 M2 的采集，等价于 --checkup")
-    );
-    // 体检结果就地列出来：SC 这里是 Pan_Scan 里的一片空白（扫完才铺结果），
-    // 我们不在体检时插一片空洞 —— 直接把已采到的命中项摆上去，用户点开页面
-    // 就能看到「有没有阻塞、卡在哪一项」，不用再去翻日志。
+    {
+        Field pic = makeImage("Pic_Scan", "体检示意图", 53, 64, 84, 66);
+        pic.visible = !scanning;
+        checkup.fields.push_back(std::move(pic));
+    }
+    {
+        Field tip1 = makeInfo("Btn_ScanTip1", "", "立即体检，检测系统封装环境");
+        tip1.visible = !scanning;
+        checkup.fields.push_back(std::move(tip1));
+    }
+    {
+        Field tip2 = makeInfo("Btn_ScanTip2", "", "全面检测系统设置和封装必备文件，提高封装成功率");
+        tip2.visible = !scanning;
+        checkup.fields.push_back(std::move(tip2));
+    }
+    {
+        // 按钮文案照 SC 实测：带快捷键提示的「封装体检(&S)」，不是光秃秃四个字
+        Field scan = makeButton("Btn_Scan", "封装体检(&S)", "scan", "重跑体检采集，等价于 --checkup");
+        scan.visible = !scanning;
+        checkup.fields.push_back(std::move(scan));
+    }
+    {
+        // Pan_Scanning：SC 扫的时候把整块换成「正在扫描,请稍候...」
+        Field pic = makeImage("Pic_Scanning", "扫描中示意", 245, 130, 84, 66);
+        pic.visible = scanning;
+        checkup.fields.push_back(std::move(pic));
+    }
+    {
+        Field scanningText = makeInfo("Lab_Scanning", "", "正在扫描,请稍候...");
+        scanningText.align = 2; // SC 这行是居中
+        scanningText.visible = scanning;
+        checkup.fields.push_back(std::move(scanningText));
+    }
+    page.groups.push_back(std::move(checkup));
+
+    // ---- 扫描结果（Gb_ScanOutList）：结果标题 + 重新扫描 + 一键修复 + 明细表
+    Group outList;
+    outList.id = "Gb_ScanOutList";
+    outList.caption = ""; // DFM 这一块没有标题
+    outList.visible = results;
+    {
+        // ScanResultsA~D：三条文案按结论二选一，与 SC 的 [Scandata] 逐字一致
+        std::string text;
+        if (detectedCount == 0)
+        {
+            text = "恭喜你，体检各项指标正常"; // ScanResultsC
+        }
+        else if (fixableCount == 0)
+        {
+            text = "扫描完成，部分问题需手动修复，请根据提示处理"; // ScanResultsD
+        }
+        else
+        {
+            // ScanResultsA + N + ScanResultsB
+            text = "扫描完成，共发现" + std::to_string(detectedCount) + "个问题需修复";
+        }
+        outList.fields.push_back(makeInfo("Lab_ScanResults", "", text));
+    }
+    {
+        // Lab_Rescanf / Lab_Rescan 在 SC 里是可点标签（不是按钮），这里给它 action，
+        // 面板会给带 action 的标签加 SS_NOTIFY，点了照样触发。
+        Field rescan = makeInfo("Lab_Rescanf", "", " 重新扫描");
+        rescan.action = "scan";
+        rescan.note = "SC 是一枚可点标签，点了重扫";
+        outList.fields.push_back(std::move(rescan));
+    }
+    {
+        Field repair = makeButton(
+            "Btn_OsRepair", "一键修复(&R)", "repair", "把体检里能自动修的项一次修完，等同 --repair"
+        );
+        // 没有可修项时不许点：SC 在全部正常时这块也不出现
+        repair.visible = fixableCount > 0;
+        outList.fields.push_back(std::move(repair));
+    }
     {
         std::vector<std::vector<std::string>> rows;
-        int critical = 0;
-        int warning = 0;
-        int skipped = 0;
+        std::vector<std::string> rowActions;
         for (const sysinfo::Check& check : report.checks)
         {
+            const std::string level =
+                check.severity == "critical" ? "阻塞" : (check.severity == "warning" ? "提示" : "说明");
             if (!check.evaluated)
             {
-                ++skipped;
-                rows.push_back({"未检查", check.title, check.message});
+                // 读不到 / 查不了：如实写「未检查」，不给按钮，也不当成正常
+                rows.push_back({"未检查", check.title, "需要管理员权限才能判定", ""});
+                rowActions.push_back(std::string());
                 continue;
             }
             if (!check.detected)
             {
+                // Normaltip：SC 在项名后面接「,各项指标状态正常!」
+                rows.push_back({"正常", check.title, "各项指标状态正常!", ""});
+                rowActions.emplace_back();
                 continue;
             }
-            const std::string level =
-                check.severity == "critical" ? "阻塞" : (check.severity == "warning" ? "提示" : "说明");
-            if (check.severity == "critical")
+            std::string action;
+            const bool fixed =
+                std::find(view.fixedIds.begin(), view.fixedIds.end(), check.id) != view.fixedIds.end();
+            if (fixed)
             {
-                ++critical;
+                action = "执行完成";
             }
-            else if (check.severity == "warning")
+            else if (view.busyId == check.id)
             {
-                ++warning;
+                action = "执行中...";
             }
-            rows.push_back({level, check.title, check.message});
+            else if (!check.autoFix.empty())
+            {
+                action = "立即处理";
+            }
+            else
+            {
+                action = "需手动";
+            }
+            rows.push_back({level, check.title, check.message, action});
+            rowActions.push_back(check.autoFix.empty() ? std::string() : check.id);
         }
         if (rows.empty())
         {
-            rows.push_back({"正常", "未发现阻塞项", "系统处于可封装状态"});
+            rows.push_back({"正常", "未发现阻塞项", "系统处于可封装状态", ""});
+            rowActions.emplace_back();
         }
         Field outcomes = makeList(
             "Lv_ScanOut",
             "体检结果",
-            std::vector<std::string>{"级别", "项目", "说明"},
+            std::vector<std::string>{"级别", "项目", "状态", "处理"},
             std::move(rows),
-            "阻塞 " + std::to_string(critical) + " 项 / 提示 " + std::to_string(warning) + " 项 / 未检查 " +
-                std::to_string(skipped) + " 项"
+            "处理列：能自动修的显示「立即处理」，点一下只修这一项（SC 的 Btn_Execute）"
         );
-        // 图纸里这块是 Pan_Scan 的内容区，扫完才铺结果；这里直接给定坐标，
-        // 免得它被当成「图纸没有的新字段」挪到页面下方的扩展区。
-        // 未体检时只占位不显示 —— SC 进页面时 Pan_Scan 里就是图标 + 两行说明 + 按钮，
-        // 结果区空着，点过「封装体检」才出内容。
-        outcomes.visible = showResults;
-        outcomes.x = 16;
-        outcomes.y = 205;
-        outcomes.width = 454;
-        outcomes.height = 136;
-        checkup.fields.push_back(std::move(outcomes));
+        outcomes.rowActions = std::move(rowActions);
+        // 明细区照 DFM 的 Mb_ScanOutList：3,45 566x296（右边那条滚动条 SC 自带，列表控件自带）
+        outcomes.x = 3;
+        outcomes.y = 45;
+        outcomes.width = 566;
+        outcomes.height = 296;
+        outcomes.visible = true; // 组本身已经按状态隐藏
+        outList.fields.push_back(std::move(outcomes));
     }
-    page.groups.push_back(std::move(checkup));
+    page.groups.push_back(std::move(outList));
+
+    // ---- 一键修复结果（Gb_Repairend）：优化完成，已修复 N 个问题
+    Group repairend;
+    repairend.id = "Gb_Repairend";
+    repairend.caption = "";
+    repairend.visible = repaired;
+    {
+        // RepairendA + N + RepairendB：「优化完成，已修复 N 个问题」
+        repairend.fields.push_back(
+            makeInfo("Lab_Repairend", "", "优化完成，已修复" + std::to_string(view.repairedCount) + "个问题")
+        );
+    }
+    {
+        Field rescan = makeInfo("Lab_Rescan", "", " 重新扫描");
+        rescan.action = "scan";
+        rescan.note = "SC 是一枚可点标签，点了重扫";
+        repairend.fields.push_back(std::move(rescan));
+    }
+    {
+        repairend.fields.push_back(
+            makeButton("Btn_Repairend", "完成(&E)", "scanDone", "回到「封装体检」初始页")
+        );
+    }
+    page.groups.push_back(std::move(repairend));
 
     // DFM: Gb_SRS『导入磁盘控制器驱动』——对应 M6 的 --inject-drivers 两种模式
     Group srs;
@@ -842,6 +965,25 @@ Page systemPage(const sysinfo::CheckupReport& report, bool showResults)
     // 位置全部来自 DFM（tools/gen_ui_coords.py 生成）；字段缺坐标时该函数
     // 会返回 false，页面退回自动排列，绝不把控件堆到 (0,0)
     applyDfmCoords(page);
+
+    // 坐标表带着 DFM 的设计期 Visible：Gb_ScanOutList / Gb_Repairend 在图纸里都是 false。
+    // 体检页这四块是**运行期按状态切换**的，套完坐标必须把状态盖回去，
+    // 否则扫完点开来还是一片空白（这一条踩过一次：结果面板永远不显示）。
+    for (Group& group : page.groups)
+    {
+        if (group.id == "Gb_Osallinfo")
+        {
+            group.visible = !results && !repaired;
+        }
+        else if (group.id == "Gb_ScanOutList")
+        {
+            group.visible = results;
+        }
+        else if (group.id == "Gb_Repairend")
+        {
+            group.visible = repaired;
+        }
+    }
 
     // 右栏九行的标签列/值列照 DFM 原值（标签 22 宽 57、值 80 宽 109），一个字不改。
     // 之前这两列被加宽过（57→74、109→184），原因是微软雅黑下「系统名称:」要 57px+，
@@ -1751,8 +1893,14 @@ std::vector<Page> pagesFromConfig(const config::Config& cfg)
 
 std::vector<Page> pagesFromConfig(const config::Config& cfg, const sysinfo::CheckupReport& report)
 {
+    return pagesFromConfig(cfg, report, ScanView());
+}
+
+std::vector<Page>
+pagesFromConfig(const config::Config& cfg, const sysinfo::CheckupReport& report, const ScanView& view)
+{
     std::vector<Page> pages;
-    pages.push_back(systemPage(report));
+    pages.push_back(systemPage(report, view));
     pages.push_back(targetPage(cfg));
     pages.push_back(tasksPage(cfg));
     pages.push_back(deployPage(cfg));
@@ -2284,20 +2432,43 @@ std::vector<std::string> expectedControlIds(const std::string& pageId)
     if (pageId == "system")
     {
         return {
-            "Lab_Osname",         "Lab_Osnamev",
-            "Lab_Osntver",        "Lab_Osntverv",
-            "Lab_OsBit",          "Lab_OsBitv",
-            "Lab_Osdrives",       "Lab_Osdrivesv",
-            "Lab_OsUser",         "Lab_OsUserv",
-            "Lab_RunEnviron",     "Lab_RunEnvironv",
-            "Lab_Osusesize",      "Lab_Osusesizev",
-            "Lab_OsRelativesize", "Lab_OsRelativesizev",
-            "Lab_SysprepSupport", "Lab_SysprepSupportv",
-            "Btn_ScanTip1",       "Btn_ScanTip2",
-            "Pic_Scan",           "Btn_Scan",
-            "Lv_ScanOut",         "RB_LoadSCsrs",
-            "RB_Loaddiy",         "Cb_osDrives",
-            "Ed_Loaddiy",         "Btn_PEloadsrs",
+            "Lab_Osname",
+            "Lab_Osnamev",
+            "Lab_Osntver",
+            "Lab_Osntverv",
+            "Lab_OsBit",
+            "Lab_OsBitv",
+            "Lab_Osdrives",
+            "Lab_Osdrivesv",
+            "Lab_OsUser",
+            "Lab_OsUserv",
+            "Lab_RunEnviron",
+            "Lab_RunEnvironv",
+            "Lab_Osusesize",
+            "Lab_Osusesizev",
+            "Lab_OsRelativesize",
+            "Lab_OsRelativesizev",
+            "Lab_SysprepSupport",
+            "Lab_SysprepSupportv",
+            "Btn_ScanTip1",
+            "Btn_ScanTip2",
+            "Pic_Scan",
+            "Btn_Scan",
+            // 扫描中 / 结果 / 修复完成三块（SC 的 Pan_Scanning / Gb_ScanOutList / Gb_Repairend）
+            "Lab_Scanning",
+            "Pic_Scanning",
+            "Lab_ScanResults",
+            "Lab_Rescanf",
+            "Btn_OsRepair",
+            "Lab_Repairend",
+            "Lab_Rescan",
+            "Btn_Repairend",
+            "Lv_ScanOut",
+            "RB_LoadSCsrs",
+            "RB_Loaddiy",
+            "Cb_osDrives",
+            "Ed_Loaddiy",
+            "Btn_PEloadsrs",
         };
     }
     if (pageId == "target")
@@ -2466,7 +2637,9 @@ std::vector<std::string> excludedControlIds()
         // 需要内核驱动常驻才能做到，宪章 §7 明令禁止（拒绝内核驱动防删除）
         "Page_Nodelfile",
         "Page_Nodelreg",
-        // 尚未实现，按 docs/SC功能对照.md 排期（不是永久不做）
+        // Btn_Execute 是 SC 在扫描结果里**每行动态创建**的按钮（图纸里没有它的坐标）。
+        // 我们用列表的「处理」列表达同一件事：立即处理 / 执行中... / 执行完成，
+        // 点该列的格子触发。所以没有同名的静态控件，名字仍留在这张表里备查。
         "Btn_Execute",
         // 内部图片暂存页与工具栏容器，不是配置控件
         "Pan_temp",
@@ -2481,8 +2654,6 @@ std::vector<std::string> excludedControlIds()
         "Pic_OBJ",
         "Gb_Tools",
         "Btn_help_V",
-        "Lab_Rescan",
-        "Lab_Rescanf",
     };
 }
 

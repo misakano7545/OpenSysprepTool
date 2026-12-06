@@ -68,6 +68,11 @@ struct Field
     // List 的列名与行
     std::vector<std::string> columns;
     std::vector<std::vector<std::string>> rows;
+    // 每行对应的动作参数（与 rows 等长，空串 = 这行没有动作）。
+    // 为什么不用 optionIds：那个字段是「下拉条目对应的存值」，语义不同；
+    // 混用会让后面读代码的人以为列表能写回配置。
+    // 用法：体检结果列表的「处理」列被点时，把该行的值当 action 的 controlId 发出去。
+    std::vector<std::string> rowActions;
 
     // 按钮在窗口层触发的动作名（空 = 纯展示按钮）
     std::string action;
@@ -143,9 +148,29 @@ struct Page
 // 该页有若干**随时间变动的显示值**（系统分区已用容量、已用比例），
 // 所以渲染结果天生不确定。要逐字比较渲染结果（测试、快照）就必须注入一份固定的报告。
 Page systemPage();
-// showResults：SC 进页面时只显示图标、两行说明和「封装体检」按钮，结果区是空的；
-// 点过体检才把命中项铺出来。默认 false 就是这个初始形态。
-Page systemPage(const sysinfo::CheckupReport& report, bool showResults = false);
+// 母盘系统页里的「封装体检」是四个互斥的面板，靠按钮切换（SC 的 Pan_Scan /
+// Pan_Scanning / Gb_ScanOutList / Gb_Repairend 占同一矩形 16,9 572x352）：
+//   Idle      点「封装体检」之前
+//   Scanning  正在扫描,请稍候...
+//   Results   扫描结果（含每行的「立即处理 / 执行中... / 执行完成」）
+//   Repaired  优化完成，已修复 N 个问题
+enum class ScanStage
+{
+    Idle,
+    Scanning,
+    Results,
+    Repaired,
+};
+
+struct ScanView
+{
+    ScanStage stage = ScanStage::Idle;
+    std::vector<std::string> fixedIds; // 已经修好的体检项 id（画「执行完成」）
+    std::string busyId;                // 正在修的那一项（画「执行中...」）
+    int repairedCount = 0;             // 「优化完成，已修复 N 个问题」里的 N
+};
+
+Page systemPage(const sysinfo::CheckupReport& report, const ScanView& view = ScanView());
 
 // 运行页 / 完成页（运行期页面，整页按 DFM 绝对坐标摆放）。
 // 单独导出是为了让 test_ui_layout 能拿 docs/sc_layout/TSCMF.json 逐控件比对 ——
@@ -158,6 +183,9 @@ Page donePage();
 // 让渲染结果可复现（也省掉每次渲染都跑一遍体检的开销）。
 std::vector<Page> pagesFromConfig(const config::Config& cfg);
 std::vector<Page> pagesFromConfig(const config::Config& cfg, const sysinfo::CheckupReport& report);
+// 带体检页状态的重载：界面刷新（改配置、切页）时要保住「扫过没扫过」这件事
+std::vector<Page>
+pagesFromConfig(const config::Config& cfg, const sysinfo::CheckupReport& report, const ScanView& view);
 
 // 把页面上的编辑结果写回配置模型；Info / Progress / List 字段忽略
 void applyTo(const Page& page, config::Config& cfg);

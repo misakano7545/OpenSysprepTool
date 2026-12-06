@@ -384,13 +384,15 @@ def main(argv: list[str]) -> int:
     section("按 SC 的 DFM 坐标摆放（运行 / 完成 / 目标系统）")
     lines = report.get("lines", [])
     placed = [line for line in lines if "控件按图纸坐标摆放" in line]
-    # 七个页面都按 DFM 摆：当前系统 28 + 目标系统 35 + 计划任务 16 + 部署过程 16 +
-    # 系统封装 21 + 运行 5 + 完成 9 = 130（红线项不在内）。
+    # 七个页面都按 DFM 摆：当前系统 36 + 目标系统 35 + 计划任务 25 + 部署过程 23 +
+    # 系统封装 25 + 运行 5 + 完成 9 = 158（红线项不在内）。
     # 计划任务多出的 1 = Btn_DelTask；部署过程多出的 4 = Btn_DeployRun + Lab_DeployTip
-    # + Lab_DeployResolution + Lab_DeployMul；当前系统多出的 1 = Lv_ScanOut（体检结果表）；
+    # + Lab_DeployResolution + Lab_DeployMul；当前系统多出的 8 = 体检四态那一片
+    # （Lv_ScanOut / Lab_Scanning / Pic_Scanning / Lab_ScanResults / Lab_Rescanf /
+    #   Btn_OsRepair / Lab_Repairend / Lab_Rescan / Btn_Repairend 里除去图纸自带的）；
     # 完成页多出的 1 = Btn_Back —— 都是「图纸上有位置、模型原本没建」或用户走不通时
     # 补的入口与标签，坐标由页面函数给。
-    check("坐标核对覆盖 150 个控件（七个页面）", len(placed) == 150, f"{len(placed)} 条")
+    check("坐标核对覆盖 158 个控件（七个页面）", len(placed) == 158, f"{len(placed)} 条")
     # 逐页都要有核对记录，防止某一页悄悄退回自动排列
     # 页标题是导航上的文案（SC 活体实测）：第 1 页「当前系统」（图纸 sheet 叫「母盘系统」）、
     # 第 5 页「系统封装」（图纸 sheet 叫「封装过程」）—— 两者在 SC 里本来就不一样。

@@ -86,6 +86,22 @@ DEVIATIONS: dict[tuple[str, str], str] = {
 # 必须与 host/ui/ui_pages.cpp 里的实际隐藏一一对应。
 HIDDEN_GROUPS: set[tuple[str, str]] = set()
 
+# 同一分组框里**互斥显示**的两块面板。SC 在图纸里把它们放成两个同级面板
+# （母盘系统页的 Pan_Scan 与 Pan_Scanning：初始页 / 扫描中页，同一矩形 20,11 533x310），
+# 我们的页面模型没有「面板」这一层，把面板并进了分组框，于是同一组里出现
+# 「永远不同时出现」的控件。它们之间的重叠是图纸本来的叠放关系，不是排版错误。
+MUTEX_PANELS: list[set[str]] = [
+    {"Pic_Scan", "Btn_Scan", "Btn_ScanTip1", "Btn_ScanTip2"},  # Pan_Scan
+    {"Pic_Scanning", "Lab_Scanning"},                          # Pan_Scanning
+]
+
+
+def mutually_exclusive(left: str, right: str) -> bool:
+    for panel in MUTEX_PANELS:
+        if left in panel and right not in panel:
+            return any(right in other and other is not panel for other in MUTEX_PANELS)
+    return False
+
 
 def deviation_key(row: dict) -> tuple[str, str]:
     return (row["page"], row["field"] or row["group"])
@@ -355,7 +371,9 @@ def verify_sheet(layout: dict, sheet: str, page: str, rows: list[dict], skipped:
                     )
         for i in range(len(visibles)):
             for j in range(i + 1, len(visibles)):
-                if overlaps(visibles[i], visibles[j]):
+                if overlaps(visibles[i], visibles[j]) and not mutually_exclusive(
+                    visibles[i]["id"], visibles[j]["id"]
+                ):
                     stacked.append(f"{group_name}: {visibles[i]['id']} × {visibles[j]['id']}")
 
     check(f"{page}: 组内控件不溢出分组框", not outside, "; ".join(outside[:5]))

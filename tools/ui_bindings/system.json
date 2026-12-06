@@ -6,11 +6,7 @@
   "exclude": {
     "Mb_ScanOutList": {
       "kind": "control",
-      "why": "体检结果的滚动容器，内容用 Lab_ScanResults 呈现"
-    },
-    "Btn_Repairend": {
-      "kind": "control",
-      "why": "一键修复的结果面板按钮，面板（Gb_Repairend）默认不显示，本轮不做该面板"
+      "why": "体检结果表的滚动容器；模型里用列表控件 Lv_ScanOut 表达（列：级别/项目/状态/处理）"
     },
     "Btn_help_V": {
       "kind": "control",
@@ -105,7 +101,7 @@
       "kind": "button",
       "label": "一键修复(&R)",
       "action": "repair",
-      "note": "等同 ospt --repair"
+      "note": "等同 ospt --repair；没有可修项时隐藏"
     },
     "Btn_PEloadsrs": {
       "kind": "button",
@@ -189,6 +185,42 @@
     "Ed_Loaddiy": {
       "kind": "edit",
       "label": "自定义驱动目录"
+    },
+    "Lab_Scanning": {
+      "kind": "info",
+      "valueSource": "\"正在扫描,请稍候...\"",
+      "note": "Pan_Scanning 里的状态行，扫描中才显示"
+    },
+    "Pic_Scanning": {
+      "kind": "image",
+      "label": "扫描中示意",
+      "note": "DFM 84x66；与 Pic_Scan 同一台显示器，自绘时多一道扫描线"
+    },
+    "Lab_ScanResults": {
+      "kind": "info",
+      "valueSource": "ScanResultsA..D",
+      "note": "扫描完成，共发现N个问题需修复 / 恭喜你 / 部分需手动修复"
+    },
+    "Lab_Rescanf": {
+      "kind": "info",
+      "label": " 重新扫描",
+      "note": "SC 是可点标签，action=scan"
+    },
+    "Lab_Repairend": {
+      "kind": "info",
+      "valueSource": "\"优化完成，已修复\"+N+\"个问题\"",
+      "note": "RepairendA + N + RepairendB"
+    },
+    "Lab_Rescan": {
+      "kind": "info",
+      "label": " 重新扫描",
+      "note": "SC 是可点标签，action=scan"
+    },
+    "Btn_Repairend": {
+      "kind": "button",
+      "label": "完成(&E)",
+      "action": "scanDone",
+      "note": "回到封装体检初始页"
     }
   }
 }

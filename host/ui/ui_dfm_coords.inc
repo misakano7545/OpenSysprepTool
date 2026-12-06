@@ -39,6 +39,14 @@ inline constexpr DfmCoord kDfmCoords[] = {
     {"system", "Gb_Osallinfo", "Btn_Scan", 228, 245, 140, 42, true},
     {"system", "Gb_Osallinfo", "Btn_ScanTip1", 163, 63, 363, 46, true},
     {"system", "Gb_Osallinfo", "Btn_ScanTip2", 163, 115, 387, 21, true},
+    {"system", "Gb_Osallinfo", "Pic_Scanning", 245, 130, 84, 66, true},
+    {"system", "Gb_Osallinfo", "Lab_Scanning", 20, 202, 533, 21, true},
+    {"system", "Gb_ScanOutList", "Btn_OsRepair", 459, 3, 110, 36, true},
+    {"system", "Gb_ScanOutList", "Lab_ScanResults", 3, 7, 365, 20, true},
+    {"system", "Gb_ScanOutList", "Lab_Rescanf", 374, 12, 79, 21, true},
+    {"system", "Gb_Repairend", "Btn_Repairend", 228, 211, 110, 36, true},
+    {"system", "Gb_Repairend", "Lab_Repairend", 3, 99, 566, 46, true},
+    {"system", "Gb_Repairend", "Lab_Rescan", 255, 175, 57, 21, true},
     {"system", "Gb_SRS", "Btn_PEloadsrs", 429, 202, 110, 33, true},
     {"system", "Gb_SRS", "RB_LoadSCsrs", 261, 92, 147, 17, true},
     {"system", "Gb_SRS", "RB_Loaddiy", 261, 130, 143, 17, true},
@@ -118,7 +126,7 @@ inline constexpr DfmCoord kDfmCoords[] = {
 };
 
 // system 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
-//   Pic_Osname、Pic_Csize、Pic_SysprepSupportok、Pic_SysprepSupportno、Pic_Usm、Pic_DrvCeo、Pic_Mbox、Lab_Usm、Lab_DrvCeo、Lab_Mbox、Lab_SoftMore、Pan_Scan、Pan_Scanning、Pic_Scanning、Lab_Scanning、Mb_ScanOutList、Btn_OsRepair、Lab_ScanResults、ScanBar1、Lab_Rescanf、Btn_Repairend、Lab_Repairend、Lab_Rescan、Pic_helpv、Btn_Goback、Lab_OsDrive、Pic_pedrive、Lab_PEdrive、Lab_PEdriveinfo、Lab_PEdriveinfoshow
+//   Pic_Osname、Pic_Csize、Pic_SysprepSupportok、Pic_SysprepSupportno、Pic_Usm、Pic_DrvCeo、Pic_Mbox、Lab_Usm、Lab_DrvCeo、Lab_Mbox、Lab_SoftMore、Pan_Scan、Pan_Scanning、Mb_ScanOutList、ScanBar1、Pic_helpv、Btn_Goback、Lab_OsDrive、Pic_pedrive、Lab_PEdrive、Lab_PEdriveinfo、Lab_PEdriveinfoshow
 // tasks 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：
 //   Lab_Tasktype、Lab_RunPlan、Lab_RunWait、Lab_RunMode、Lab_RunAfter、Lab_RunPath、Pl_RunPlan、Btn_RunPlan1、Btn_RunPlan2、Btn_RunPlan3、Btn_RunPlan4、Btn_RunPlan5、Bar2、Bar1、Lab_WaitTime_S、Lab_WaitTime
 // deploy 页 DFM 里另有以下控件未进坐标表（模型里没有对应字段）：

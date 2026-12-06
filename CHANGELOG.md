@@ -111,6 +111,24 @@
 
 ### Added
 
+- **界面上的「一键修复」与「立即处理」（SC 的 Btn_OsRepair / Btn_Execute）**：
+  母盘系统页的封装体检补成 SC 的四态面板（初始 / 正在扫描 / 扫描结果 / 修复完成），
+  几何与文案逐条照 DFM 与 `[Scandata]`：`Lab_Scanning`「正在扫描,请稍候...」、
+  `Lab_ScanResults` 三条（共发现N个问题需修复 / 各项指标正常 / 部分需手动修复）、
+  `Lab_Repairend`「优化完成，已修复N个问题」、`Btn_OsRepair` 110x36 @ 459,3。
+  `Btn_Execute` 在 DFM 里没有坐标（SC 是每行动态创建的按钮），改成列表「处理」列，
+  三态文字就是 `立即处理` / `执行中...` / `执行完成`。
+
+- **`core/repair`：一键修复的判定与执行从 CLI 提到核心层**，`--repair` 与界面共用
+  一份实现（`build` / `buildOne` / `execute`）。命令行仍只跑优化项（宪章 §13），
+  界面按整份体检结果修，所以「休眠占用」这类 `cmd:` 动作也会被修。
+  顺带修掉一个静默漏修：`cmd:powercfg /hibernate off` 此前被当成优化项 id 塞进
+  `sysTweaks`，`prepare` 认不出就跳过，等于这项从来没修过。
+
+- 单测 8 例（`test_repair` 6 + `test_ui` 2，共 333 例 / 29,527 断言）；冒烟新增 3 条
+  真实窗口断言（结果面板切换、Btn_OsRepair 接线、列表处理列 NM_CLICK），
+  397 项检查全过。客机实机 26 项修复 + 26 条回滚 + 十张截图。
+
 - **工序 1/3/6/9 的等价实现（`core/gates`）+ 工序 5 的封装文件就位（`core/sysprep_files`）**：
   这五步以前只有「跳过 + 一句理由」，看不出工具替 SC 承担了什么。现在各自有真动作、
   读回与一句话结论，并用 `ospt --stage-check` 能单独取证（不执行 sysprep 也能看）。

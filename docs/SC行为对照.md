@@ -1978,3 +1978,100 @@ sysprep.exe /generalize /oobe /quiet /quit
 > 我们按「微软随系统分发的驱动集合」理解（18 个 i386 `.sys`，厂商是 LSI/Adaptec/QLogic 等）。
 > 它也可能是别的缩写。但我们**只用它来划边界**（哪一套不进厂商标），
 > 不依赖这个解释的正确性 —— 就算理解偏了，落盘的仍是 SC 自己那套文件。
+
+### 11.21 一键修复与「立即处理」：SC 的四态面板 + 每行一个按钮
+
+§11.5 起一直在写工序，这一节回到界面侧：母盘系统页的「封装体检」在 SC 里是四个互斥面板，
+以及为什么「立即处理」在我们的模型里落在列表的一列上。
+
+#### SC 的结构（DFM 原样）
+
+| 块 | 矩形 | 内容 | 何时可见 |
+|---|---|---|---|
+| `Gb_Osallinfo`「封装体检」 | 16,9 572x352 | `Pan_Scan`（Pic_Scan 33,53 84x66 + Btn_ScanTip1/2 + `Btn_Scan` 208,234 140x42） | 进页面时 |
+| 同上，`Pan_Scanning` | 20,11 533x310 | `Pic_Scanning` 225,119 84x66 + `Lab_Scanning` 0,191 533x21「正在扫描,请稍候...」 | 点过体检、还没扫完 |
+| `Gb_ScanOutList` | 16,9 572x352 | `Lab_ScanResults` 3,7 365x20 + `Lab_Rescanf` 374,12 79x21 + `Btn_OsRepair` 459,3 110x36 + `Mb_ScanOutList` 3,45 566x296 + `ScanBar1` | 扫完之后 |
+| `Gb_Repairend` | 16,9 572x352 | `Lab_Repairend` 3,99 566x46 + `Lab_Rescan` 255,175 57x21 + `Btn_Repairend` 228,211 110x36 | 一键修完之后 |
+
+`Gb_ScanOutList` / `Gb_Repairend` 在 DFM 里 `Visible=False`，靠页面函数按状态打开 ——
+我们的模型也是这么做的（`ScanView::stage` 四态），只是**坐标表带着 DFM 的设计期
+`Visible`**，套完坐标必须把运行期的可见性再盖回去一次（漏了这一步，扫完点开来是空白）。
+
+#### 文案（`[Scandata]`，逐字）
+
+```
+ScanResultsA=扫描完成，共发现      ScanResultsB=个问题需修复
+ScanResultsC=恭喜你，体检各项指标正常
+ScanResultsD=扫描完成，部分问题需手动修复，请根据提示处理
+Normaltip=,各项指标状态正常!
+Btn_Execute=立即处理   executing=执行中...   Execution=执行完成
+```
+
+`Normaltip` 开头那个逗号是 SC 自己的拼接胶水（项名 + `,各项指标状态正常!`），
+我们落成「项目」「状态」两列，状态列写「各项指标状态正常!」。
+
+#### `Btn_Execute` 为什么没有坐标
+
+DFM 里查不到 `Btn_Execute`，它属于 `[Scandata]` 那一节 —— **每一条命中行运行时创建一个按钮**，
+画在 `Mb_ScanOutList` 里。我们的页面模型没有「动态控件」这一层（一个 `Field` 一个 HWND），
+所以同一件事落在列表的最后一列「处理」上：
+
+| 行状态 | 单元格文字 | 可点 |
+|---|---|---|
+| 命中且能自动修 | `立即处理` | 是（点该列触发这一项） |
+| 正在修 | `执行中...` | 否 |
+| 修完 | `执行完成` | 否 |
+| 只能人工 | `需手动` | 否 |
+| 正常 / 未检查 | 空 | 否 |
+
+这是**有据的偏离**（记在 `excludedControlIds()` 的注释里：`Btn_Execute` 是动态控件，
+我们用列表列表达），不是漏做。
+
+#### 判定与执行放在 core/repair
+
+`--repair` 原来自己写了一套「体检 → 可修项 → prepare 动作 → 执行 → journal」。
+界面要复用就不可能抄一份，所以提到 `core/repair`：`build()` / `buildOne()` / `execute()`。
+命令行与界面共用同一个执行器，差别只在**输入范围**：
+
+- `--repair`：只跑 `checkTweaks`（优化项）。宪章 §13 与 verify_tweaks.py 钉着
+  「只碰优化项，不许顺手改 BCD」，这条不能因为界面要修更多而放宽。
+- 界面一键修复 / 立即处理：按整份体检结果修，所以 `cmd:powercfg /hibernate off`
+  （休眠占用）这类项也会被修 —— 与 SC 一样，SC 的扫描列表里本来就有休眠那条。
+
+顺带修掉一个一直没被消费的动作前缀：`envcheck` 给「休眠占用」标的是
+`cmd:powercfg /hibernate off`，而 `--repair` 把它当成优化项 id 塞进 `sysTweaks`，
+`prepare` 认不出就「未知优化项，已跳过」—— 也就是说**这个洞一直在静默漏修**。
+现在 `cmd:` 由 `repair::execute` 用 `cmd.exe /c` 跑，退出码 0 记一条修复。
+
+#### 单测与实机
+
+单测新增 8 例（`test_repair.cpp` 6 例 + `test_ui.cpp` 2 例，共 333 例 / 29,527 断言）：
+四类切分、单项过滤、`cmd:` 只在真带前缀时切、只能人工的项报错不静默、已正常的项是空计划；
+界面侧压四态面板互斥、三条 ScanResults 文案、处理列的三种文字与「需人工/正常不给按钮」。
+
+冒烟测试新增 3 条真实窗口断言：体检后落在结果态且 `Gb_ScanOutList` 可见（初始面板让位）、
+`Btn_OsRepair` 接到动作、列表「处理」列发 `NM_CLICK` 能触发「立即处理」。
+这三条第一次跑时全是红的 —— 原因不是接线错，而是**前面的走查已经切到别的页**，
+`panel->controlAt()` 取的是当前页的控件，跨页拿到的是别人的句柄；先切回第 1 页才对。
+
+客机（Win10 19045，SYSTEM 计划任务）：
+
+```
+--repair --execute  → 26 条 RegSetValueEx，journal 26 条回滚记录
+                     「优化完成，已修复 26 个问题」  RESULT: OK
+--rollback … --execute → 26 条已回滚
+--ui-smoke-test     → 397 项检查 0 失败，132 个控件
+--ui-shot           → 10 张（含 scanning / results / repaired），
+                      首张结果屏内容区墨量 9.35%（与宿主 9.9% 同量级）
+```
+
+**一条如实记的坑**：客机里连续第二次、第三次 `--ui-shot` 截出来是空白（内容区墨量 0.26%），
+而同一台机器上的 `--ui-smoke-test` 397 项全过、窗口照常创建。宿主上连跑多次都正常。
+判为 Session 0 里反复做离屏 `WM_PRINT` 的捕获问题，不是产品渲染问题 —— 但没有定位到根因，
+所以只写在这里，不写成「已解决」。要复核就重启 VM 后再截第一张。
+
+#### 一个必须提醒的限制
+
+以 SYSTEM 身份跑 `--repair --execute` 时，`HKCU` 那批优化项写的是 **SYSTEM 的 hive**，
+不是登录用户的。SC 的一键修复只从界面走（登录用户会话），所以它的 HKCU 是对的。
+我们的界面路径同样如此；**命令行请勿用 SYSTEM 跑**，要提权就用管理员账户在当前会话里跑。

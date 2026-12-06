@@ -40,6 +40,8 @@ add_library(osp_core STATIC
   gates/gates.cpp
   # 工序 5：封装文件就位（组件核对 + 应答文件随映像 + NT5 Sysprep.inf）
   sysprep/sysprep_files.cpp
+  # 一键修复：体检 → 可修项 → 执行（界面与 --repair 共用）
+  repair/repair.cpp
   # 工序 12：把部署组件（osptd + 运行计划）铺到目标机并验证能拉起
   runtime/deploy_install.cpp
   runtime/deploy_register.cpp

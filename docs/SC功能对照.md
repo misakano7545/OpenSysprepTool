@@ -30,8 +30,8 @@
 | 当前用户 | `Lab_OsUser` | ✅ |
 | 运行环境 | `Lab_RunEnviron` | ✅ |
 | 使用容量 / 相对容量 | `Lab_Osusesize` / `Lab_OsRelativesize` | ✅ |
-| **一键修复** | `Btn_OsRepair` + `[Word] RepairendA/B`（"优化完成，已修复 N 个问题"） | ⬜ |
-| 立即处理 / 执行中 / 执行完成 | `[Scandata] Btn_Execute` / `executing` / `Execution` | ⬜ |
+| **一键修复** | `Btn_OsRepair` + `[Word] RepairendA/B`（"优化完成，已修复 N 个问题"） | ✅ 按钮 + 结果面板；判定与执行在 `core/repair`，与 `--repair` 共用 |
+| 立即处理 / 执行中 / 执行完成 | `[Scandata] Btn_Execute` / `executing` / `Execution` | ✅ 三次文案在列表「处理」列上；SC 那是每行动态创建的按钮（见 §11.21） |
 
 ### 体检项（`[Scandata]`）
 

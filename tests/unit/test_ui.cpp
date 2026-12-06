@@ -51,6 +51,38 @@ osp::sysinfo::CheckupReport fixedReport()
     return report;
 }
 
+// 带体检项的报告：三条命中（一条可修、一条需人工）、一条正常、一条未检查。
+// 用来压「扫描结果 / 立即处理 / 一键修复」三块面板的文案与状态。
+osp::sysinfo::CheckupReport reportWithScan()
+{
+    osp::sysinfo::CheckupReport report = fixedReport();
+    auto add = [&report](
+                   const char* id,
+                   const char* severity,
+                   bool detected,
+                   bool evaluated,
+                   const char* autoFix,
+                   const char* message
+               ) {
+        osp::sysinfo::Check check;
+        check.id = id;
+        check.severity = severity;
+        check.title = id;
+        check.message = message;
+        check.resolution = "一键修复可自动设置";
+        check.detected = detected;
+        check.evaluated = evaluated;
+        check.autoFix = autoFix;
+        report.checks.push_back(std::move(check));
+    };
+    add("optimize_Pro", "info", true, true, "optimize_Pro", "为桌面与任务栏使用独立进程：当前 (未设置)");
+    add("optimize_NTFS", "info", true, true, "optimize_NTFS", "优化 NTFS 访问时间记录：当前 2");
+    add("antivirus", "warning", true, true, "", "检测到杀毒软件，封装可能失败");
+    add("optimize_Closetool", "info", false, true, "optimize_Closetool", "自动关闭无响应的程序");
+    add("winregPipe", "info", false, false, "", "读不到（权限不足）");
+    return report;
+}
+
 // 某页面的全部字段（扁平）
 std::vector<osp::ui::Field> fieldsOf(const osp::ui::Page& page)
 {
@@ -156,6 +188,171 @@ TEST_CASE("每个页面的字段与走查名单一致，且字段名互不重复
             CHECK(hasText);
         }
     }
+}
+
+TEST_CASE("体检页四态：初始 / 扫描中 / 结果 / 修复完成，面板互斥且文案照 SC 语言文件")
+{
+    const osp::sysinfo::CheckupReport report = reportWithScan();
+
+    // ---- 初始：只有 Pan_Scan（图标 + 两行说明 + 封装体检按钮）
+    {
+        const osp::ui::Page idle = osp::ui::systemPage(report);
+        const auto groupVisible = [&idle](const std::string& id) {
+            for (const osp::ui::Group& group : idle.groups)
+            {
+                if (group.id == id)
+                {
+                    return group.visible;
+                }
+            }
+            return false;
+        };
+        CHECK(groupVisible("Gb_Osallinfo"));
+        CHECK_FALSE(groupVisible("Gb_ScanOutList"));
+        CHECK_FALSE(groupVisible("Gb_Repairend"));
+        const osp::ui::Field* scan = fieldOf(idle, "Btn_Scan");
+        REQUIRE(scan != nullptr);
+        CHECK(scan->visible);
+        CHECK(scan->label == "封装体检(&S)"); // 带快捷键提示，不是光秃秃四个字
+        const osp::ui::Field* scanning = fieldOf(idle, "Lab_Scanning");
+        REQUIRE(scanning != nullptr);
+        CHECK_FALSE(scanning->visible); // 扫描中那一屏初始不显示
+    }
+
+    // ---- 扫描中：换成「正在扫描,请稍候...」，体检按钮让位
+    {
+        osp::ui::ScanView view;
+        view.stage = osp::ui::ScanStage::Scanning;
+        const osp::ui::Page scanning = osp::ui::systemPage(report, view);
+        const osp::ui::Field* text = fieldOf(scanning, "Lab_Scanning");
+        REQUIRE(text != nullptr);
+        CHECK(text->visible);
+        CHECK(text->value == "正在扫描,请稍候..."); // SC 原文
+        const osp::ui::Field* scan = fieldOf(scanning, "Btn_Scan");
+        REQUIRE(scan != nullptr);
+        CHECK_FALSE(scan->visible);
+    }
+
+    // ---- 结果：ScanResultsA+B / D / C 三种文案 + 每行的处理列
+    {
+        osp::ui::ScanView view;
+        view.stage = osp::ui::ScanStage::Results;
+        const osp::ui::Page results = osp::ui::systemPage(report, view);
+
+        const osp::ui::Field* title = fieldOf(results, "Lab_ScanResults");
+        REQUIRE(title != nullptr);
+        CHECK(title->value == "扫描完成，共发现3个问题需修复");
+
+        const osp::ui::Field* list = fieldOf(results, "Lv_ScanOut");
+        REQUIRE(list != nullptr);
+        REQUIRE(list->columns.size() == 4);
+        CHECK(list->columns[3] == "处理");
+        REQUIRE(list->rowActions.size() == list->rows.size());
+
+        // 可修项画「立即处理」，需人工的画「需手动」，正常的与未检查的不给按钮
+        int instant = 0;
+        int manual = 0;
+        int normal = 0;
+        for (std::size_t i = 0; i < list->rows.size(); ++i)
+        {
+            const std::string& cell = list->rows[i][3];
+            if (cell == "立即处理")
+            {
+                ++instant;
+                CHECK_FALSE(list->rowActions[i].empty());
+            }
+            else if (cell == "需手动")
+            {
+                ++manual;
+                CHECK(list->rowActions[i].empty());
+            }
+            else if (cell.empty())
+            {
+                ++normal;
+                CHECK(list->rowActions[i].empty());
+            }
+        }
+        CHECK(instant == 2);
+        CHECK(manual == 1);
+        CHECK(normal == 2);
+
+        // 一键修复按钮只在有可修项时出现
+        const osp::ui::Field* repair = fieldOf(results, "Btn_OsRepair");
+        REQUIRE(repair != nullptr);
+        CHECK(repair->visible);
+        CHECK(repair->label == "一键修复(&R)");
+    }
+
+    // ---- 结果里已经修好的项 / 正在修的项，处理列换成对应文案
+    {
+        osp::ui::ScanView view;
+        view.stage = osp::ui::ScanStage::Results;
+        view.fixedIds = {"optimize_Pro"};
+        view.busyId = "optimize_NTFS";
+        const osp::ui::Page results = osp::ui::systemPage(report, view);
+        const osp::ui::Field* list = fieldOf(results, "Lv_ScanOut");
+        REQUIRE(list != nullptr);
+        std::vector<std::string> cells;
+        for (const std::vector<std::string>& row : list->rows)
+        {
+            cells.push_back(row[3]);
+        }
+        CHECK(std::find(cells.begin(), cells.end(), "执行完成") != cells.end());
+        CHECK(std::find(cells.begin(), cells.end(), "执行中...") != cells.end());
+        CHECK(std::find(cells.begin(), cells.end(), "立即处理") == cells.end());
+    }
+
+    // ---- 修复完成：优化完成，已修复 N 个问题
+    {
+        osp::ui::ScanView view;
+        view.stage = osp::ui::ScanStage::Repaired;
+        view.repairedCount = 2;
+        const osp::ui::Page done = osp::ui::systemPage(report, view);
+        const osp::ui::Field* text = fieldOf(done, "Lab_Repairend");
+        REQUIRE(text != nullptr);
+        CHECK(text->value == "优化完成，已修复2个问题"); // RepairendA + N + RepairendB，中间不加空格
+        const osp::ui::Field* finish = fieldOf(done, "Btn_Repairend");
+        REQUIRE(finish != nullptr);
+        CHECK(finish->label == "完成(&E)");
+        CHECK(finish->action == "scanDone");
+    }
+}
+
+TEST_CASE("体检页：全部正常时说「恭喜你」，只剩手动项时说「部分需手动修复」")
+{
+    osp::sysinfo::CheckupReport clean = fixedReport();
+    osp::sysinfo::Check check;
+    check.id = "optimize_Pro";
+    check.severity = "info";
+    check.title = "optimize_Pro";
+    check.evaluated = true;
+    check.detected = false;
+    clean.checks.push_back(check);
+
+    osp::ui::ScanView view;
+    view.stage = osp::ui::ScanStage::Results;
+
+    const osp::ui::Page okPage = osp::ui::systemPage(clean, view);
+    const osp::ui::Field* okTitle = fieldOf(okPage, "Lab_ScanResults");
+    REQUIRE(okTitle != nullptr);
+    CHECK(okTitle->value == "恭喜你，体检各项指标正常"); // ScanResultsC
+    // 全部正常时「一键修复」不该出现
+    const osp::ui::Field* okRepair = fieldOf(okPage, "Btn_OsRepair");
+    REQUIRE(okRepair != nullptr);
+    CHECK_FALSE(okRepair->visible);
+
+    // 只剩需手动的项
+    clean.checks.clear();
+    check.detected = true;
+    check.autoFix.clear();
+    clean.checks.push_back(check);
+    const osp::ui::Page manualPage = osp::ui::systemPage(clean, view);
+    const osp::ui::Field* manualTitle = fieldOf(manualPage, "Lab_ScanResults");
+    REQUIRE(manualTitle != nullptr);
+    CHECK(manualTitle->value == "扫描完成，部分问题需手动修复，请根据提示处理"); // ScanResultsD
+    const osp::ui::Field* manualRepair = fieldOf(manualPage, "Btn_OsRepair");
+    REQUIRE(manualRepair != nullptr);
+    CHECK_FALSE(manualRepair->visible);
 }
 
 TEST_CASE("宪章 §7 红线字段不出现在任何页面上")

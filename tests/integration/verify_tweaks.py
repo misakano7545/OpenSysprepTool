@@ -105,11 +105,17 @@ def main() -> int:
             if item is None:
                 check(f"{tweak_id} 出现在体检里", False)
                 continue
-            check(
-                f"{tweak_id} 期望值是 {expected}",
-                expected in item.get("message", ""),
-                item.get("message", "")[:120],
-            )
+            # 只有「这一项还没优化」时，message 才是「当前 X，期望 Y」的形态；
+            # 已经优化过的项 message 是「已优化」，里面没有期望值 —— 那不是数据抄错，
+            # 是这台机器本来就对。早先这里不看 detected，机器修过一次之后必然误报。
+            message = item.get("message", "")
+            if item.get("detected"):
+                ok = expected in message
+                detail = message[:120]
+            else:
+                ok = "已优化" in message
+                detail = message[:120] + "（该项已优化，无从比对期望值）"
+            check(f"{tweak_id} 期望值是 {expected}", ok, detail)
 
         # 能检查的项都必须带 autoFix = 自己的 id，否则「一键修复」修不了它；
         # 读不到的项（ACL 只给 SYSTEM）必须**没有** autoFix —— 修不了就不许声称能修

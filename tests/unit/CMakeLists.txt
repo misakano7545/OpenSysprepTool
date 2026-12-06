@@ -15,6 +15,7 @@ add_executable(osp_unit_tests
   test_sysprep.cpp
   test_pipeline.cpp
   test_gates.cpp
+  test_repair.cpp
   test_deploy_install.cpp
   test_ui.cpp
   test_regio.cpp
