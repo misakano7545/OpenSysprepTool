@@ -135,7 +135,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 
 | SC 组件 | OpenSysprep | 状态 |
 |---|---|---|
-| ScDeploy（主程序） | `osptd.exe` + `core/deploy` + `deploy/progress_ui.cpp` | ✅ |
+| ScDeploy（主程序） | `osptd.exe` + `core/deploy` + `deploy/progress_ui.cpp`；三段文案 / 分辨率 / 重启策略见 §11.15 | ✅ |
 | ScTasks（任务执行） | `core/runplan`（1041 行）+ 5 阶段脚本 + `osptd --register` | ✅ |
 | ScProcessBar / ScColourPb / Scpicm / TrueTrans | `presentation.module` 四选一，同一 exe 内切换 | ✅ 按配置渲染，不拆成 4 个进程 |
 | ScDeployBG | `presentation.background` + `backgroundFile` | ✅ |
@@ -1398,3 +1398,90 @@ RESULT: OK
 > 这一轮踩到并修掉的自己的 bug：第一版把「要求重启」当成失败打印
 > （`执行失败：阶段  #0 出错`，退出码 1），因为 `rebootRequested` 让 `ok=false`，
 > 而失败分支排在它前面。现在「要求重启」先判、返回退出码 3，启动器才不会误删登录任务。
+
+### 11.15 对标 ScDeploy 主程序：三段文案、部署分辨率、部署后重启
+
+工序 12 把组件铺下去、认得出 SC 的每一个 exe，但「部署时屏幕上写什么、要不要改分辨率、
+跑完怎么重启」这三件事，之前一直是骨架。这轮把 ScDeploy.exe 从样本里抠出来读了
+（FUNM/FUNMX64，UPX 4.2.4 解包后 4.1 MB），依据是它的日志分节与 SC 的语言文件
+`LANGS_SCCHS.bin`（= 落地到 `AppPatch\Scchs.sc` 的那份）。
+
+#### ScDeploy 自己按什么节拍跑（日志分节顺序）
+
+从解包后的字符串表提取出来的分节，就是它的主流程：
+
+```
+[Deploy.Initialization]       初始化
+[Deploy.CheckLockFile]        锁文件：同一时刻只允许一个部署实例
+[Deploy.Judge_Hijack]         部署主控被劫持判定
+[Deploy.DisableVmrun]         禁止在虚拟机里部署
+[Deploy.Modular]              选部署模块（四格 / 多彩 / 图片 / Aero）
+[Deploy.Before.Task]          部署前任务
+[Deploy.Before.UAC]           部署前 UAC
+[Deploy.Before.DeployResolution]  部署前改分辨率
+[Delpoy.Before.User] → [Delpoy.After.User]
+[Delpoy.After.Systemset]      部署后系统设置
+[Delpoy.After.Tasklist2/3/4]  部署后任务清单
+[Delpoy.After.UAC]
+[Delpoy.ReductionBoot]        还原启动项
+```
+
+对照下来，`osptd` 已有的部分是：锁（互斥量）、劫持判定、虚拟机判定、模块选择、
+部署前/中/后任务、防篡改。**缺的是三件**，这轮补上：
+
+| ScDeploy 的行为 | 语言文件里的键 | osptd 现在 |
+|---|---|---|
+| 三段文案（部署前/中/后 的标题与正文） | `Text1_DM1_Tilte` / `Text1_DM1_Text` / `Text2_*` / `Text4_*` | 配置 → `runplan.json` 的 `presentation.stages` → 图形页按阶段显示（`preinstall→before`、`install→during`、其余→`after`） |
+| 部署分辨率 | `Lab_DeployResolution` / `DeployResolution_0..3` | `deploy::applyResolution()` 真的改显示模式并**回读校验**；失败只告警不中断；另有 `osptd --probe-display` 诊断入口 |
+| 部署后重启 | `Cb_Reboot` + `Rb_Silence` / `Rb_Show` | `presentation.rebootAfterDeploy/rebootSilent/rebootSeconds`；静默走 0 秒，倒计时给秒数，`shutdown /a` 可取消 |
+| 已用时间 | `Cb_DM1_Timer` / `Cb_DM2usetime` | `presentation.showElapsed` 控制进度页那一行 |
+
+配置字段（`deploy.*`）：`stageTitleBefore/stageTextBefore`、`stageTitleDuring/stageTextDuring`、
+`stageTitleAfter/stageTextAfter`、`showElapsed`、`rebootAfterDeploy`、`rebootSilent`、
+`rebootSeconds`，与 `deployResolutionX/Y` 一起写进 `runplan.json` 的 `presentation` 段。
+
+#### 实测（2026-12-06 18:44–19:05，Win10 Education 22H2 x64 客机）
+
+**1）分辨率是真的能改**（`osptd --probe-display 1280x720`，在 `dev` 的交互会话里跑）：
+
+```
+当前分辨率：1718x918
+切换到 1280x720 ...
+切换后回读：1280x720（原 1718x918）
+已恢复：1718x918
+RESULT: OK
+```
+
+**2）同一条命令在 Session 0 里必失败**——这不是 bug，是会话差异：
+
+```
+当前分辨率：1024x768
+[告警] 设置部署分辨率失败：设置 1280x720 失败：显示驱动拒绝该模式（DISP_CHANGE_FAILED）（继续部署）
+```
+
+Session 0 的虚拟显示固定 1024x768，改任何别的模式都会被驱动拒绝。部署程序在有桌面
+的会话里（OOBE / 首次登录）才改得动；所以这条路径**失败只告警、不中断部署**，
+否则会在没有桌面的机器上把整次部署卡死。
+
+**3）三段文案与重启策略端到端**（计划里 1280x720 + 倒计时 60 秒）：
+
+```
+== before ==   1718 / 918
+部署分辨率：1280x720（原 1280x720）
+执行完成：3 个任务全部成功（耗时 360ms）
+部署完成后重启：倒计时（60 秒，可用 shutdown /a 取消）
+RESULT: OK
+EXIT=0
+== marks ==   pre / during / after
+== abort shutdown ==   ABORT=0        ← shutdown /a 成功，说明倒计时真的挂上了
+```
+
+`ABORT=0` 是关键证据：`shutdown /a` 只有在**确实存在待执行的关机**时才返回 0，
+说明 `InitiateSystemShutdownExW` 那次调用真的排上了倒计时，而且能被撤销。
+
+#### 明知不做
+
+- `[Delpoy.After.IEset]`、`[DeskTop.SynchroFavorites]`、`[DeskTop.SynchroIEhomepage]`
+  —— 改主页 / 同步收藏夹，宪章 §7 第 1、4 项，不实现。
+- `[DeskTop.DrvCeo]` —— 拉起驱动总裁在线安装器（就是 `Dcinst.exe`），§7 第 2 项。
+- `[ScProtect.nt5]` —— NT5 的注册表保护逻辑，我们不做内核级防护（§7 第 6 项）。

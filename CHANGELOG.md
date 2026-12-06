@@ -9,6 +9,13 @@
 
 ### Added
 
+- **对标 ScDeploy 主程序：部署三段文案、部署分辨率、部署后重启**：
+  配置新增 `stage*` 六段文字、`showElapsed`、`rebootAfterDeploy/rebootSilent/rebootSeconds`，
+  随 `runplan.json` 的 `presentation.stages` 下发；部署页按阶段显示对应文案。
+  `deploy::applyResolution()` 真的改显示模式并回读校验（失败只告警，Session 0 里必失败但要继续跑），
+  另加 `osptd --probe-display [WxH]` 做诊断，实测 1718x918 → 1280x720 → 复原。
+  部署成功后按计划静默或倒计时重启（`shutdown /a` 可取消，实测 ABORT=0）。
+
 - **部署入口登记与断点续跑（SC 的 `ScTasks.exe /Reg` 与 `ScRestart.exe` 的等价物）**：
   `osptd --register` 在 specialize 阶段登记「登录时以 SYSTEM 运行」的计划任务（建完
   立刻 `/query` 核实），`--unregister` 在部署跑完后自动撤销；`<计划目录>\state.json`
