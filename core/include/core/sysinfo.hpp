@@ -109,7 +109,17 @@ struct StartupItem
     std::string scope; // 注册表键路径或 "StartupFolder:<dir>"
     std::string name;
     std::string command;
+    // 任务管理器「启动」页里的开/关状态（来自 Explorer\StartupApproved）。
+    // 关掉只是「开机不自动跑」，条目还留在 Run 键里 —— 所以必须分开数：
+    // 把已禁用的算进启动项，会让人以为开机背着几十个程序。
+    bool enabled = true;
 };
+
+// 任务管理器那条 StartupApproved 记录的开关状态。
+// REG_BINARY 的第一个字节就是它：0x02 / 0x06 = 启用，0x03 = 禁用。
+// 其余取值（更老的系统、损坏的记录）按「启用」处理 —— 宁可多数一个，也不要
+// 把真在自动运行的东西报成已禁用。
+bool startupApprovedEnabled(const std::vector<std::uint8_t>& blob);
 
 // ---------------------------------------------------------------- 体检项
 
@@ -166,8 +176,33 @@ struct StartupScan
 StartupScan fillStartupServices(std::vector<StartupItem>& out);
 StartupScan fillStartupTasks(std::vector<StartupItem>& out);
 
-// 把两份扫描结果落成体检项（读不到就如实报未检查）
-void checkStartupCoverage(std::vector<Check>& checks, const StartupScan& services, const StartupScan& tasks);
+// 启动项_文件（SC 的 Osstartrun_Path）：注册表里那四个 Run 类自启动键（两个 hive、
+// 32/64 两个视图）加上两个启动文件夹（当前用户 / 所有用户）。
+//
+// 不复用 fillStartupItems 的老实现：那个只读了 HKCU 的启动文件夹，漏了
+// SC 明确读过的「所有用户启动文件夹」（HKLM Shell Folders\Common Startup），
+// 也漏了 Policies\Explorer\Run(Once) 这四个策略键。
+struct StartupFileScan
+{
+    bool accessible = false; // 有没有读不动的落点（权限）
+    std::size_t registryCount = 0;
+    std::size_t folderCount = 0;
+    std::size_t disabledCount = 0;      // 被任务管理器禁用、开机不会跑的
+    std::vector<std::string> locations; // 真正读过的落点，进 evidence
+    // 落点不存在 / 当前身份没有自己的 Shell Folders 这类「不是故障」的情况。
+    // 与 error 分开：error 让整个体检项变成「无法判定」，note 只写进依据。
+    std::vector<std::string> notes;
+    std::string error; // 读不到的落点及原因（权限之类，会让这一项报无法判定）
+};
+StartupFileScan fillStartupFiles(std::vector<StartupItem>& out);
+
+// 把三份扫描结果落成体检项（读不到就如实报未检查）
+void checkStartupCoverage(
+    std::vector<Check>& checks,
+    const StartupFileScan& files,
+    const StartupScan& services,
+    const StartupScan& tasks
+);
 
 // 系统插件体检：BHO / BE / ActiveX
 void checkBrowserPlugins(std::vector<Check>& checks);

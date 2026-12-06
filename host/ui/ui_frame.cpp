@@ -4687,6 +4687,62 @@ SmokeResult runSmokeTest(bool visible)
             "体检后切到扫描结果面板（Gb_ScanOutList 可见、初始面板让位）",
             std::string("stage=") + std::to_string(static_cast<int>(context.frame.scanView.stage))
         );
+
+        // 三栏开机启动项都要真的出现在结果表里：SC 的 [Scandata] 把
+        // 启动项_文件 / 服务名 / 计划任务 分成三行，缺一行就是漏了 SC 的体检项。
+        // 只查模型不够（模型有、控件里丢了的情况真实发生过），这里直接读控件文本。
+        {
+            const Page* live = findPage(context.frame.pages, "system");
+            const int flat = live == nullptr ? -1 : indexOfField(*live, "Lv_ScanOut");
+            HWND list = flat >= 0 ? context.frame.panel->controlAt(flat) : nullptr;
+            std::string firstColumn;
+            if (list != nullptr)
+            {
+                const int rows = static_cast<int>(::SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
+                for (int row = 0; row < rows && row < 80; ++row)
+                {
+                    wchar_t text[256] = {};
+                    LVITEMW item = {};
+                    item.iSubItem = 1; // 「项目」列
+                    item.pszText = text;
+                    item.cchTextMax = static_cast<int>(std::size(text));
+                    ::SendMessageW(
+                        list, LVM_GETITEMTEXTW, static_cast<WPARAM>(row), reinterpret_cast<LPARAM>(&item)
+                    );
+                    for (wchar_t* ch = text; *ch != L'\0'; ++ch)
+                    {
+                        if (*ch < 128)
+                        {
+                            firstColumn.push_back(static_cast<char>(*ch));
+                        }
+                        else
+                        {
+                            const int need =
+                                ::WideCharToMultiByte(CP_UTF8, 0, ch, 1, nullptr, 0, nullptr, nullptr);
+                            char buffer[8] = {};
+                            if (need > 0 && need < static_cast<int>(std::size(buffer)))
+                            {
+                                ::WideCharToMultiByte(CP_UTF8, 0, ch, 1, buffer, need, nullptr, nullptr);
+                                firstColumn.append(buffer, static_cast<std::size_t>(need));
+                            }
+                        }
+                    }
+                    firstColumn.push_back('\n');
+                }
+            }
+            const auto hasRow = [&firstColumn](const char* needle) {
+                return firstColumn.find(needle) != std::string::npos;
+            };
+            context.record(
+                hasRow("启动项_文件"), "结果表里出现「启动项_文件」这一行", firstColumn.substr(0, 120)
+            );
+            context.record(
+                hasRow("启动项_服务名"), "结果表里出现「启动项_服务名」这一行", firstColumn.substr(0, 120)
+            );
+            context.record(
+                hasRow("启动项_计划任务"), "结果表里出现「启动项_计划任务」这一行", firstColumn.substr(0, 120)
+            );
+        }
     }
 
     // 一键修复 / 立即处理 的接线：冒烟是 dry-run，只要求计数器涨、绝不真改注册表。

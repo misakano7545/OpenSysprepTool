@@ -2075,3 +2075,83 @@ DFM 里查不到 `Btn_Execute`，它属于 `[Scandata]` 那一节 —— **每�
 以 SYSTEM 身份跑 `--repair --execute` 时，`HKCU` 那批优化项写的是 **SYSTEM 的 hive**，
 不是登录用户的。SC 的一键修复只从界面走（登录用户会话），所以它的 HKCU 是对的。
 我们的界面路径同样如此；**命令行请勿用 SYSTEM 跑**，要提权就用管理员账户在当前会话里跑。
+
+### 11.22 启动项_文件（Osstartrun_Path）：把 SC 的落点扫全，并分开数已禁用的
+
+以前这一栏只有「收集」没有「体检」：`startupItems` 里能查到条目，可报告里根本没有
+`启动项_文件` 这一行 —— 于是它在界面上不出现，等于 SC 的三栏只做了两栏。
+
+#### 落点从哪来
+
+全部取自 SC 自己的字符串（`Scpt_unpacked.exe` 的 `.text`，UTF-16 内联常量）：
+
+| SC 的字符串 | 含义 |
+|---|---|
+| `Software\Microsoft\Windows\CurrentVersion\Run` | 自启动（两个 hive 都用这一条） |
+| `Software\Microsoft\Windows\CurrentVersion\RunOnce` | 一次性自启动 |
+| `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run` / `RunOnce` | 组策略那条自启动路径 |
+| `Software\...\Explorer\Shell Folders` + 值名 `Startup` | 当前用户的启动文件夹 |
+| `Common Startup`（同一个 Shell Folders 键，HKLM 侧） | **所有用户**的启动文件夹 |
+
+反汇编里能直接看到这两次取值：`RegOpenKeyEx(HKLM, '...\Explorer\Shell Folders')` 之后
+取 `'Common Startup'`，再枚举该目录的文件。旧实现只读了 HKCU 那个目录，并把
+`%ProgramData%\...\StartUp` 硬拼进来 —— 路径一旦被用户改过就跟不上，而 SC 读的是
+注册表里登记的位置。
+
+#### 现在扫的是什么
+
+八个注册表落点（四个键 × 两个 hive × 两个 WOW64 视图，HKCU 无重定向只读一次）
+加两个启动文件夹：
+
+```
+HKLM\Run                       HKCU\Run
+HKLM\RunOnce                    HKCU\RunOnce
+HKLM\Policies\Explorer\Run    HKCU\Policies\Explorer\Run
+HKLM\Policies\Explorer\RunOnce HKCU\Policies\Explorer\RunOnce
+HKLM\Wow6432Node\*（同四个键，32 位视图）
+StartupFolder:user   ← HKCU Shell Folders 的 'Startup'
+StartupFolder:common ← HKLM Shell Folders 的 'Common Startup'
+```
+
+结论写成一行，含分项与禁用数：
+
+```
+启动项_文件：17 项（注册表 17 项、启动文件夹 0 个，其中 6 项已禁用）
+依据: HKLM\Run、HKLM\RunOnce、…、StartupFolder:user、StartupFolder:common
+```
+
+#### 两处刻意的判断
+
+1. **已禁用单独数**。任务管理器「禁用」只是把条目写进
+   `Explorer\StartupApproved\Run|Run32|StartupFolder|StartupFolder32`（REG_BINARY，
+   首字节 `0x03` = 禁用，`0x02`/`0x06` = 启用），条目本身还留在 Run 键里。
+   把它们算进「开机要跑的东西」会让人以为开机背着几十个程序，所以拆开写。
+   认不出的取值按**启用**算 —— 把真在跑的东西报成已禁用更糟。
+2. **路径定不下来不是故障**。以 SYSTEM 身份跑（部署时的计划任务就是这样）时，
+   SYSTEM 的 hive 里没有 `Explorer\Shell Folders`，此时退到
+   `%USERPROFILE%\AppData\Roaming\...\Startup`；那个目录通常也不存在。
+   这两种情况记成 **note**（写进「依据」），不把整项判成「无法判定」——
+   实测踩过：客机上用 SYSTEM 计划任务跑，本来读到 1 个所有用户启动项，
+   却因为「用户启动文件夹路径取不到」被整项判成无法判定。
+
+   只有**权限**问题（键打不开、目录有但枚举被拒）才置 `evaluated=false`，
+   结论写「无法判定」并带上 GetLastError。
+
+#### 实机
+
+宿主（Win11，非提权）：
+
+```
+启动项_文件：17 项（注册表 17 项、启动文件夹 0 个，其中 6 项已禁用）
+```
+
+Win10 客机（SYSTEM 计划任务，先在两个启动文件夹各放一个 `OSPT-*.lnk`）：
+
+```
+启动项_文件：3 项（注册表 2 项、启动文件夹 1 个）
+依据: …、StartupFolder:common；注：StartupFolder:user 目录不存在（没有启动项）
+```
+
+冒烟测试新增三条**读控件文本**的断言（不是读模型）：结果表里必须出现
+`启动项_文件` / `启动项_服务名` / `启动项_计划任务` 三行。只查模型不够 ——
+模型有、控件里丢了的情况在本仓库真实发生过。

@@ -42,7 +42,7 @@
 | | 杀软干扰 | `ExistSafeSoft` | ✅ |
 | 系统设置体检 | 休眠占用大小 | `Ossetinspect` / `Dormancyon` | ✅ |
 | | Dllcache 占用大小 | `optimize_Dllcache` | ✅ |
-| 开机启动项体检 | 启动项_文件 | `Osstartrun_Path` | ✅（只做了文件） |
+| 开机启动项体检 | 启动项_文件 | `Osstartrun_Path` | ✅ 四个 Run 类键 × 两个 hive × 两个 WOW64 视图 + 两个启动文件夹（当前用户 / 所有用户）；已禁用的单独计数（见 §11.22） |
 | | 启动项_服务名 | `Osstartrun_Sname` | ✅ |
 | | 启动项_计划任务 | `Osstartrun_Task` | ✅（ACL 只给 SYSTEM，非提权时如实报无法判定） |
 | 系统插件体检 | BHO 插件 | `Osobj_BHO` | ✅ |

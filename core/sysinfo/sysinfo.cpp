@@ -715,128 +715,8 @@ void fillAntivirusInfo(AntivirusInfo& info, std::vector<std::string>& warnings)
     }
 }
 
-// ---------------------------------------------------------------- 启动项
-
-void readRunKey(
-    HKEY root, const wchar_t* subKey, const char* scopeLabel, REGSAM extra, std::vector<StartupItem>& out
-)
-{
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(root, subKey, 0, KEY_READ | extra, &key) != ERROR_SUCCESS)
-    {
-        return;
-    }
-
-    for (DWORD index = 0;; ++index)
-    {
-        wchar_t name[512] = {};
-        DWORD nameLen = static_cast<DWORD>(std::size(name));
-        wchar_t data[4096] = {};
-        DWORD dataBytes = sizeof(data) - sizeof(wchar_t);
-        DWORD type = 0;
-
-        const LONG rc = RegEnumValueW(
-            key, index, name, &nameLen, nullptr, &type, reinterpret_cast<LPBYTE>(data), &dataBytes
-        );
-        if (rc == ERROR_NO_MORE_ITEMS)
-        {
-            break;
-        }
-        if (rc != ERROR_SUCCESS)
-        {
-            continue;
-        }
-        if (type != REG_SZ && type != REG_EXPAND_SZ)
-        {
-            continue;
-        }
-
-        data[dataBytes / sizeof(wchar_t)] = L'\0';
-
-        StartupItem item;
-        item.scope = scopeLabel;
-        item.name = toUtf8(std::wstring(name, nameLen));
-        item.command = toUtf8(envExpand(data));
-        out.push_back(std::move(item));
-    }
-
-    RegCloseKey(key);
-}
-
-void readStartupFolder(const std::wstring& dir, std::vector<StartupItem>& out)
-{
-    WIN32_FIND_DATAW fd = {};
-    const std::wstring pattern = dir + L"\\*";
-    const HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE)
-    {
-        return;
-    }
-
-    do
-    {
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-        {
-            continue;
-        }
-        StartupItem item;
-        item.scope = "StartupFolder";
-        item.name = toUtf8(fd.cFileName);
-        item.command = toUtf8(dir + L"\\" + fd.cFileName);
-        out.push_back(std::move(item));
-    } while (FindNextFileW(find, &fd) != 0);
-
-    FindClose(find);
-}
-
-void fillStartupItems(std::vector<StartupItem>& out)
-{
-    readRunKey(
-        HKEY_LOCAL_MACHINE,
-        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
-        "HKLM\\Run",
-        KEY_WOW64_64KEY,
-        out
-    );
-    readRunKey(
-        HKEY_LOCAL_MACHINE,
-        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
-        "HKLM\\RunOnce",
-        KEY_WOW64_64KEY,
-        out
-    );
-    readRunKey(
-        HKEY_LOCAL_MACHINE,
-        L"SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
-        "HKLM\\Wow6432Node\\Run",
-        0,
-        out
-    );
-    readRunKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run", "HKCU\\Run", 0, out);
-    readRunKey(
-        HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "HKCU\\RunOnce", 0, out
-    );
-
-    std::wstring appData;
-    if (readRegString(
-            HKEY_CURRENT_USER,
-            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\"
-            L"Shell Folders",
-            L"Startup",
-            appData
-        ))
-    {
-        readStartupFolder(envExpand(appData), out);
-    }
-
-    wchar_t programData[MAX_PATH * 2] = {};
-    if (GetEnvironmentVariableW(L"ProgramData", programData, static_cast<DWORD>(std::size(programData))) > 0)
-    {
-        readStartupFolder(
-            std::wstring(programData) + L"\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp", out
-        );
-    }
-}
+// 启动项的三类扫描都在 envcheck.cpp（服务 / 计划任务 / 文件），
+// 这里不再留一份并行实现 —— 两份实现迟早给出不同的数字。
 
 // ---------------------------------------------------------------- 时间
 
@@ -1593,7 +1473,12 @@ void checkStagedAppx(std::vector<Check>& checks)
     checks.push_back(std::move(check));
 }
 
-void fillChecks(CheckupReport& report, const StartupScan& serviceScan, const StartupScan& taskScan)
+void fillChecks(
+    CheckupReport& report,
+    const StartupFileScan& fileScan,
+    const StartupScan& serviceScan,
+    const StartupScan& taskScan
+)
 {
     checkPendingServicing(report.checks);
     checkPendingFileRename(report.checks);
@@ -1606,7 +1491,7 @@ void fillChecks(CheckupReport& report, const StartupScan& serviceScan, const Sta
     checkHibernateSpace(report.checks);
     checkDllCacheSpace(report.checks);
     checkBrowserPlugins(report.checks);
-    checkStartupCoverage(report.checks, serviceScan, taskScan);
+    checkStartupCoverage(report.checks, fileScan, serviceScan, taskScan);
     checkTweaks(report.checks);
     report.checks.push_back(setupStateCheck(report.sysprep));
 }
@@ -1650,10 +1535,10 @@ CheckupReport collectImpl()
     fillRequiredFiles(report.requiredFiles, report.warnings);
     fillCloneIndicators(report.cloneIndicators, report.isLikelyClone, report.sysprep, report.warnings);
     fillAntivirusInfo(report.antivirus, report.warnings);
-    fillStartupItems(report.startupItems);
+    const StartupFileScan fileScan = fillStartupFiles(report.startupItems);
     const StartupScan serviceScan = fillStartupServices(report.startupItems);
     const StartupScan taskScan = fillStartupTasks(report.startupItems);
-    fillChecks(report, serviceScan, taskScan);
+    fillChecks(report, fileScan, serviceScan, taskScan);
 
     return report;
 }
@@ -1765,6 +1650,7 @@ std::string toJson(const CheckupReport& report)
         item["scope"] = s.scope;
         item["name"] = s.name;
         item["command"] = s.command;
+        item["enabled"] = s.enabled;
         startup.push_back(std::move(item));
     }
     root["startupItems"] = std::move(startup);
@@ -1911,7 +1797,9 @@ std::string toSummaryText(const CheckupReport& report)
     for (std::size_t i = 0; i < report.startupItems.size() && i < showLimit; ++i)
     {
         const StartupItem& s = report.startupItems[i];
-        line("  " + s.scope + "  " + s.name + " = " + s.command);
+        line(
+            std::string("  ") + (s.enabled ? "" : "[已禁用] ") + s.scope + "  " + s.name + " = " + s.command
+        );
     }
     if (report.startupItems.size() > showLimit)
     {

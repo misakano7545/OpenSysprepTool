@@ -258,6 +258,9 @@ def verify_other_groups(report: dict) -> None:
     for item in startup:
         check("启动项含 scope/name/command",
               bool(item.get("scope")) and bool(item.get("name")) and bool(item.get("command")))
+        # 任务管理器里禁用的条目仍在 Run 键里，但开机不跑 —— 必须带 enabled 标记，
+        # 否则消费方会把它们当在跑的东西数进去。
+        check("启动项带 enabled 标记", isinstance(item.get("enabled"), bool), str(item.get("name")))
 
     check("warnings 是数组", isinstance(report.get("warnings"), list))
 
@@ -267,6 +270,7 @@ def verify_other_groups(report: dict) -> None:
     for check_id, title in (
         ("hibernateSpace", "休眠占用"),
         ("dllCacheSpace", "Dllcache 占用"),
+        ("startupPaths", "启动项_文件"),
         ("startupServices", "启动项_服务名"),
         ("startupTasks", "启动项_计划任务"),
         ("browserBho", "BHO 插件"),
@@ -280,6 +284,15 @@ def verify_other_groups(report: dict) -> None:
             check(f"{title} 有评估标记", isinstance(item.get("evaluated"), bool))
 
     # 读不到的项必须标成未评估，不能悄悄报成 0
+    # 启动项_文件要把 SC 的两个启动文件夹与四个 Run 类键都读到，缺一个就说明落点清单少了一条
+    files = checks_by_id.get("startupPaths") or {}
+    if files.get("evaluated") is not False:
+        evidence = str(files.get("evidence", ""))
+        for label in ("HKLM\\Run", "HKCU\\Run", "StartupFolder:user", "StartupFolder:common"):
+            check(f"启动项_文件读到了 {label}", label in evidence, evidence[:160])
+        check("启动项_文件的结论带项数", "启动项_文件：" in str(files.get("message", "")),
+              str(files.get("message", ""))[:120])
+
     for check_id in ("startupTasks", "startupServices"):
         item = checks_by_id.get(check_id) or {}
         if item.get("evaluated") is False:

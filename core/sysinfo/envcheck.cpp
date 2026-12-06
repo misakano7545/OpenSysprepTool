@@ -8,7 +8,9 @@
 // 全是本机注册表与文件系统的只读查询，不碰 WMI（避免在坏掉的 WMI 环境里卡住）。
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
+#include <map>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -140,6 +142,73 @@ std::uint32_t readDwordValue(HKEY root, const wchar_t* path, const wchar_t* name
         return 0;
     }
     return value;
+}
+
+std::string lowerCopy(const std::string& text)
+{
+    std::string out = text;
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    return out;
+}
+
+// Shell Folders 里的路径多半是 REG_EXPAND_SZ（%USERPROFILE%\...\Startup），
+// 所以不能只按 RRF_RT_REG_SZ 读 —— 那样会拿不到值，然后被误报成「没有启动项」。
+std::wstring readExpandedPath(HKEY root, const wchar_t* path, const wchar_t* name, REGSAM extra)
+{
+    wchar_t buffer[1024] = {};
+    DWORD bytes = sizeof(buffer);
+    DWORD type = 0;
+    if (RegGetValueW(root, path, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | extra, &type, buffer, &bytes) !=
+        ERROR_SUCCESS)
+    {
+        return std::wstring();
+    }
+    wchar_t expanded[1024] = {};
+    const DWORD length = ExpandEnvironmentStringsW(buffer, expanded, static_cast<DWORD>(std::size(expanded)));
+    if (length == 0 || length >= std::size(expanded))
+    {
+        return std::wstring(buffer);
+    }
+    return std::wstring(expanded);
+}
+
+// 任务管理器的开关状态存在 Explorer\StartupApproved 下，四个子键：
+// Run / Run32（注册表项）与 StartupFolder / StartupFolder32（启动文件夹里的快捷方式）。
+// 值名 = 条目名，值 = REG_BINARY，第一个字节 0x02/0x06 启用、0x03 禁用。
+void readStartupApprovals(HKEY root, REGSAM extra, std::map<std::string, bool>& out)
+{
+    const wchar_t* base = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved";
+    for (const wchar_t* sub : {L"Run", L"Run32", L"StartupFolder", L"StartupFolder32"})
+    {
+        const std::wstring path = std::wstring(base) + L"\\" + sub;
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ | extra, &key) != ERROR_SUCCESS)
+        {
+            continue;
+        }
+        for (DWORD index = 0;; ++index)
+        {
+            wchar_t name[512] = {};
+            DWORD nameLength = static_cast<DWORD>(std::size(name));
+            std::uint8_t data[64] = {};
+            DWORD bytes = sizeof(data);
+            DWORD type = 0;
+            const LSTATUS status = RegEnumValueW(key, index, name, &nameLength, nullptr, &type, data, &bytes);
+            if (status == ERROR_NO_MORE_ITEMS || status != ERROR_SUCCESS)
+            {
+                break;
+            }
+            if (type != REG_BINARY || bytes == 0)
+            {
+                continue;
+            }
+            const std::vector<std::uint8_t> blob(data, data + bytes);
+            out[lowerCopy(toUtf8(std::wstring(name, nameLength)))] = startupApprovedEnabled(blob);
+        }
+        RegCloseKey(key);
+    }
 }
 
 Check baseCheck(const char* id, const char* severity, const char* title, std::string resolution)
@@ -359,10 +428,305 @@ StartupScan fillStartupTasks(std::vector<StartupItem>& out)
     return scan;
 }
 
+// ---------------------------------------------------------------- 启动项_文件
+//
+// SC 的 Osstartrun_Path（启动项_文件）。落点来自 SC 自己的字符串：
+//   'Software\\Microsoft\\Windows\\CurrentVersion\\Run' / 'RunOnce'
+//   '...\\Policies\\Explorer\\Run' / 'RunOnce'
+//   'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders'
+//   值名 'Startup'（当前用户启动文件夹）与 'Common Startup'（所有用户启动文件夹）
+// 前四个键在两个 hive、两个 WOW64 视图下都读；启动文件夹读两个 —— 老实现只读了
+// 当前用户那个，所有用户那一个整个漏掉了。
+
+bool startupApprovedEnabled(const std::vector<std::uint8_t>& blob)
+{
+    // 空记录按启用处理：没有记录通常意味着从来没被任务管理器动过。
+    if (blob.empty())
+    {
+        return true;
+    }
+    return blob[0] != 0x03;
+}
+
+namespace {
+
+struct RunKeySpec
+{
+    HKEY root;
+    const wchar_t* path;
+    REGSAM view;
+    const char* label;
+};
+
+// 一个键下的全部自启动值。键不存在是正常情况（没装过这类东西），
+// 只有「打不开且原因不是不存在」才记成读不到。
+void collectRunKey(
+    const RunKeySpec& spec,
+    const std::map<std::string, bool>& approvals,
+    StartupFileScan& scan,
+    std::vector<StartupItem>& out
+)
+{
+    HKEY key = nullptr;
+    const LSTATUS status = RegOpenKeyExW(spec.root, spec.path, 0, KEY_READ | spec.view, &key);
+    if (status == ERROR_FILE_NOT_FOUND)
+    {
+        return; // 这个落点不存在：不算问题
+    }
+    if (status != ERROR_SUCCESS)
+    {
+        scan.error += std::string(scan.error.empty() ? "" : "；") + spec.label +
+            " 打不开（GetLastError=" + std::to_string(status) + "）";
+        return;
+    }
+    scan.locations.push_back(spec.label);
+
+    for (DWORD index = 0;; ++index)
+    {
+        wchar_t name[512] = {};
+        DWORD nameLength = static_cast<DWORD>(std::size(name));
+        wchar_t data[4096] = {};
+        DWORD bytes = (sizeof(data) - sizeof(wchar_t));
+        DWORD type = 0;
+        const LSTATUS each = RegEnumValueW(
+            key, index, name, &nameLength, nullptr, &type, reinterpret_cast<LPBYTE>(data), &bytes
+        );
+        if (each == ERROR_NO_MORE_ITEMS)
+        {
+            break;
+        }
+        if (each != ERROR_SUCCESS)
+        {
+            continue;
+        }
+        if (type != REG_SZ && type != REG_EXPAND_SZ)
+        {
+            continue;
+        }
+        data[bytes / sizeof(wchar_t)] = L'\0';
+
+        StartupItem item;
+        item.scope = spec.label;
+        item.name = toUtf8(std::wstring(name, nameLength));
+        item.command = toUtf8(std::wstring(data));
+        const auto found = approvals.find(lowerCopy(item.name));
+        item.enabled = found == approvals.end() ? true : found->second;
+        if (!item.enabled)
+        {
+            ++scan.disabledCount;
+        }
+        out.push_back(std::move(item));
+        ++scan.registryCount;
+    }
+    RegCloseKey(key);
+}
+
+// 一个启动文件夹里的全部文件。SkipDesktopIni：这两个目录里都有 desktop.ini，
+// 它是资源管理器自己放的，不是启动项。
+void collectStartupFolder(
+    const std::wstring& dir,
+    const char* label,
+    bool skipDesktopIni,
+    StartupFileScan& scan,
+    std::vector<StartupItem>& out
+)
+{
+    if (dir.empty())
+    {
+        // 路径定不下来不是故障：以 SYSTEM 身份跑时，SYSTEM 的 hive 里根本没有
+        // Shell Folders，此时用户的启动文件夹本来就不属于它。把它记成 note，
+        // 让「启动项_文件」仍然是可判定，而不是整项报无法判定（实测踩过：
+        // 客机上用 SYSTEM 计划任务跑，本来读到 1 个所有用户启动项，
+        // 却因为这一条被整项判成无法判定）。
+        scan.notes.push_back(std::string(label) + " 路径定不下来（当前身份没有自己的 Shell Folders）");
+        return;
+    }
+    if (::GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES)
+    {
+        // 目录不存在 = 没有启动项，正常。但要留一句 note：
+        // 「当前用户的启动文件夹压根没扫」与「扫了是空的」是两件事，
+        // 不写清楚，读的人会以为这一栏覆盖了。
+        scan.notes.push_back(std::string(label) + " 目录不存在（没有启动项）");
+        return;
+    }
+    scan.locations.push_back(label);
+
+    WIN32_FIND_DATAW fd = {};
+    const std::wstring pattern = dir + L"\\*";
+    const HANDLE find = ::FindFirstFileW(pattern.c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = ::GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND)
+        {
+            scan.error += std::string(scan.error.empty() ? "" : "；") + label +
+                " 打不开（GetLastError=" + std::to_string(error) + "）";
+        }
+        return;
+    }
+    do
+    {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        {
+            continue;
+        }
+        const std::string name = toUtf8(fd.cFileName);
+        if (skipDesktopIni && lowerCopy(name) == "desktop.ini")
+        {
+            continue;
+        }
+        StartupItem item;
+        item.scope = label;
+        item.name = name;
+        item.command = toUtf8(dir + L"\\" + fd.cFileName);
+        // 启动文件夹里的快捷方式同样受任务管理器控制，值名是文件名（含扩展名）
+        item.enabled = true;
+        out.push_back(std::move(item));
+        ++scan.folderCount;
+    } while (::FindNextFileW(find, &fd) != 0);
+    ::FindClose(find);
+}
+
+} // namespace
+
+StartupFileScan fillStartupFiles(std::vector<StartupItem>& out)
+{
+    StartupFileScan scan;
+
+    std::map<std::string, bool> approvals;
+    readStartupApprovals(HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, approvals);
+    readStartupApprovals(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, approvals);
+    readStartupApprovals(HKEY_CURRENT_USER, 0, approvals);
+
+    // 四个 Run 类落点 × 两个 hive × 两个视图。HKCU 在 64 位系统上没有 WOW64
+    // 重定向，32 位视图与 64 位是同一个键，所以只读一次。
+    const wchar_t* const runPaths[] = {
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run",
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\RunOnce",
+    };
+    const char* const runLabels[] = {
+        "HKLM\\Run",
+        "HKLM\\RunOnce",
+        "HKLM\\Policies\\Explorer\\Run",
+        "HKLM\\Policies\\Explorer\\RunOnce",
+    };
+    for (std::size_t i = 0; i < std::size(runPaths); ++i)
+    {
+        collectRunKey({HKEY_LOCAL_MACHINE, runPaths[i], KEY_WOW64_64KEY, runLabels[i]}, approvals, scan, out);
+    }
+
+    const char* const run32Labels[] = {
+        "HKLM\\Wow6432Node\\Run",
+        "HKLM\\Wow6432Node\\RunOnce",
+        "HKLM\\Wow6432Node\\Policies\\Explorer\\Run",
+        "HKLM\\Wow6432Node\\Policies\\Explorer\\RunOnce",
+    };
+    for (std::size_t i = 0; i < std::size(runPaths); ++i)
+    {
+        collectRunKey(
+            {HKEY_LOCAL_MACHINE, runPaths[i], KEY_WOW64_32KEY, run32Labels[i]}, approvals, scan, out
+        );
+    }
+
+    const char* const userRunLabels[] = {
+        "HKCU\\Run",
+        "HKCU\\RunOnce",
+        "HKCU\\Policies\\Explorer\\Run",
+        "HKCU\\Policies\\Explorer\\RunOnce",
+    };
+    for (std::size_t i = 0; i < std::size(runPaths); ++i)
+    {
+        collectRunKey({HKEY_CURRENT_USER, runPaths[i], 0, userRunLabels[i]}, approvals, scan, out);
+    }
+
+    // 启动文件夹：当前用户 + 所有用户。SC 读的是 Shell Folders 里登记的值名
+    // 'Startup' 与 'Common Startup'，我们也走这条路 —— 比 CSIDL 更能反映真实位置
+    // （用户可以改到别的盘，SC 同样会跟过去）。
+    const wchar_t* const shellFolders =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders";
+    // 注册表里登记的位置优先（SC 也是读这个值）；取不到就退回环境变量拼的默认路径：
+    //   %USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup
+    //   %ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup
+    // 后者是为了 SYSTEM 身份（它没有 Shell Folders）与注册表被改坏这两种情况。
+    const auto fallback = [](const wchar_t* variable, const wchar_t* suffix) {
+        wchar_t base[MAX_PATH * 2] = {};
+        if (::GetEnvironmentVariableW(variable, base, static_cast<DWORD>(std::size(base))) == 0)
+        {
+            return std::wstring();
+        }
+        return std::wstring(base) + suffix;
+    };
+    std::wstring userFolder = readExpandedPath(HKEY_CURRENT_USER, shellFolders, L"Startup", 0);
+    if (userFolder.empty())
+    {
+        userFolder = fallback(
+            L"USERPROFILE", L"\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"
+        );
+    }
+    std::wstring commonFolder =
+        readExpandedPath(HKEY_LOCAL_MACHINE, shellFolders, L"Common Startup", KEY_WOW64_64KEY);
+    if (commonFolder.empty())
+    {
+        commonFolder = fallback(L"ProgramData", L"\\Microsoft\\Windows\\Start Menu\\Programs\\Startup");
+    }
+    collectStartupFolder(userFolder, "StartupFolder:user", true, scan, out);
+    collectStartupFolder(commonFolder, "StartupFolder:common", true, scan, out);
+
+    scan.accessible = scan.error.empty();
+    return scan;
+}
+
 // ---------------------------------------------------------------- 启动项覆盖
 
-void checkStartupCoverage(std::vector<Check>& checks, const StartupScan& services, const StartupScan& tasks)
+void checkStartupCoverage(
+    std::vector<Check>& checks,
+    const StartupFileScan& files,
+    const StartupScan& services,
+    const StartupScan& tasks
+)
 {
+    {
+        // 启动项_文件：SC 的 Osstartrun_Path。三栏里最先出现的这一栏，
+        // 老版本根本没有对应的体检项 —— 只把条目收集进列表，报告里看不到。
+        Check check = baseCheck(
+            "startupPaths",
+            "info",
+            "启动项_文件",
+            "确认没有陌生项；不认识的可在任务管理器「启动」里禁用（禁用不等于删除，随时能开回来）"
+        );
+        check.evaluated = files.accessible;
+        check.detected = files.accessible && (files.registryCount + files.folderCount) > 0;
+        if (!files.accessible)
+        {
+            check.evidence = files.error;
+            check.message = "启动项_文件：无法判定（" + files.error + "）";
+        }
+        else
+        {
+            const std::size_t total = files.registryCount + files.folderCount;
+            std::string message = "启动项_文件：" + std::to_string(total) + " 项（注册表 " +
+                std::to_string(files.registryCount) + " 项、启动文件夹 " + std::to_string(files.folderCount) +
+                " 个" +
+                (files.disabledCount > 0 ? "，其中 " + std::to_string(files.disabledCount) + " 项已禁用"
+                                         : std::string()) +
+                "）";
+            check.message = std::move(message);
+            std::string evidence;
+            for (const std::string& location : files.locations)
+            {
+                evidence += (evidence.empty() ? "" : "、") + location;
+            }
+            for (const std::string& note : files.notes)
+            {
+                evidence += std::string("；注：") + note;
+            }
+            check.evidence = evidence;
+        }
+        checks.push_back(std::move(check));
+    }
+
     {
         Check check = baseCheck(
             "startupServices",

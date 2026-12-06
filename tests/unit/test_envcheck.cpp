@@ -103,13 +103,106 @@ TEST_CASE("envcheck: 启动项扫描读不到服务时要明说，不许当成 0
     }
 }
 
+TEST_CASE("envcheck: 启动项_文件按 SC 的落点全扫，并分开数已禁用的")
+{
+    // 落点清单来自 SC 自己的字符串：四个 Run 类键（两个 hive、两个视图）
+    // 加两个启动文件夹（当前用户 / 所有用户）。这一条压的是「读得动的落点都进了证据」。
+    std::vector<osp::sysinfo::StartupItem> items;
+    const osp::sysinfo::StartupFileScan scan = osp::sysinfo::fillStartupFiles(items);
+
+    CHECK(scan.registryCount + scan.folderCount == items.size());
+    CHECK_FALSE(scan.locations.empty());
+    // 至少 HKLM\Run 与 HKCU\Run 这两个键在任何正常系统上都存在
+    const auto named = [&scan](const std::string& label) {
+        return std::find(scan.locations.begin(), scan.locations.end(), label) != scan.locations.end();
+    };
+    CHECK(named("HKLM\\Run"));
+    CHECK(named("HKCU\\Run"));
+    // 两个启动文件夹不论有没有内容，路径都该取得到（SC 读 Shell Folders 的
+    // 'Startup' 与 'Common Startup'），所以这两个落点也必须在证据里
+    CHECK(named("StartupFolder:user"));
+    CHECK(named("StartupFolder:common"));
+
+    // 每一项都要有落点、名字、命令；禁用的必须被标出来（数量与 enabled=false 对齐）
+    std::size_t disabled = 0;
+    for (const osp::sysinfo::StartupItem& item : items)
+    {
+        CHECK_FALSE(item.scope.empty());
+        CHECK_FALSE(item.name.empty());
+        CHECK_FALSE(item.command.empty());
+        if (!item.enabled)
+        {
+            ++disabled;
+        }
+    }
+    CHECK(disabled == scan.disabledCount);
+}
+
+TEST_CASE("envcheck: StartupApproved 的首字节决定启用状态")
+{
+    using osp::sysinfo::startupApprovedEnabled;
+    // 任务管理器写的就是这两个值：0x02 / 0x06 启用，0x03 禁用
+    CHECK(startupApprovedEnabled({0x02, 0x00, 0x00, 0x00}));
+    CHECK(startupApprovedEnabled({0x06, 0x00}));
+    CHECK_FALSE(startupApprovedEnabled({0x03, 0x00, 0x00, 0x00}));
+    // 没有记录 = 从来没被任务管理器动过 = 开机照跑
+    CHECK(startupApprovedEnabled({}));
+    // 认不出的取值宁可按启用算：把真在跑的东西报成"已禁用"更糟
+    CHECK(startupApprovedEnabled({0x07, 0x01}));
+}
+
+TEST_CASE("envcheck: 启动项_文件读不到落点时报无法判定，读到才报数量")
+{
+    {
+        osp::sysinfo::StartupFileScan denied;
+        denied.accessible = false;
+        denied.error = "HKLM\\Run 打不开（GetLastError=5）";
+        std::vector<osp::sysinfo::Check> checks;
+        osp::sysinfo::checkStartupCoverage(
+            checks, denied, osp::sysinfo::StartupScan{true, 0, ""}, osp::sysinfo::StartupScan{true, 0, ""}
+        );
+        const osp::sysinfo::Check* item = findCheck(checks, "startupPaths");
+        REQUIRE(item != nullptr);
+        CHECK(item->title == "启动项_文件");
+        CHECK_FALSE(item->evaluated);
+        CHECK(item->message.find("无法判定") != std::string::npos);
+        CHECK(item->evidence.find("GetLastError=5") != std::string::npos);
+    }
+
+    {
+        osp::sysinfo::StartupFileScan ok;
+        ok.accessible = true;
+        ok.registryCount = 7;
+        ok.folderCount = 2;
+        ok.disabledCount = 3;
+        ok.locations = {"HKLM\\Run", "HKCU\\Run"};
+        std::vector<osp::sysinfo::Check> checks;
+        osp::sysinfo::checkStartupCoverage(
+            checks, ok, osp::sysinfo::StartupScan{true, 0, ""}, osp::sysinfo::StartupScan{true, 0, ""}
+        );
+        const osp::sysinfo::Check* item = findCheck(checks, "startupPaths");
+        REQUIRE(item != nullptr);
+        CHECK(item->evaluated);
+        CHECK(item->detected);
+        // 9 项 = 注册表 7 + 文件夹 2；已禁用的 3 项要单独说，不能混进"在跑"的数里
+        CHECK(item->message.find("9 项") != std::string::npos);
+        CHECK(item->message.find("注册表 7 项") != std::string::npos);
+        CHECK(item->message.find("启动文件夹 2 个") != std::string::npos);
+        CHECK(item->message.find("3 项已禁用") != std::string::npos);
+        CHECK(item->evidence.find("HKLM\\Run") != std::string::npos);
+    }
+}
+
 TEST_CASE("envcheck: 计划任务读不到时报无法判定，读到才报数量")
 {
     std::vector<osp::sysinfo::StartupItem> items;
     const osp::sysinfo::StartupScan scan = osp::sysinfo::fillStartupTasks(items);
 
+    // 文件那一栏这一条用例不关心，给一个「已访问、0 项」的扫描结果
+    osp::sysinfo::StartupFileScan noFiles;
+    noFiles.accessible = true;
     std::vector<osp::sysinfo::Check> checks;
-    osp::sysinfo::checkStartupCoverage(checks, osp::sysinfo::StartupScan{true, 0, ""}, scan);
+    osp::sysinfo::checkStartupCoverage(checks, noFiles, osp::sysinfo::StartupScan{true, 0, ""}, scan);
 
     const osp::sysinfo::Check* tasks = findCheck(checks, "startupTasks");
     REQUIRE(tasks != nullptr);
@@ -130,7 +223,9 @@ TEST_CASE("envcheck: 计划任务读不到时报无法判定，读到才报数�
 
     // 服务那一栏的可访问性由入参决定，读不到同样不能报 0
     std::vector<osp::sysinfo::Check> denied;
-    osp::sysinfo::checkStartupCoverage(denied, osp::sysinfo::StartupScan{false, 0, "拒绝访问"}, scan);
+    osp::sysinfo::checkStartupCoverage(
+        denied, noFiles, osp::sysinfo::StartupScan{false, 0, "拒绝访问"}, scan
+    );
     const osp::sysinfo::Check* services = findCheck(denied, "startupServices");
     REQUIRE(services != nullptr);
     CHECK_FALSE(services->evaluated);

@@ -123,6 +123,19 @@
 
 ### Added
 
+- **启动项_文件（SC 的 `Osstartrun_Path`）补成真正的体检项**：以前只把条目收进
+  `startupItems`，报告里没有对应的 Check —— 界面上看不到这一行，等于 SC 的三栏只做了两栏。
+  现在扫全 SC 的落点：`Run` / `RunOnce` / `Policies\Explorer\Run(Once)` 四个键 × 两个 hive
+  × 两个 WOW64 视图，加两个启动文件夹（`Shell Folders` 的 `Startup` 与 `Common Startup`，
+  旧实现只读了当前用户那个、并把 `%ProgramData%` 路径硬拼进来）。
+  结论 `启动项_文件：N 项（注册表 M 项、启动文件夹 K 个，其中 D 项已禁用）`。
+
+  - 已禁用（任务管理器关闭、条目仍在 Run 键里）单独数；`StartupApproved` 首字节 `0x03` 才算禁用，
+    认不出的取值按启用处理 —— 把真在跑的东西报成「已禁用」更糟
+  - 路径定不下来（SYSTEM 身份没有自己的 `Shell Folders`）记成注，不把整项判成「无法判定」；
+    只有权限问题才 `evaluated=false`（客机上 SYSTEM 计划任务实测踩过这条）
+  - 冒烟新增三条读控件文本的断言：结果表必须出现三栏启动项
+
 - **界面上的「一键修复」与「立即处理」（SC 的 Btn_OsRepair / Btn_Execute）**：
   母盘系统页的封装体检补成 SC 的四态面板（初始 / 正在扫描 / 扫描结果 / 修复完成），
   几何与文案逐条照 DFM 与 `[Scandata]`：`Lab_Scanning`「正在扫描,请稍候...」、
