@@ -138,7 +138,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | ScDeploy（主程序） | `osptd.exe` + `core/deploy` + `deploy/progress_ui.cpp`；三段文案 / 分辨率 / 重启策略见 §11.15 | ✅ |
 | ScTasks（任务执行） | `core/runplan`（1041 行）+ 5 阶段脚本 + `osptd --register` | ✅ |
 | ScProcessBar / ScColourPb / Scpicm / TrueTrans | `core/presentation/` 四模块：版面、配色、窗口样式各自决定（§11.16） | ✅ 同一 exe 四种渲染，不拆成 4 个进程 |
-| ScDeployBG | `presentation.background` + `backgroundFile` | ✅ |
+| ScDeployBG | 页面级背景图层（所有模块共用）+ 按 `oem::classifyBrand` 选品牌子目录（§11.17） | ✅ |
 | ScRestart | `state.json` 账本 + `--resume` + `--allow-reboot` | ✅ 实测重启后续跑（§11.14） |
 | ScClosebox | — | ⛔ 不实现：把用户挡在系统之外，宪章 §7 不收 |
 | ScSkipWLAN | 应答文件 `<HideWirelessSetupInOOBE>true` | ✅ |
@@ -1557,3 +1557,74 @@ Aero 是带高光的细条、文字压在中部；多彩是红橙渐变的粗条
 模块版面落点差得开（四格 vs 图片、多彩 vs Aero）。这里刻意只用 `abs(差) > 0.05`
 而不断言谁高谁低：最花的那一行会随屏幕尺寸漂，方向性断言在换分辨率时会变成假失败
 （1024x768 与 1718x918 实测出现过翻转）。
+
+### 11.17 ScDeployBG：背景是独立的图层，不是某个模块的私产
+
+之前这一行是 🟡「host/ui 部署背景」：配置里有 `background` / `backgroundImage`，
+但**只有 image 模块会铺**，grid / trueTrans / colorBar 三个模块开头就写着
+`(void)background;` —— 选了背景图也没人看。而 SC 那边 `ScDeployBG.exe` 是
+**独立的一个进程**，在所有进度界面底下铺背景，和用哪个进度模块无关。
+
+拿 FUNO.exe（= ScDeployBG，Delphi/VCL，`TWICImage` + `uSMBIOS` + `Timer`）对了一遍，
+它的三件事：读 SMBIOS 判品牌、按品牌选图、多图按 Timer 轮换。
+
+#### 品牌串表（硬编码在 ScDeployBG 里，48 条，逐条抄下来）
+
+```
+Unknown / HUAWEI / Timi / Apple / Apple Inc. / Microsoft Corporation / surface /
+Microsoft / Alienware / LENOVO / LEGEND / Lenovo / Acer / HASEE / HASEE Computer /
+Hasee Computer Co.,Ltd. / Hasee / Terrans Force / Haier / Sony / thtf / Thtf /
+VmWare / VMware, Inc. / innotek GmbH / VirtualBox / Asus / ASUSTeK COMPUTER INC. /
+Dell Inc. / Dell / HP / Hewlett-Packard / BenQ / Gigabyte /
+Gigabyte Technology Co., Ltd. / MSI / Micro-Star International Co., Ltd. / Foxconn /
+INTEL / SAMSUNG / SAMSUNG ELECTRONICS CO., LTD. / Samsung / Onda /
+Onda Technology Corporation / TOSHIBA / Toshiba / Gateway / eMachines
+```
+
+`core/oem` 现在把这张表原样搬成 `brandRules()`（36 条规则、48 条串，同一品牌的
+多个别名归到同一个键），`classifyBrand(bios)` 先看 Manufacturer，认不出再退到
+ProductName / Version —— 有些机器 Manufacturer 是 `To Be Filled By O.E.M.`，
+品牌只出现在型号里。
+
+#### 两个改法
+
+| 问题 | 改法 |
+|---|---|
+| 背景只有 image 模块铺 | 背景改成**页面级图层**：`paint()` 先铺背景，再把 `scene.hasBackground 交给模块；模块据此跳过自己的全屏实底 |
+| 多图模式不认品牌 | `loadImages()` 多图时先找 `<目录>\<品牌>\`，没有该目录再退回目录本身；命中的品牌打进 `--preview-presentation` 的输出 |
+
+压暗也不能用 `FillRect`：GDI 没有 alpha，一块实心暗带会把图整片盖成纯色，观感上和
+「没有背景」一样。改成造一张 1×N 的 32 位 DIB、逐行写 alpha，再用 `AlphaBlend`
+（msimg32，Win2000 起系统自带）横拉到整幅 —— 上半屏原图可见，越往下越暗。
+
+#### 实测（2026-12-06 21:3x，Win10 22H2 x64 客机）
+
+素材：`C:\osp\bg\red.bmp`（红）、`blue.bmp`（蓝）、`C:\osp\bg\vmware\green.bmp`（绿）。
+客机 BIOS 厂商是 `VMware, Inc.` —— 正好落在表里。
+
+```
+grid + multi（目录 C:\osp\bg）   背景品牌：vmware     顶部像素 (40,180,80) ← 绿图
+grid + single（red.bmp）         背景品牌：unknown    顶部像素 (200,40,40) ← 红图
+trueTrans + single（red.bmp）    背景品牌：unknown    顶部像素 (200,40,40)
+colorBar + single（red.bmp）     背景品牌：unknown    顶部像素 (200,40,40)
+```
+
+第一行是关键：目录里同时有红、蓝和 `vmware\green.bmp`，程序挑了绿的那张，
+并把品牌打进输出 —— 品牌子目录真的生效。后三行证明三个原本完全忽略背景的模块
+现在都铺上了图。
+
+同一张图的纵向取样（grid + multi，x=860）：
+
+```
+y=20 (40,180,80)  y=300 (40,180,80)  y=700 (41,128,78)  y=850 (26,62,49)
+```
+
+上沿是原图，越往下越暗 —— AlphaBlend 的渐变遮罩按预期工作，不是一块实心暗带。
+
+#### 单测（`tests/unit/test_deploy_background.cpp`，5 例）
+
+- 48 条串一条不少、brand 键全小写
+- 同一品牌的多个别名归到同一个键（LENOVO/LEGEND/Lenovo → lenovo；VMware, Inc./VmWare → vmware）
+- 认不出的厂商回 `unknown`，大小写不影响判定
+- 厂商认不出时退到型号/版本（`To Be Filled By O.E.M.` + `LENOVO ThinkCentre` → lenovo）
+- 有背景时模块不许再铺满屏实底：上半屏必须还是背景色、下半屏必须已经压暗

@@ -9,6 +9,15 @@
 
 ### Added
 
+- **ScDeployBG 的等价实现：背景改成页面级图层 + 按 OEM 品牌选部署图**：
+  原来只有 image 模块铺背景，grid/trueTrans/colorBar 三条直接忽略 —— 选了图也没人看。
+  现在 `paint()` 先铺背景再交给模块，模块按 `scene.hasBackground` 跳过自己的全屏实底；
+  多图模式先找 `<目录>\<品牌>\` 再退回目录本身，品牌判定照搬 ScDeployBG 里那张
+  48 条 OEM 串表（`core/oem::classifyBrand`）。压暗改用 1×N 的 32 位 DIB + `AlphaBlend`
+  （msimg32，Win2000 起自带）：`FillRect` 没有 alpha，实心暗带会把图整片盖成纯色。
+  实机：`vmware\green.bmp` 被挑中（品牌输出 vmware），三个原本忽略背景的模块顶部像素
+  都变成了图片色；新增 5 例单测。
+
 - **四个部署呈现模块真的拆开（对标 ScProcessBar / ScColourPb / Scpicm / TrueTrans）**：
   之前 `presentation.module` 的四取值共用一套布局、只换进度条画法，等于一个模块。
   现在 `core/presentation/` 下是接口 + 四个实现，各自决定版面（进度区 110px/20px/56px/6px、
