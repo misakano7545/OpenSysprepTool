@@ -7,7 +7,9 @@
 // 单一事实来源的好处是：验收脚本查过的产物，就是运行时真正执行的东西。
 
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/config.hpp"
@@ -40,6 +42,9 @@ struct Task
 struct Phase
 {
     std::string id; // preinstall / install / postinstall / logon / desktop
+    // 这一阶段跑完要重启（SC 用 ScRestart.exe 干这件事），重启后靠 state.json 续跑。
+    // 只在计划文件里显式写了 restartAfter 才成立，不由界面开关控制。
+    bool restartAfter = false;
     std::string label;
     std::string script;
     int taskCount = 0;
@@ -163,6 +168,14 @@ struct Options
     bool stopOnError = true; // 失败即中止后续任务与阶段
     std::string logPath;     // 为空则不落盘（日志仍走 sink 与返回值）
     Sink* sink = nullptr;
+    // ---- 断点续跑（ScRestart 的等价物） ----
+    // 账本默认落在 <计划目录>\state.json。persistState=false 时完全不碰盘，
+    // 保证「手工跑一次」不会给下次留下半截状态。
+    bool persistState = false;
+    std::string statePath; // 空 = statePathFor(plan.directory)
+    // 阶段跑完要求重启时调这个。为空 = 只把 rebootRequested 记进结果，不真重启
+    // （单测与 CI 都走这条路，谁也不会把自己重启掉）。
+    std::function<bool(std::string& error)> reboot;
 };
 
 struct RunResult
@@ -171,6 +184,11 @@ struct RunResult
     std::string error;
     int totalTasks = 0;
     int executedTasks = 0;
+    int skippedTasks = 0;         // 上一轮已完成、本次跳过的任务数（resumed 才有）
+    bool resumed = false;         // 是否从 state.json 接过断点
+    bool rebootRequested = false; // 有阶段要求重启，且后面还有事要做
+    std::string statePath;
+    std::string stateStatus; // running / done
     int failedTasks = 0;
     std::string abortedAtPhase;
     int abortedAtIndex = 0;
@@ -180,6 +198,33 @@ struct RunResult
     std::vector<std::string> rollbackRecord;
     std::uint64_t elapsedMs = 0;
 };
+
+// ---------------------------------------------------------------- 状态账本
+//
+// SC 把「部署到哪一步了」交给 ScTasks 自己记，重启后 ScRestart 拉起来接着干。
+// 我们等价做一份最小的账本：每个完成的任务记一个 "phase#index"，重启后跳过它们。
+// 只记「已完成」，不记「做了一半」—— 任务粒度的原子性就是这个文件的全部语义。
+struct Ledger
+{
+    int version = 1;
+    std::string status = "running"; // running / done
+    std::string updatedAt;          // 本机时间，给人看的
+    std::vector<std::string> completed;
+    // 正在重启途中（阶段 restartAfter 已排重启）：下次登录要先跑剩下的
+    bool rebootPending = false;
+
+    bool has(const std::string& phase, int index) const;
+    void mark(const std::string& phase, int index);
+    int count() const
+    {
+        return static_cast<int>(completed.size());
+    }
+};
+
+std::string statePathFor(const std::string& planDirectory);
+bool loadLedger(const std::string& utf8Path, Ledger& out, std::string& error);
+bool saveLedger(const std::string& utf8Path, const Ledger& ledger, std::string& error);
+std::string ledgerToJson(const Ledger& ledger);
 
 RunResult execute(const Plan& plan, const Options& options);
 

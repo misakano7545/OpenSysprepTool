@@ -1242,3 +1242,97 @@ RESULT: OK
   真正的证据是落在盘上的 `sp9-run.txt` 与 `sp9.run.json`。
 - 探针别用 `vmrun ... cmd.exe /c "exit 7"` 这种拆开的写法：`vmrun` 会把参数拆错，
   一律把 `/c <整条命令>` 包成一个参数。
+
+### 11.13 工序 12 逐件对照：SC 铺的是整套组件，我们要铺的是哪几件
+
+§11.6 做的是「铺下去、跑得起来」。这一节把 SC 那套组件逐个摆开，交代每一件的去向：
+等价实现、被 OOBE 选项覆盖、还是**明知是捆绑件而不做**。
+
+#### SC 的部署组件全集（证据来自落地文件 diff 与资源清单）
+
+| SC 组件 | 落地位置 | 干什么 | 我们 |
+|---|---|---|---|
+| `ScDeploy.exe` | `System32` | 部署主程序（界面 + 流程） | `osptd.exe` + `deploy/progress_ui.cpp` |
+| `ScDeployWorker.exe` | `System32` | 部署工作线程 | 并入 `osptd`（单进程，sink 汇报进度） |
+| `ScTasks.exe` | `System32` | 阶段任务执行 + `/Reg` `/Logon` 两处钩子 | `runplan.json` + `osptd --register` + `osp-deploy.cmd` |
+| `ScProcessBar.exe` / `ScColourPb.exe` / `Scpicm.exe` | `System32` | 四种进度条皮肤 | `presentation.module` 四选一（grid/trueTrans/colorBar/image），同一 exe 内切换 |
+| `ScDeployBG.exe` | `System32` | 部署背景图 | `presentation.background` + `backgroundImage` |
+| `ScRestart.exe` | `System32` | 阶段间重启，重启后继续 | `state.json` 账本 + `--resume` + `--allow-reboot`（§11.13.2） |
+| `ScClosebox.exe` | `System32` | 部署时压掉「关闭系统」弹框 | **不做**：那是把用户挡在系统外面，属防卸载类体验，宪章 §7 不收 |
+| `ScSkipWLAN.exe` | `System32` | 跳过无线设置页 | 已由应答文件覆盖（`<HideWirelessSetupInOOBE>true`） |
+| `Scchs.sc` | `AppPatch` | 中文界面语言包 | 界面字符串编译进 exe（`host/ui`），不铺外部语言包 |
+| `AppAssociations.dll` | `AppPatch` | 把文件关联重置成厂商预设 | **不做**：改用户的默认程序属流氓行为（宪章 §7） |
+| `AppStartLayout.dll` | `AppPatch` | 把开始菜单布局重置成厂商预设 | **不做**：同上，且会带捆绑磁贴 |
+| `Dcinst.exe` | `AppPatch` | 见下 | **不做** |
+| `Mbinst.exe` | `AppPatch` | 见下 | **不做** |
+
+#### `Dcinst.exe` / `Mbinst.exe` 是什么（之前一直标「未逆向」）
+
+两者都是 UPX 压过的 32 位 GUI 程序、带 Authenticode 签名、89–90 个资源（位图/图标/光标/
+对话框），导入表只有 UPX 桩的四个函数。真正的身份在 `VS_VERSION_INFO` 里：
+
+```
+Dcinst.exe（1,233,704 B，sha256 f5947a30…a6a1f8e）
+  CompanyName      SysCeo.com
+  FileDescription  驱动总裁在线安装程序
+  FileVersion      1.7.0.0
+  LegalCopyright   Copyright © 江门市易云网络有限公司 All Rights Reserved.
+
+Mbinst.exe（1,212,016 B，sha256 c76dd0bc…715f7b23）
+  CompanyName      SysCeo.com
+  FileDescription  软件魔盒在线安装程序
+  FileVersion      2.0.0.0
+  LegalCopyright   Copyright (C) 2012-2022 Jiangmen Eyun Network Co.,Ltd.
+```
+
+**它们是捆绑的在线安装器**，不是部署运行时的一部分：`Dcinst` 装「驱动总裁」、`Mbinst` 装
+「软件魔盒」。SC 把这两个挂在 AppPatch 下、由部署链在目标机上拉起来，本质就是静默装软件。
+
+结论：按宪章 §7 第 2 项（静默装软件/扩展）**不实现**，也不留接口。工序 12 的产物里
+不该出现任何「在线安装器」这种东西 —— 这也是我们的 8 个文件里没有它们的直接原因。
+
+#### 11.13.1 `ScTasks.exe /Reg` 的等价物：登录时登记
+
+SC 在 specialize 阶段调 `ScTasks.exe /Reg`，把部署期任务登记进系统；我们的等价物是
+unattend 里多出来的这一条（`if exist` 保护，盘上没有组件时静默跳过）：
+
+```xml
+<Path>cmd /c if exist "%SystemRoot%\System32\osp\osptd.exe" "%SystemRoot%\System32\osp\osptd.exe" --register</Path>
+```
+
+`osptd --register` 做的事：
+
+```
+schtasks /create /tn "OpenSysprepDeploy" /tr "...\System32\osp\osp-deploy.cmd"
+                    /sc onlogon /ru SYSTEM /rl HIGHEST /f
+schtasks /query  /tn "OpenSysprepDeploy" /fo LIST     ← 建完立刻核实
+```
+
+- **为什么是 SYSTEM**：specialize 阶段没有任何用户会话，登记不了「当前用户」的任务。
+  代价是 SYSTEM 没有交互桌面，所以这条路径只跑任务、不画进度页；有界面的那条走
+  `FirstLogonCommands`（首次登录，用户在、桌面也在）。两个入口共用同一个启动器。
+- **为什么要核实**：计划任务建完可能被策略立刻清掉，只看 `/create` 的退出码看不出来。
+- **为什么跑完要撤**（`--unregister`）：只在「全部完成」（退出码 0）时删任务；
+  要求重启（3）与失败（1）都留着，下次登录再试。
+
+#### 11.13.2 `ScRestart.exe` 的等价物：账本 + 续跑
+
+账本落在 `<计划目录>\state.json`，任务粒度，只记「已完成」：
+
+```json
+{ "version": 1, "status": "running", "updatedAt": "2026-12-06 16:20:11",
+  "rebootPending": true, "completed": ["preinstall#1", "preinstall#2", "install#3"] }
+```
+
+- 每跑成一个任务就落一次账（先写 `.tmp` 再改名：断电时宁可丢一次进度，也不留半截 JSON）
+- 阶段在计划里标了 `restartAfter` 就走「排重启」分支：账本置 `rebootPending`，退出码 3
+- 重启后的那次登录由计划任务拉起启动器，`--resume` 跳过账本里已有的任务，从下一阶段继续
+- 全部完成时账本置 `done`，启动器随后 `--unregister`，登录任务删除
+- 账本读不出来（坏 JSON）**直接报错停下**：猜不出「做到哪了」时继续跑，比停下来更危险
+- 互斥量 `Global\OpenSysprepDeployRun`：两个入口同时被拉起时，后来的那个直接退出 0
+
+单测覆盖（`tests/unit/test_deploy_resume.cpp`，7 例）：账本往返、重复标记不翻倍、
+坏账本报错、跑完再跑全跳过、手工造「做了一半」的账本续跑、restartAfter 排重启 +
+续跑清 `rebootPending`、重启失败不报成功、`persistState=false` 时完全不碰 state.json。
+
+> 实机验证记录见 §11.14。

@@ -474,6 +474,17 @@ GenResult generate(const osp::config::Config& cfg)
             commands.push_back("net user Administrator /active:yes");
         }
 
+        // 登记部署入口（SC 的 ScTasks.exe /Reg）：让「部署中途重启」这件事能被接上。
+        // 只写一条 shell 条件表达式，盘上没有组件时静默跳过，与 FirstLogonCommands 同款保护。
+        // 顺序放在任务之前：任务失败时登录任务还在，下次登录会重试整段。
+        if (cfg.deploy.installRuntime)
+        {
+            commands.push_back(
+                "cmd /c if exist \"%" + std::string("SystemRoot") + "%\\System32\\osp\\osptd.exe\" \"%" +
+                std::string("SystemRoot") + "%\\System32\\osp\\osptd.exe\" --register"
+            );
+        }
+
         for (const auto& task : cfg.runPlan)
         {
             if (task.phase == "postinstall")

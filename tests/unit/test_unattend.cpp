@@ -597,8 +597,10 @@ TEST_CASE("logon phase tasks land in FirstLogonCommands, not LogonCommands")
     CHECK(logonCommands == 1); // 只有 desktop 那条
 }
 
-TEST_CASE("run synchronous commands are emitted for the postinstall phase only")
+TEST_CASE("run synchronous commands cover postinstall tasks and the deploy registration")
 {
+    // specialize 里现在是两类：postinstall 任务 + 部署入口登记（ScTasks.exe /Reg 的等价物）。
+    // 登记这一条是给「部署中途重启」用的：目标机重启后靠它把部署接上。
     const auto generated = osp::unattend::generate(sampleConfig());
     REQUIRE(generated.ok);
     pugi::xml_document doc = parseOk(generated.xml);
@@ -607,13 +609,31 @@ TEST_CASE("run synchronous commands are emitted for the postinstall phase only")
         settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Deployment");
     REQUIRE(component);
 
-    int count = 0;
+    std::vector<std::string> paths;
     for (pugi::xml_node command : component.child("RunSynchronous").children("RunSynchronousCommand"))
     {
-        ++count;
-        CHECK(std::string(command.child("Path").text().as_string()) == "C:\\drivers\\setup.exe /quiet");
+        paths.emplace_back(command.child("Path").text().as_string());
     }
-    CHECK(count == 1);
+    REQUIRE(paths.size() == 2);
+    CHECK(paths[0].find("osptd.exe") != std::string::npos);
+    CHECK(paths[0].find("--register") != std::string::npos);
+    // 条件表达式保护：盘上没有组件时静默跳过，不在 OOBE 里弹「找不到文件」
+    CHECK(paths[0].find("if exist") != std::string::npos);
+    CHECK(paths[1] == "C:\\drivers\\setup.exe /quiet");
+
+    // 关掉 installRuntime 时这条必须消失
+    osp::config::Config off = sampleConfig();
+    off.deploy.installRuntime = false;
+    const auto offGenerated = osp::unattend::generate(off);
+    REQUIRE(offGenerated.ok);
+    pugi::xml_document offDoc = parseOk(offGenerated.xml);
+    pugi::xml_node offComponent =
+        settingsFor(offDoc.child("unattend"), "specialize", "Microsoft-Windows-Deployment");
+    REQUIRE(offComponent);
+    for (pugi::xml_node command : offComponent.child("RunSynchronous").children("RunSynchronousCommand"))
+    {
+        CHECK(std::string(command.child("Path").text().as_string()).find("--register") == std::string::npos);
+    }
 }
 
 TEST_CASE("启用内置 Administrator 落在 specialize RunSynchronous，而不是封装前")
@@ -637,10 +657,11 @@ TEST_CASE("启用内置 Administrator 落在 specialize RunSynchronous，而不�
     {
         paths.emplace_back(command.child("Path").text().as_string());
     }
-    REQUIRE(paths.size() == 2); // Administrator 指令 + postinstall 那条
-    // 先启用账户，再跑部署任务（Order 从 1 递增，管理员指令排在前面）
+    REQUIRE(paths.size() == 3); // Administrator 指令 + 部署登记 + postinstall 那条
+    // 先启用账户，再登记部署入口，最后跑部署任务（Order 从 1 递增）
     CHECK(paths[0] == "net user Administrator /active:yes");
-    CHECK(paths[1] == "C:\\drivers\\setup.exe /quiet");
+    CHECK(paths[1].find("--register") != std::string::npos);
+    CHECK(paths[2] == "C:\\drivers\\setup.exe /quiet");
 
     // 反过来：不勾选时一条都不能有
     osp::config::Config off = sampleConfig();

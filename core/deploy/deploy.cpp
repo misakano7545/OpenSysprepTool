@@ -303,6 +303,7 @@ Plan load(const std::string& utf8Directory)
         Phase phase;
         phase.id = item.value("phase", std::string{});
         phase.label = item.value("label", std::string{});
+        phase.restartAfter = item.value("restartAfter", false);
         phase.script = item.value("script", std::string{});
 
         if (item.contains("tasks") && item["tasks"].is_array())
@@ -352,6 +353,155 @@ Plan load(const std::string& utf8Directory)
 
     plan.ok = true;
     return plan;
+}
+
+// ---------------------------------------------------------------- 状态账本
+
+namespace {
+
+std::string nowText()
+{
+    SYSTEMTIME st = {};
+    GetLocalTime(&st);
+    char buffer[32] = {};
+    std::snprintf(
+        buffer,
+        sizeof(buffer),
+        "%04u-%02u-%02u %02u:%02u:%02u",
+        st.wYear,
+        st.wMonth,
+        st.wDay,
+        st.wHour,
+        st.wMinute,
+        st.wSecond
+    );
+    return std::string(buffer);
+}
+
+std::string completionKey(const std::string& phase, int index)
+{
+    return phase + "#" + std::to_string(index);
+}
+
+} // namespace
+
+bool Ledger::has(const std::string& phase, int index) const
+{
+    const std::string key = completionKey(phase, index);
+    return std::find(completed.begin(), completed.end(), key) != completed.end();
+}
+
+void Ledger::mark(const std::string& phase, int index)
+{
+    const std::string key = completionKey(phase, index);
+    if (!has(phase, index))
+    {
+        completed.push_back(key);
+    }
+}
+
+std::string statePathFor(const std::string& planDirectory)
+{
+    if (planDirectory.empty())
+    {
+        return std::string();
+    }
+    return planDirectory + "\\state.json";
+}
+
+std::string ledgerToJson(const Ledger& ledger)
+{
+    using nlohmann::json;
+    json root;
+    root["version"] = ledger.version;
+    root["status"] = ledger.status;
+    root["updatedAt"] = ledger.updatedAt;
+    root["rebootPending"] = ledger.rebootPending;
+    root["completed"] = ledger.completed;
+    return root.dump(2) + "\n";
+}
+
+bool loadLedger(const std::string& utf8Path, Ledger& out, std::string& error)
+{
+    error.clear();
+    out = Ledger{};
+    if (utf8Path.empty())
+    {
+        error = "状态账本路径为空";
+        return false;
+    }
+    const std::filesystem::path path = osp::win7::pathFromUtf8(utf8Path);
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+    {
+        // 没有账本是正常起点（首次部署），不算错误
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    nlohmann::json root;
+    try
+    {
+        root = nlohmann::json::parse(text);
+    }
+    catch (const nlohmann::json::exception& exc)
+    {
+        error = std::string("state.json 不是合法 JSON：") + exc.what();
+        return false;
+    }
+    out.version = root.value("version", 1);
+    out.status = root.value("status", std::string("running"));
+    out.updatedAt = root.value("updatedAt", std::string{});
+    out.rebootPending = root.value("rebootPending", false);
+    out.completed.clear();
+    if (root.contains("completed") && root["completed"].is_array())
+    {
+        for (const auto& item : root["completed"])
+        {
+            if (item.is_string())
+            {
+                out.completed.push_back(item.get<std::string>());
+            }
+        }
+    }
+    return true;
+}
+
+bool saveLedger(const std::string& utf8Path, const Ledger& ledger, std::string& error)
+{
+    error.clear();
+    if (utf8Path.empty())
+    {
+        error = "状态账本路径为空";
+        return false;
+    }
+    const std::filesystem::path path = osp::win7::pathFromUtf8(utf8Path);
+    // 先写临时文件再改名：断电或重启落在中间时，宁可丢一次进度也不要留半截 JSON
+    const std::filesystem::path temp = path.string() + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out)
+        {
+            error = "写不了临时账本：" + toUtf8(temp);
+            return false;
+        }
+        const std::string text = ledgerToJson(ledger);
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!out)
+        {
+            error = "账本写入失败：" + toUtf8(temp);
+            return false;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (ec)
+    {
+        std::filesystem::remove(temp, ec);
+        error = "账本改名失败：" + toUtf8(path) + "（" + ec.message() + "）";
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------- 描述
@@ -521,7 +671,53 @@ RunResult execute(const Plan& plan, const Options& options)
         " 个，失败即停：" + (options.stopOnError ? "是" : "否")
     );
 
+    // ---- 断点续跑的起点 ----
+    // 账本坏了就报错停下：猜不出「做到哪」时继续跑，比停下来更危险。
+    Ledger ledger;
+    ledger.updatedAt = nowText();
+    const std::string statePath =
+        options.statePath.empty() ? statePathFor(plan.directory) : options.statePath;
+    result.statePath = options.persistState ? statePath : std::string();
+    if (options.persistState)
+    {
+        std::string ledgerError;
+        if (loadLedger(statePath, ledger, ledgerError))
+        {
+            result.resumed = ledger.count() > 0;
+            osp::log::info(
+                "读到状态账本：" + statePath + "，已完成 " + std::to_string(ledger.count()) +
+                " 个任务，状态 " + ledger.status
+            );
+        }
+        else if (!ledgerError.empty())
+        {
+            result.error = ledgerError;
+            if (!options.logPath.empty())
+            {
+                osp::log::error(ledgerError);
+                osp::log::close();
+            }
+            return result;
+        }
+        ledger.rebootPending = false;
+
+        // 上一轮已经跑完：不重复执行，也不假装这次做了事
+        if (ledger.status == "done" && ledger.count() >= plan.taskCount)
+        {
+            result.skippedTasks = plan.taskCount;
+            result.stateStatus = "done";
+            result.ok = true;
+            osp::log::info("状态账本显示部署已完成，跳过全部任务");
+            if (!options.logPath.empty())
+            {
+                osp::log::close();
+            }
+            return result;
+        }
+    }
+
     bool aborted = false;
+    bool rebootRequested = false;
     int phaseOrdinal = 0;
 
     for (const Phase& phase : plan.phases)
@@ -544,15 +740,27 @@ RunResult execute(const Plan& plan, const Options& options)
         int okCount = 0;
         int failedCount = 0;
         int ordinal = 0;
+        // 本阶段这次真的执行了几个任务（跳过的已完成任务不算）
+        int executedInPhase = 0;
 
         for (const Task& task : phase.tasks)
         {
             ++ordinal;
+
+            // 断点续跑：上一轮已经做完的任务直接跳过，但不计入「本次执行」
+            if (options.persistState && ledger.has(phase.id, task.index))
+            {
+                ++result.skippedTasks;
+                ++okCount;
+                continue;
+            }
+
             if (options.sink != nullptr)
             {
                 options.sink->taskStart(phase, task, ordinal, phase.taskCount);
             }
 
+            ++executedInPhase;
             const TaskOutcome outcome = runTask(phase, task);
             result.outcomes.push_back(outcome);
             result.executedTasks += 1;
@@ -582,6 +790,18 @@ RunResult execute(const Plan& plan, const Options& options)
             if (outcome.ok)
             {
                 ++okCount;
+                if (options.persistState)
+                {
+                    // 粒度是「任务完成」：只有跑成功的任务才记账，失败的不记，
+                    // 这样下次登录会重试它，而不是把它当成已完成。
+                    ledger.mark(phase.id, task.index);
+                    ledger.updatedAt = nowText();
+                    std::string saveError;
+                    if (!saveLedger(statePath, ledger, saveError))
+                    {
+                        osp::log::warn("状态账本写不进去：" + saveError);
+                    }
+                }
             }
             else
             {
@@ -609,6 +829,40 @@ RunResult execute(const Plan& plan, const Options& options)
             "阶段结束：" + phase.id + " 成功 " + std::to_string(okCount) + " 个，失败 " +
             std::to_string(failedCount) + " 个"
         );
+
+        // 只有「这次真的干活了」才排重启：续跑时整段跳过的阶段不该把机器再重启一次
+        const bool morePhasesLeft = phaseOrdinal < static_cast<int>(plan.phases.size());
+        if (!aborted && failedCount == 0 && executedInPhase > 0 && phase.restartAfter && morePhasesLeft)
+        {
+            // SC 用 ScRestart.exe 在阶段之间重启；我们记住断点，交给下次登录续跑
+            if (options.persistState)
+            {
+                ledger.status = "running";
+                ledger.rebootPending = true;
+                ledger.updatedAt = nowText();
+                std::string saveError;
+                if (!saveLedger(statePath, ledger, saveError))
+                {
+                    result.error = "状态账本写不进去，无法安全重启：" + saveError;
+                    result.failedTasks += 1;
+                    aborted = true;
+                    break;
+                }
+            }
+            rebootRequested = true;
+            osp::log::info("阶段 " + phase.id + " 标记了 restartAfter：安排重启，重启后从断点继续");
+            if (options.reboot)
+            {
+                std::string rebootError;
+                if (!options.reboot(rebootError))
+                {
+                    result.error = "重启失败：" + rebootError;
+                    result.failedTasks += 1;
+                    aborted = true;
+                }
+            }
+            break;
+        }
     }
 
     if (aborted)
@@ -633,7 +887,25 @@ RunResult execute(const Plan& plan, const Options& options)
     }
 
     result.elapsedMs = win7::tickCountMs() - startedAt;
-    result.ok = (result.failedTasks == 0);
+    result.rebootRequested = rebootRequested;
+    result.ok = (result.failedTasks == 0) && !rebootRequested;
+
+    if (options.persistState)
+    {
+        if (result.ok)
+        {
+            ledger.status = "done";
+            ledger.rebootPending = false;
+        }
+        ledger.updatedAt = nowText();
+        result.stateStatus = ledger.status;
+        std::string saveError;
+        if (!saveLedger(statePath, ledger, saveError))
+        {
+            // 账本写不进去只降级成告警：任务结果本身已经有日志与报告
+            osp::log::warn("状态账本写不进去：" + saveError);
+        }
+    }
 
     osp::log::info(
         "osptd 结束：成功 " + std::to_string(result.executedTasks - result.failedTasks) + " 个，失败 " +
@@ -661,6 +933,11 @@ std::string toJson(const RunResult& result)
     root["abortedAtPhase"] = result.abortedAtPhase;
     root["abortedAtIndex"] = result.abortedAtIndex;
     root["elapsedMs"] = result.elapsedMs;
+    root["skippedTasks"] = result.skippedTasks;
+    root["resumed"] = result.resumed;
+    root["rebootRequested"] = result.rebootRequested;
+    root["statePath"] = result.statePath;
+    root["stateStatus"] = result.stateStatus;
 
     json outcomes = json::array();
     for (const TaskOutcome& outcome : result.outcomes)

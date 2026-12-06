@@ -238,6 +238,10 @@ std::string launcherScript(const std::string& planDir)
     //   钩子在**通用化之前**就写进应答文件了，而组件是工序 12 才铺的。
     //   一旦封装在工序 8 之后失败，盘上就没有这些文件，而钩子还在。
     //   直接调 osptd 会让目标机首次登录时弹「找不到文件」；包一层脚本就能静默跳过。
+    //
+    // 为什么带 --resume：这个启动器有两个调用者 —— 首次登录的 FirstLogonCommands，
+    // 以及 specialize 阶段登记的「登录时以 SYSTEM 运行」计划任务。目标机在部署中途重启时，
+    // 后来那一次要从 state.json 的断点接着跑，而不是把已装好的东西再装一遍。
     std::string script;
     script += "@echo off\r\n";
     script += "rem OpenSysprepTool 部署运行时启动器（工序 12 铺设）\r\n";
@@ -246,9 +250,12 @@ std::string launcherScript(const std::string& planDir)
     script += "set OSPPLAN=" + planDir + "\r\n";
     script += "if not exist \"%OSPD%\" exit /b 0\r\n";
     script += "if not exist \"%OSPPLAN%\\runplan.json\" exit /b 0\r\n";
-    script += "\"%OSPD%\" --plan \"%OSPPLAN%\" --log \"%OSPPLAN%\\deploy.log\" "
-              "--report \"%OSPPLAN%\\deploy-report.json\"\r\n";
-    script += "exit /b %errorlevel%\r\n";
+    script += "\"%OSPD%\" --plan \"%OSPPLAN%\" --resume --allow-reboot "
+              "--log \"%OSPPLAN%\\deploy.log\" --report \"%OSPPLAN%\\deploy-report.json\"\r\n";
+    script += "set OSPRC=%errorlevel%\r\n";
+    // 只有「全部完成」才撤掉登录任务：要求重启（3）和失败（1）都要留着下次再来
+    script += "if \"%OSPRC%\"==\"0\" \"%OSPD%\" --unregister --plan \"%OSPPLAN%\"\r\n";
+    script += "exit /b %OSPRC%\r\n";
     return script;
 }
 

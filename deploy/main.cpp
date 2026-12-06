@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/deploy.hpp"
+#include "core/deploy_register.hpp"
 #include "core/runplan.hpp"
 #include "core/version.hpp"
 #include "core/win7.hpp"
@@ -47,6 +48,11 @@ void printUsage()
     std::printf("  osptd --preview-presentation --plan <run/> [--seconds <n>]\n");
     std::printf("                                             只画部署进度页，不执行任何任务（验收/演示用）\n"
     );
+    std::printf("  osptd --plan <run/> --resume               断点续跑：跳过 state.json 里已完成的任务\n");
+    std::printf("  osptd --plan <run/> --allow-reboot         阶段标记 restartAfter 时真的重启本机\n");
+    std::printf("  osptd --register [--plan <run/>] [--dry-run]\n");
+    std::printf("                                             登记「登录时以 SYSTEM 运行」的部署入口\n");
+    std::printf("  osptd --unregister [--plan <run/>]         撤销上面的登记（部署跑完后自动调）\n");
     std::printf("  osptd --win7-compat [--json]               Windows 7 兼容自述（供闸门脚本比对）\n");
     std::printf("  osptd --version                            版本与源码地址\n");
 }
@@ -442,6 +448,8 @@ int runDeploy(int argc, char** argv, bool dryRun)
     bool continueOnError = false;
     bool noUi = false;
     bool progressJson = false;
+    bool resume = false;
+    bool allowReboot = false;
 
     // 从 argv[1] 开始解析：入口既可能是 --dry-run，也可能是 --plan <dir>，
     // 后者把目录放在 argv[2]，从 2 起会把目录当成未知选项。
@@ -492,6 +500,16 @@ int runDeploy(int argc, char** argv, bool dryRun)
         {
             dryRun = true;
         }
+        else if (std::strcmp(argv[i], "--resume") == 0)
+        {
+            // 从 <计划目录>\state.json 接着上次做完的地方跑（ScRestart 的等价物）
+            resume = true;
+        }
+        else if (std::strcmp(argv[i], "--allow-reboot") == 0)
+        {
+            // 阶段标记了 restartAfter 时真的重启本机。不带它就只记录、不重启
+            allowReboot = true;
+        }
         else
         {
             std::printf("unknown option: %s\n\n", argv[i]);
@@ -505,6 +523,18 @@ int runDeploy(int argc, char** argv, bool dryRun)
         std::printf("--plan <run/> is required\n\n");
         printUsage();
         return 2;
+    }
+
+    // 同一时刻只允许一个部署实例：首次登录钩子与登录计划任务可能同时被拉起，
+    // 两个实例同时跑会把同一批任务执行两遍。后来的直接退出 0，不报错也不弹窗。
+    if (!dryRun)
+    {
+        const HANDLE singleInstance = ::CreateMutexW(nullptr, FALSE, L"Global\\OpenSysprepDeployRun");
+        if (singleInstance != nullptr && ::GetLastError() == ERROR_ALREADY_EXISTS)
+        {
+            std::printf("另一个部署实例正在运行，本次直接退出\n");
+            return 0;
+        }
     }
 
     const osp::deploy::Plan plan = osp::deploy::load(planDir);
@@ -678,6 +708,50 @@ int runDeploy(int argc, char** argv, bool dryRun)
     options.stopOnError = !continueOnError;
     options.logPath = logPath != nullptr ? std::string(logPath) : std::string();
     options.sink = sink;
+    options.persistState = resume;
+    if (allowReboot)
+    {
+        options.reboot = [](std::string& error) -> bool {
+            // 提权进程默认没有 SE_SHUTDOWN_NAME，得自己打开；否则 InitiateSystemShutdownEx
+            // 直接返回 1300。这一条只在 --allow-reboot 时走到。
+            HANDLE token = nullptr;
+            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token) == 0)
+            {
+                error = "OpenProcessToken 失败，GetLastError=" + std::to_string(::GetLastError());
+                return false;
+            }
+            LUID luid = {};
+            if (::LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &luid) == 0)
+            {
+                error = "LookupPrivilegeValue(SE_SHUTDOWN_NAME) 失败，GetLastError=" +
+                    std::to_string(::GetLastError());
+                ::CloseHandle(token);
+                return false;
+            }
+            TOKEN_PRIVILEGES privileges = {};
+            privileges.PrivilegeCount = 1;
+            privileges.Privileges[0].Luid = luid;
+            privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            ::AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), nullptr, nullptr);
+            const DWORD adjustError = ::GetLastError();
+            ::CloseHandle(token);
+            if (adjustError != ERROR_SUCCESS)
+            {
+                error = "启用关机特权失败，GetLastError=" + std::to_string(adjustError);
+                return false;
+            }
+            const DWORD reason =
+                SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_MAINTENANCE | SHTDN_REASON_FLAG_PLANNED;
+            // 第二个参数是 LPWSTR（非 const），必须给可写缓冲
+            wchar_t shutdownMessage[] = L"OpenSysprepTool 部署：阶段间重启";
+            if (::InitiateSystemShutdownExW(nullptr, shutdownMessage, 5, FALSE, TRUE, reason) == 0)
+            {
+                error = "InitiateSystemShutdownExW 失败，GetLastError=" + std::to_string(::GetLastError());
+                return false;
+            }
+            return true;
+        };
+    }
 
     const osp::deploy::RunResult result = osp::deploy::execute(plan, options);
 
@@ -702,6 +776,18 @@ int runDeploy(int argc, char** argv, bool dryRun)
         return 1;
     }
 
+    // 阶段要求重启：这次没跑完，但也没失败。退出码 3 让启动器知道「别注销登记」。
+    if (result.rebootRequested)
+    {
+        std::printf(
+            "已执行 %d 个任务，跳过 completed 的 %d 个；下一阶段需要重启（state.json 已记断点）\n",
+            result.executedTasks,
+            result.skippedTasks
+        );
+        std::printf("RESULT: REBOOT-PENDING\n");
+        return 3;
+    }
+
     if (!result.ok)
     {
         std::printf(
@@ -724,11 +810,83 @@ int runDeploy(int argc, char** argv, bool dryRun)
     }
 
     std::printf(
-        "执行完成：%d 个任务全部成功（耗时 %llums）\n",
+        "执行完成：%d 个任务全部成功（耗时 %llums）%s\n",
         result.executedTasks,
-        static_cast<unsigned long long>(result.elapsedMs)
+        static_cast<unsigned long long>(result.elapsedMs),
+        result.skippedTasks > 0 ? "，其中续跑跳过上一轮已完成的任务" : ""
     );
+    if (result.resumed)
+    {
+        std::printf("本次是续跑：跳过 %d 个已完成任务\n", result.skippedTasks);
+    }
     std::printf("RESULT: OK\n");
+    return 0;
+}
+
+// 登记 / 撤销部署入口（SC 的 ScTasks.exe /Reg 与把任务删掉的那一步）。
+// 两个模式都只动计划任务，不跑任何部署任务。
+static int runRegisterMode(int argc, char** argv, bool unregister)
+{
+    osp::runtime::RegisterOptions options;
+    bool dryRun = false;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--register") == 0 || std::strcmp(argv[i], "--unregister") == 0)
+        {
+            continue;
+        }
+        if (std::strcmp(argv[i], "--plan") == 0)
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--plan 需要一个目录\n");
+                return 2;
+            }
+            options.planDir = argv[++i];
+        }
+        else if (std::strcmp(argv[i], "--dry-run") == 0)
+        {
+            dryRun = true;
+        }
+        else
+        {
+            std::printf("unknown option: %s\n\n", argv[i]);
+            printUsage();
+            return 2;
+        }
+    }
+
+    options.dryRun = dryRun;
+    if (options.planDir.empty())
+    {
+        options.planDir = osp::runtime::defaultPlanDir();
+    }
+
+    const osp::runtime::RegisterResult result =
+        unregister ? osp::runtime::unregisterLogon(options) : osp::runtime::registerLogon(options);
+
+    std::printf("计划目录: %s\n", options.planDir.c_str());
+    std::printf("计划任务: %s\n", result.taskName.c_str());
+    for (const std::string& command : result.commands)
+    {
+        std::printf("  $ %s\n", command.c_str());
+    }
+    for (const std::string& note : result.notes)
+    {
+        std::printf("  %s\n", note.c_str());
+    }
+    for (const std::string& warning : result.warnings)
+    {
+        std::printf("  [告警] %s\n", warning.c_str());
+    }
+    if (!result.ok)
+    {
+        std::printf("%s\n", result.error.c_str());
+        std::printf("RESULT: FAILED\n");
+        return 1;
+    }
+    std::printf("RESULT: %s\n", dryRun ? "DRY-RUN OK" : "OK");
     return 0;
 }
 
@@ -839,7 +997,19 @@ int main(int argc, char** argv)
 
     // 只读开关不自动提权：--version / --help / --win7-compat / --dry-run 这些不需要管理员。
     // 只有真正需要管理员的操作（--plan 不带 --dry-run）才提权。
-    const bool needsAdmin = argc >= 2 && std::strcmp(argv[1], "--plan") == 0;
+    // 登记/撤销要动计划任务，同样需要管理员；带 --dry-run 时不需要。
+    const bool registerMode =
+        argc >= 2 && (std::strcmp(argv[1], "--register") == 0 || std::strcmp(argv[1], "--unregister") == 0);
+    bool registerDryRun = false;
+    for (int i = 2; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--dry-run") == 0)
+        {
+            registerDryRun = true;
+        }
+    }
+    const bool needsAdmin =
+        (argc >= 2 && std::strcmp(argv[1], "--plan") == 0) || (registerMode && !registerDryRun);
 
     if (needsAdmin)
     {
@@ -883,6 +1053,16 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--preview-presentation") == 0)
     {
         return runPreviewPresentation(argc, argv);
+    }
+
+    if (std::strcmp(arg, "--register") == 0)
+    {
+        return runRegisterMode(argc, argv, false);
+    }
+
+    if (std::strcmp(arg, "--unregister") == 0)
+    {
+        return runRegisterMode(argc, argv, true);
     }
 
     if (std::strcmp(arg, "--dry-run") == 0)

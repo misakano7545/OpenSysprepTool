@@ -705,10 +705,19 @@ def verify_run_synchronous(components: list[tuple[str, str, ET.Element]],
     # 单独计一条。
     admin_commands = 1 if cfg.get("deploy", {}).get("enableAdministrator") else 0
 
-    expected = len(post_install) + winlogon_commands + admin_commands
+    # 部署入口登记（ScTasks.exe /Reg 的等价物）：铺了部署组件就写一条 osptd --register
+    register_commands = 1 if cfg.get("deploy", {}).get("installRuntime", True) else 0
+
+    expected = len(post_install) + winlogon_commands + admin_commands + register_commands
     check("RunSynchronous 条数与输入一致", len(commands) == expected,
           f"xml={len(commands)} cfg={expected}（Winlogon {winlogon_commands} 条"
-          f" + Administrator {admin_commands} 条）")
+          f" + Administrator {admin_commands} 条 + 部署登记 {register_commands} 条）")
+
+    register_lines = [c for c in commands
+                      if "--register" in (c.findtext(f"{{{NS}}}Path") or c.findtext("Path") or "")]
+    if register_commands:
+        check("部署登记命令指向 osptd --register", len(register_lines) == 1,
+              f"{len(register_lines)} 条")
 
     admin_lines = [c for c in commands
                    if (c.findtext(f"{{{NS}}}Path") or c.findtext("Path") or "")
