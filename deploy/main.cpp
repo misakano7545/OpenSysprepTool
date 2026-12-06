@@ -50,6 +50,7 @@ void printUsage()
     );
     std::printf("  osptd --plan <run/> --resume               断点续跑：跳过 state.json 里已完成的任务\n");
     std::printf("  osptd --plan <run/> --allow-reboot         阶段标记 restartAfter 时真的重启本机\n");
+    std::printf("  osptd --probe-display [<宽>x<高>]         报告/切换/恢复显示分辨率（诊断）\n");
     std::printf("  osptd --register [--plan <run/>] [--dry-run]\n");
     std::printf("                                             登记「登录时以 SYSTEM 运行」的部署入口\n");
     std::printf("  osptd --unregister [--plan <run/>]         撤销上面的登记（部署跑完后自动调）\n");
@@ -704,6 +705,30 @@ int runDeploy(int argc, char** argv, bool dryRun)
         sink = jsonSink.get();
     }
 
+    // 部署前设置分辨率（SC 的 Deploy.Before.DeployResolution）：无界面时也要生效，
+    // 否则「部署到一半分辨率被裁掉」的问题只在有 UI 的机器上没有。
+    osp::deploy::DisplayChange display;
+    std::string displayError;
+    if (plan.presentationResolutionX > 0 && plan.presentationResolutionY > 0)
+    {
+        if (osp::deploy::applyResolution(
+                plan.presentationResolutionX, plan.presentationResolutionY, display, displayError
+            ))
+        {
+            std::printf(
+                "部署分辨率：%dx%d（原 %dx%d）\n",
+                display.currentX,
+                display.currentY,
+                display.previousX,
+                display.previousY
+            );
+        }
+        else
+        {
+            std::printf("[告警] 设置部署分辨率失败：%s（继续部署）\n", displayError.c_str());
+        }
+    }
+
     osp::deploy::Options options;
     options.stopOnError = !continueOnError;
     options.logPath = logPath != nullptr ? std::string(logPath) : std::string();
@@ -712,44 +737,8 @@ int runDeploy(int argc, char** argv, bool dryRun)
     if (allowReboot)
     {
         options.reboot = [](std::string& error) -> bool {
-            // 提权进程默认没有 SE_SHUTDOWN_NAME，得自己打开；否则 InitiateSystemShutdownEx
-            // 直接返回 1300。这一条只在 --allow-reboot 时走到。
-            HANDLE token = nullptr;
-            if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token) == 0)
-            {
-                error = "OpenProcessToken 失败，GetLastError=" + std::to_string(::GetLastError());
-                return false;
-            }
-            LUID luid = {};
-            if (::LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &luid) == 0)
-            {
-                error = "LookupPrivilegeValue(SE_SHUTDOWN_NAME) 失败，GetLastError=" +
-                    std::to_string(::GetLastError());
-                ::CloseHandle(token);
-                return false;
-            }
-            TOKEN_PRIVILEGES privileges = {};
-            privileges.PrivilegeCount = 1;
-            privileges.Privileges[0].Luid = luid;
-            privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-            ::AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), nullptr, nullptr);
-            const DWORD adjustError = ::GetLastError();
-            ::CloseHandle(token);
-            if (adjustError != ERROR_SUCCESS)
-            {
-                error = "启用关机特权失败，GetLastError=" + std::to_string(adjustError);
-                return false;
-            }
-            const DWORD reason =
-                SHTDN_REASON_MAJOR_APPLICATION | SHTDN_REASON_MINOR_MAINTENANCE | SHTDN_REASON_FLAG_PLANNED;
-            // 第二个参数是 LPWSTR（非 const），必须给可写缓冲
-            wchar_t shutdownMessage[] = L"OpenSysprepTool 部署：阶段间重启";
-            if (::InitiateSystemShutdownExW(nullptr, shutdownMessage, 5, FALSE, TRUE, reason) == 0)
-            {
-                error = "InitiateSystemShutdownExW 失败，GetLastError=" + std::to_string(::GetLastError());
-                return false;
-            }
-            return true;
+            // 阶段间重启：静默，立刻重启（倒计时留给部署完成后的那次）
+            return osp::deploy::requestRestart(true, 0, error);
         };
     }
 
@@ -819,8 +808,100 @@ int runDeploy(int argc, char** argv, bool dryRun)
     {
         std::printf("本次是续跑：跳过 %d 个已完成任务\n", result.skippedTasks);
     }
+
+    // 部署完成后的重启（SC 的 Cb_Reboot + Rb_Silence/Rb_Show）。
+    // 只在全部成功时排：失败时要留着机器让人看日志，重启等于把证据关掉。
+    if (plan.rebootAfterDeploy)
+    {
+        std::string rebootError;
+        if (osp::deploy::requestRestart(plan.rebootSilent, plan.rebootSeconds, rebootError))
+        {
+            if (plan.rebootSilent)
+            {
+                std::printf("部署完成后重启：静默\n");
+            }
+            else
+            {
+                std::printf("部署完成后重启：倒计时（%d 秒，可用 shutdown /a 取消）\n", plan.rebootSeconds);
+            }
+        }
+        else
+        {
+            // 重启失败不改「部署本身成功」的结论，但必须写清楚
+            std::printf("[告警] 部署已完成，但重启调度失败：%s\n", rebootError.c_str());
+        }
+    }
     std::printf("RESULT: OK\n");
     return 0;
+}
+
+// 显示模式诊断（部署分辨率那条路的可验证入口）：
+//   osptd --probe-display          只报当前分辨率
+//   osptd --probe-display 1280x720 切换、回读、再切回原值
+// 存在的理由：分辨率能否真的切换，取决于进程在哪个会话里跑 ——
+// Session 0 的虚拟显示是固定的 1024x768，改了也只会得到 DISP_CHANGE_FAILED。
+// 把它做成一个命令，就不必靠「部署跑一次猜一次」。
+static int runProbeDisplay(int argc, char** argv)
+{
+    int width = 0;
+    int height = 0;
+    const bool known = osp::deploy::currentResolution(width, height);
+    std::printf(
+        "当前分辨率：%s\n", known ? (std::to_string(width) + "x" + std::to_string(height)).c_str() : "读不到"
+    );
+
+    const char* target = nullptr;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strncmp(argv[i], "--probe-display", 15) != 0)
+        {
+            target = argv[i];
+        }
+    }
+    if (target == nullptr)
+    {
+        std::printf("RESULT: OK\n");
+        return 0;
+    }
+
+    int wantX = 0;
+    int wantY = 0;
+    if (::sscanf_s(target, "%dx%d", &wantX, &wantY) != 2 || wantX <= 0 || wantY <= 0)
+    {
+        std::printf("用法：osptd --probe-display [<宽>x<高>]，例如 1024x768\n");
+        std::printf("RESULT: FAILED\n");
+        return 2;
+    }
+
+    osp::deploy::DisplayChange change;
+    std::string error;
+    std::printf("切换到 %dx%d ...\n", wantX, wantY);
+    const bool applied = osp::deploy::applyResolution(wantX, wantY, change, error);
+    if (!applied)
+    {
+        std::printf("切换失败：%s\n", error.c_str());
+        std::printf("RESULT: FAILED\n");
+        return 1;
+    }
+    std::printf(
+        "切换后回读：%dx%d（原 %dx%d）\n",
+        change.currentX,
+        change.currentY,
+        change.previousX,
+        change.previousY
+    );
+
+    std::string restoreError;
+    if (!osp::deploy::restoreResolution(change, restoreError))
+    {
+        std::printf("[告警] 恢复原分辨率失败：%s\n", restoreError.c_str());
+    }
+    else if (osp::deploy::currentResolution(width, height))
+    {
+        std::printf("已恢复：%dx%d\n", width, height);
+    }
+    std::printf("RESULT: %s\n", applied ? "OK" : "FAILED");
+    return applied ? 0 : 1;
 }
 
 // 登记 / 撤销部署入口（SC 的 ScTasks.exe /Reg 与把任务删掉的那一步）。
@@ -1053,6 +1134,11 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--preview-presentation") == 0)
     {
         return runPreviewPresentation(argc, argv);
+    }
+
+    if (std::strcmp(arg, "--probe-display") == 0)
+    {
+        return runProbeDisplay(argc, argv);
     }
 
     if (std::strcmp(arg, "--register") == 0)

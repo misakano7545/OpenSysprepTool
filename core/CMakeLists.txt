@@ -11,7 +11,8 @@ add_library(osp_core STATIC
   unattend/unattend.cpp
   # M5 新增：Windows 7 兼容层与部署运行时内核
   win7/win7compat.cpp
-  deploy/deploy.cpp
+  deploy/deploy.cpp
+  deploy/deploy_screen.cpp
   deploy/preflight.cpp
   # M10 新增：部署进度的结构化解析（osptd -> ospt 的进度行）
   deploy/progress_line.cpp

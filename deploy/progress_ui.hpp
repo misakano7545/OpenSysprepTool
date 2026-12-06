@@ -33,8 +33,13 @@ struct Presentation
     int resolutionY = 0;
     COLORREF fontColor = RGB(240, 240, 240);
     bool hasFontColor = false;
+    // 三段部署文案（SC 部署模块的 Text1/2/4）与已用时间开关
+    std::vector<StageText> stages;
+    bool showElapsed = true;
 
     static Presentation fromPlan(const Plan& plan);
+    // 取该阶段的标题/正文；没有配置返回空串，调用方回退到阶段 label
+    const StageText* stageFor(const std::string& phaseId) const;
 };
 
 // "#RRGGBB" -> COLORREF；解析失败返回 false
@@ -95,6 +100,8 @@ private:
     int failedTasks_ = 0;
 
     std::string phaseLabel_;
+    std::string stageTitle_; // 该阶段的部署文案标题（SC 的 Text1/2/4）
+    std::string stageText_;
     int phaseOrdinal_ = 0;
     int phaseTotal_ = 0;
     std::string taskText_;

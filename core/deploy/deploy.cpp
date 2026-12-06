@@ -296,6 +296,26 @@ Plan load(const std::string& utf8Directory)
         plan.presentationResolutionX = presentation.value("resolutionX", 0);
         plan.presentationResolutionY = presentation.value("resolutionY", 0);
         plan.presentationFontColor = presentation.value("fontColor", std::string());
+
+        plan.presentationStages.clear();
+        if (presentation.contains("stages") && presentation["stages"].is_array())
+        {
+            for (const auto& item : presentation["stages"])
+            {
+                StageText stage;
+                stage.id = item.value("id", std::string());
+                stage.title = item.value("title", std::string());
+                stage.text = item.value("text", std::string());
+                if (!stage.id.empty())
+                {
+                    plan.presentationStages.push_back(std::move(stage));
+                }
+            }
+        }
+        plan.presentationShowElapsed = presentation.value("showElapsed", true);
+        plan.rebootAfterDeploy = presentation.value("rebootAfterDeploy", false);
+        plan.rebootSilent = presentation.value("rebootSilent", true);
+        plan.rebootSeconds = presentation.value("rebootSeconds", 10);
     }
 
     for (const auto& item : root["phases"])
@@ -506,6 +526,28 @@ bool saveLedger(const std::string& utf8Path, const Ledger& ledger, std::string& 
 
 // ---------------------------------------------------------------- 描述
 
+const StageText* stageTextFor(const Plan& plan, const std::string& phaseId)
+{
+    // SC 只有三格：部署前 / 部署中 / 部署后。desktop 与 logon 都算「部署后」。
+    const char* wanted = "after";
+    if (phaseId == "preinstall")
+    {
+        wanted = "before";
+    }
+    else if (phaseId == "install")
+    {
+        wanted = "during";
+    }
+    for (const StageText& stage : plan.presentationStages)
+    {
+        if (stage.id == wanted)
+        {
+            return &stage;
+        }
+    }
+    return nullptr;
+}
+
 const char* taskTypeLabel(const std::string& type)
 {
     if (type == "run")
@@ -560,6 +602,40 @@ std::string dryRunReport(const Plan& plan)
             }
         }
         out += "\n";
+    }
+
+    // 部署画面与收尾：这三样决定了「部署时屏幕上写什么、跑完要不要重启」
+    if (plan.presentationResolutionX > 0 && plan.presentationResolutionY > 0)
+    {
+        out += "  部署分辨率：" + std::to_string(plan.presentationResolutionX) + "x" +
+            std::to_string(plan.presentationResolutionY) + "\n";
+    }
+    else
+    {
+        out += "  部署分辨率：不改（系统默认）\n";
+    }
+    out += std::string("  已用时间显示：") + (plan.presentationShowElapsed ? "开\n" : "关\n");
+    out += "  部署完成后重启：";
+    if (!plan.rebootAfterDeploy)
+    {
+        out += "不重启\n";
+    }
+    else if (plan.rebootSilent)
+    {
+        out += "静默重启\n";
+    }
+    else
+    {
+        out += "倒计时重启（" + std::to_string(plan.rebootSeconds) + " 秒，可取消）\n";
+    }
+    if (!plan.presentationStages.empty())
+    {
+        out += "  部署文案：\n";
+        for (const StageText& stage : plan.presentationStages)
+        {
+            out += "    " + stage.id + "：" + (stage.title.empty() ? std::string("(标题空)") : stage.title) +
+                " / " + (stage.text.empty() ? std::string("(正文空)") : stage.text) + "\n";
+        }
     }
 
     int phaseOrdinal = 0;

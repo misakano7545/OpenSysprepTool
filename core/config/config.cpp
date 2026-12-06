@@ -106,6 +106,16 @@ json encode(const Config& cfg)
         {"hijackShowTip", dp.hijackShowTip},
         {"enableAdministrator", dp.enableAdministrator},
         {"installRuntime", dp.installRuntime},
+        {"stageTitleBefore", dp.stageTitleBefore},
+        {"stageTextBefore", dp.stageTextBefore},
+        {"stageTitleDuring", dp.stageTitleDuring},
+        {"stageTextDuring", dp.stageTextDuring},
+        {"stageTitleAfter", dp.stageTitleAfter},
+        {"stageTextAfter", dp.stageTextAfter},
+        {"showElapsed", dp.showElapsed},
+        {"rebootAfterDeploy", dp.rebootAfterDeploy},
+        {"rebootSilent", dp.rebootSilent},
+        {"rebootSeconds", dp.rebootSeconds},
     };
 
     const auto& sp = cfg.sysprep;
@@ -341,6 +351,16 @@ ParseResult fromJson(const std::string& text)
             }
             cfg.deploy.enableAdministrator = dp.value("enableAdministrator", false);
             cfg.deploy.installRuntime = dp.value("installRuntime", true);
+            cfg.deploy.stageTitleBefore = dp.value("stageTitleBefore", std::string{});
+            cfg.deploy.stageTextBefore = dp.value("stageTextBefore", std::string{});
+            cfg.deploy.stageTitleDuring = dp.value("stageTitleDuring", std::string{});
+            cfg.deploy.stageTextDuring = dp.value("stageTextDuring", std::string{});
+            cfg.deploy.stageTitleAfter = dp.value("stageTitleAfter", std::string{});
+            cfg.deploy.stageTextAfter = dp.value("stageTextAfter", std::string{});
+            cfg.deploy.showElapsed = dp.value("showElapsed", true);
+            cfg.deploy.rebootAfterDeploy = dp.value("rebootAfterDeploy", false);
+            cfg.deploy.rebootSilent = dp.value("rebootSilent", true);
+            cfg.deploy.rebootSeconds = dp.value("rebootSeconds", 10);
         }
 
         if (j.contains("sysprep"))

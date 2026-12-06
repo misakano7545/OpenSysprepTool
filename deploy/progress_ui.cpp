@@ -308,7 +308,31 @@ Presentation Presentation::fromPlan(const Plan& plan)
     presentation.resolutionX = plan.presentationResolutionX;
     presentation.resolutionY = plan.presentationResolutionY;
     presentation.hasFontColor = parseHexColor(plan.presentationFontColor, presentation.fontColor);
+    presentation.stages = plan.presentationStages;
+    presentation.showElapsed = plan.presentationShowElapsed;
     return presentation;
+}
+
+const StageText* Presentation::stageFor(const std::string& phaseId) const
+{
+    // 与 core/deploy 的 stageTextFor 同一套映射：desktop / logon 都算「部署后」
+    const char* wanted = "after";
+    if (phaseId == "preinstall")
+    {
+        wanted = "before";
+    }
+    else if (phaseId == "install")
+    {
+        wanted = "during";
+    }
+    for (const StageText& stage : stages)
+    {
+        if (stage.id == wanted)
+        {
+            return &stage;
+        }
+    }
+    return nullptr;
 }
 
 bool graphicalPageAvailable()
@@ -970,6 +994,16 @@ void GraphProgressPage::paint(HDC dc)
     const COLORREF color = presentation_.hasFontColor ? presentation_.fontColor : RGB(226, 232, 240);
 
     int y = barTop + 56;
+    if (!stageTitle_.empty())
+    {
+        drawTextLine(dc, 80, y, toWide(stageTitle_), color, bodyFont);
+        y += 34;
+    }
+    if (!stageText_.empty())
+    {
+        drawTextLine(dc, 80, y, toWide(stageText_), blend(color, RGB(24, 32, 44), 40), bodyFont);
+        y += 30;
+    }
     if (!phaseLabel_.empty())
     {
         drawTextLine(
@@ -1032,6 +1066,14 @@ void GraphProgressPage::paint(HDC dc)
 void GraphProgressPage::phaseStart(const Phase& phase, int ordinal, int total)
 {
     phaseLabel_ = phase.label.empty() ? phase.id : phase.label;
+    // 部署文案：用户填了就用用户的，没填就留空，界面退回只显示阶段名
+    stageTitle_.clear();
+    stageText_.clear();
+    if (const StageText* stage = presentation_.stageFor(phase.id))
+    {
+        stageTitle_ = stage->title;
+        stageText_ = stage->text;
+    }
     phaseOrdinal_ = ordinal;
     phaseTotal_ = total;
     taskText_.clear();

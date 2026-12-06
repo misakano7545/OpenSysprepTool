@@ -51,6 +51,15 @@ struct Phase
     std::vector<Task> tasks;
 };
 
+// 部署画面三段文案（SC 部署模块的 Text1/2/4_Tilte/Text）：before=部署前，
+// during=部署中，after=部署后（desktop 与 logon 都算部署后）。
+struct StageText
+{
+    std::string id;
+    std::string title;
+    std::string text;
+};
+
 struct Plan
 {
     bool ok = false;
@@ -67,7 +76,13 @@ struct Plan
     int presentationSwitchSeconds = 10;
     int presentationResolutionX = 0;
     int presentationResolutionY = 0;
-    std::string presentationFontColor; // "#RRGGBB"，空 = 默认
+    std::string presentationFontColor;         // "#RRGGBB"，空 = 默认
+    std::vector<StageText> presentationStages; // 三段部署文案（SC 部署模块的 Text1/2/4）
+    bool presentationShowElapsed = true;
+    // 部署完成后的重启（SC 的 Cb_Reboot + Rb_Silence/Rb_Show）
+    bool rebootAfterDeploy = false;
+    bool rebootSilent = true;
+    int rebootSeconds = 10;
     // 部署校验（SC 的 Cb_Tampering / Btn_DisableVmrun / SA_Rb_hijack_*）
     bool verifyIntegrity = false;
     std::vector<config::DeploySettings::TamperEntry> tamperFiles;
@@ -225,6 +240,30 @@ std::string statePathFor(const std::string& planDirectory);
 bool loadLedger(const std::string& utf8Path, Ledger& out, std::string& error);
 bool saveLedger(const std::string& utf8Path, const Ledger& ledger, std::string& error);
 std::string ledgerToJson(const Ledger& ledger);
+
+// 按阶段取部署文案：preinstall -> before，install -> during，其余 -> after。
+// 计划里没填时返回空指针，调用方回退到阶段自己的 label。
+const StageText* stageTextFor(const Plan& plan, const std::string& phaseId);
+
+// 部署分辨率（SC 的「部署前 → 部署分辨率设置」）。真的改显示模式，
+// 不是只记配置：部署程序常在有桌面的 WinPE / 已进系统的机器上跑，
+// 分辨率变了才能保证进度页不被裁切。
+struct DisplayChange
+{
+    bool applied = false;
+    int previousX = 0;
+    int previousY = 0;
+    int currentX = 0;
+    int currentY = 0;
+};
+bool applyResolution(int width, int height, DisplayChange& change, std::string& error);
+bool restoreResolution(const DisplayChange& change, std::string& error);
+// 当前主显示器的分辨率；读不到返回 false
+bool currentResolution(int& width, int& height);
+
+// 重启/关机（SC 的 Rb_Silence=静默、Rb_Show=倒计时）。
+// silent=true 时 delaySeconds 忽略；否则按 delaySeconds 给系统倒计时。
+bool requestRestart(bool silent, int delaySeconds, std::string& error);
 
 RunResult execute(const Plan& plan, const Options& options);
 

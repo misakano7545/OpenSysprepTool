@@ -175,6 +175,19 @@ struct DeploySettings
     // 并在应答文件里挂一条登录钩子把它们拉起来。SC 的工序 12 就是这个动作，
     // 所以默认开启；关掉它等于「封装出一个没有部署能力的母盘」。
     bool installRuntime = true;
+    // ---- 部署画面与收尾（SC 部署模块的 Text1/2/4、Cb_DM*usetime、Cb_Reboot） ----
+    // 三段文案：部署前 / 部署中 / 部署后。SC 在每种模块里都让用户给这六段填字，
+    // 空则用该阶段的名字，所以这里只存"用户填了什么"，回退逻辑在运行时。
+    std::string stageTitleBefore;
+    std::string stageTextBefore;
+    std::string stageTitleDuring;
+    std::string stageTextDuring;
+    std::string stageTitleAfter;
+    std::string stageTextAfter;
+    bool showElapsed = true;        // Cb_DM1_Timer / Cb_DM2usetime：显示已用时间
+    bool rebootAfterDeploy = false; // Cb_Reboot：部署完成后重启计算机
+    bool rebootSilent = true;       // Rb_Silence=静默重启 / Rb_Show=倒计时重启
+    int rebootSeconds = 10;         // 倒计时秒数（SC「程序将在(N)秒后重启计算机」）
 };
 
 struct SysprepSettings

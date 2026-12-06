@@ -192,6 +192,20 @@ struct Presentation
     int resolutionX = 0; // 0 = 不改分辨率
     int resolutionY = 0;
     std::string fontColor; // "#RRGGBB"，空 = 默认色
+
+    // 部署画面三段文案（SC 部署模块的 Text1/2/4）：部署前 / 部署中 / 部署后。
+    // 部署后那一段同时用于 desktop 与 logon 两个阶段，SC 也只有三格。
+    struct StageText
+    {
+        std::string id; // before / during / after
+        std::string title;
+        std::string text;
+    };
+    std::vector<StageText> stages;
+    bool showElapsed = true;        // 是否显示已用时间（Cb_DM1_Timer 等）
+    bool rebootAfterDeploy = false; // 部署完成后是否重启（Cb_Reboot）
+    bool rebootSilent = true;       // 静默重启 / 倒计时重启
+    int rebootSeconds = 10;         // 倒计时秒数
 };
 
 struct PlanResult

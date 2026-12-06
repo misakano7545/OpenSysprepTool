@@ -639,6 +639,35 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
     plan.presentation.resolutionY = deploy.deployResolutionY;
     plan.presentation.fontColor = deploy.fontColor;
 
+    // 三段文案：只收用户填了的；全空时运行时按阶段名回退，所以这里不做默认文案
+    plan.presentation.stages.clear();
+    const struct
+    {
+        const char* id;
+        const std::string* title;
+        const std::string* text;
+    } stageSources[] = {
+        {"before", &deploy.stageTitleBefore, &deploy.stageTextBefore},
+        {"during", &deploy.stageTitleDuring, &deploy.stageTextDuring},
+        {"after", &deploy.stageTitleAfter, &deploy.stageTextAfter},
+    };
+    for (const auto& source : stageSources)
+    {
+        if (source.title->empty() && source.text->empty())
+        {
+            continue;
+        }
+        Presentation::StageText stage;
+        stage.id = source.id;
+        stage.title = *source.title;
+        stage.text = *source.text;
+        plan.presentation.stages.push_back(std::move(stage));
+    }
+    plan.presentation.showElapsed = deploy.showElapsed;
+    plan.presentation.rebootAfterDeploy = deploy.rebootAfterDeploy;
+    plan.presentation.rebootSilent = deploy.rebootSilent;
+    plan.presentation.rebootSeconds = deploy.rebootSeconds;
+
     plan.checks.verifyIntegrity = deploy.verifyIntegrity;
     plan.checks.blockVirtualMachine = deploy.blockVirtualMachine;
     plan.checks.hijackMode = deploy.hijackMode.empty() ? "terminate" : deploy.hijackMode;
@@ -864,6 +893,20 @@ std::string toJson(const PlanResult& plan)
     presentation["resolutionX"] = plan.presentation.resolutionX;
     presentation["resolutionY"] = plan.presentation.resolutionY;
     presentation["fontColor"] = plan.presentation.fontColor;
+    presentation["showElapsed"] = plan.presentation.showElapsed;
+    presentation["rebootAfterDeploy"] = plan.presentation.rebootAfterDeploy;
+    presentation["rebootSilent"] = plan.presentation.rebootSilent;
+    presentation["rebootSeconds"] = plan.presentation.rebootSeconds;
+    json stages = json::array();
+    for (const auto& stage : plan.presentation.stages)
+    {
+        json item;
+        item["id"] = stage.id;
+        item["title"] = stage.title;
+        item["text"] = stage.text;
+        stages.push_back(std::move(item));
+    }
+    presentation["stages"] = std::move(stages);
 
     // 部署校验（SC 的 Cb_Tampering / Btn_DisableVmrun / SA_Rb_hijack_*）
     json& checks = root["deployChecks"];
