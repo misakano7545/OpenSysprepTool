@@ -2288,3 +2288,97 @@ x64 / x86 两架构 0 warning（/WX）
 `clang-format -i` 不能喂 `CMakeLists.txt`：它会把 CMake 当 C++ 重排
 （`add_executable(...#单元测试` 开头被当成宏，整段被打散）。本轮踩到了，
 `git checkout` 回来重新加一行了事。格式检查只喂 `.cpp/.hpp`。
+
+### 11.24 「同步 IE 主页」：所谓「Win10+ 拒绝写入的 ACL」并不存在，补上机器默认两个落点
+
+上一版在这一栏写的是「Win10+ 的 IE Main 键带拒绝写入 ACL，写不进时降级为告警」。
+这条结论是错的，而且代价不小：读者会以为这个功能在 Win10/11 上本来就不可能成，
+于是「告警」被当成正常结果接受下来。
+
+#### 三个 ACL 都是实测出来的，没有一处「拒绝写入」
+
+| 位置 | 主体 | 权限 |
+|---|---|---|
+| Win10 22H2 `HKLM\SOFTWARE\Microsoft\Internet Explorer\Main` | Users | ReadKey |
+| | Administrators / SYSTEM | **FullControl** |
+| | CREATOR OWNER | FullControl |
+| Win11 28000 同一键 | 同上 | 同上 |
+| Win10 22H2 已登录用户的 `HKCU\...\Internet Explorer\Main` | 该用户 / SYSTEM / Administrators | **FullControl** |
+| Win10 22H2 `Default\NTUSER.DAT` 里同一键 | Users | ReadKey |
+| | Administrators / SYSTEM / CREATOR OWNER | **FullControl** |
+
+对应的写入实测（Win10 22H2 客机，SYSTEM 与 High 完整性会话各一次）：
+
+```
+reg add "HKLM\SOFTWARE\Microsoft\Internet Explorer\Main" /v "Start Page" ... /f   → 操作成功完成
+reg add "HKLM\...\Main" /v "Default_Page_URL" ... /f                             → 操作成功完成
+reg load HKU\OSPDEF C:\Users\Default\NTUSER.DAT
+reg add "HKU\OSPDEF\Software\Microsoft\Internet Explorer\Main" /v "Start Page"    → 操作成功完成
+```
+
+读回来也对得上：HKLM 两个值都变成写入的网址，离线 hive 卸载后重新挂载仍读得到。
+**所以上一版说的「写不进」既不是 ACL，也不是这条路径的常态。**
+
+#### 真正会失败的是另一件事：主页的来源
+
+`--prepare` 在封装/部署脚本里通常以 SYSTEM 起（这是产品自己的建议用法），
+此时 `HKCU` 是 **SYSTEM 的** hive —— 那个 hive 里根本没有 `Internet Explorer\Main`。
+旧代码只看 HKCU，于是「读不到当前用户的 IE 主页，跳过」，整项消失。
+这不是 ACL 问题，是「谁的主页」这个问题没想清楚。
+
+现在按优先级取三个来源，并把来源写进动作说明里：
+
+| 顺序 | 来源 | 说明 |
+|---|---|---|
+| 1 | `optimization.ieHomePage` | 配置里显式给的最优先 |
+| 2 | 当前进程的 HKCU | 交互式跑（封装前的那个用户）走这条 |
+| 3 | HKLM 的 `Start Page` | SYSTEM 跑时的兜底；实测 Win10/11 出厂值都是 `http://go.microsoft.com/fwlink/p/?LinkId=255141` |
+
+三处都空才跳过，并且告警文案改成如实说明「三处都读不到」。
+
+#### 落点从 1 个变成 3 个
+
+| 落点 | 为什么 |
+|---|---|
+| `Default\NTUSER.DAT` 的 `Main\Start Page` | 新用户建配置时直接继承，连「第一次运行 IE」都不用等 |
+| `HKLM\...\Main\Start Page` | IE 首次运行时把它复制进用户 HKCU；也正是微软 unattend 的 `Microsoft-Windows-IE-InternetExplorer\Home_Page` 写的地方 |
+| `HKLM\...\Main\Default_Page_URL` | IE 的「还原默认」读这个值；漏了会出现「主页是新的、点还原又变回 MSN」 |
+
+机器默认那两个动作在 `--prepare --execute` 里就直接落地（不需要等部署），
+所以即使离线 hive 被占用、写不进去，主页也照样同步得到 ——
+`tolerateFailure` 现在只为「hive 文件被别的进程占着」留余地，不再是因为假设的 ACL。
+
+注意这里只搬**已经存在的**主页（用户自己设的那个），从不注入厂商网址 ——
+§7 禁止的是劫持主页，不是继承主页。
+
+#### 验收
+
+客机（Win10 22H2，`--prepare --execute`，`C:\osp\iew2`）：
+
+```
+RegSetValueEx  HKLM\SOFTWARE\Microsoft\Internet Explorer\Main  "Start Page" (sz) = http://osp.example/home
+RegSetValueEx  HKLM\SOFTWARE\Microsoft\Internet Explorer\Main  "Default_Page_URL" (sz) = http://osp.example/home
+HiveSet  C:\osp\iew2\ntuser.dat  [Software\Microsoft\Internet Explorer\Main] "Start Page" = http://osp.example/home
+RESULT: OK（4 个动作已执行）
+→ HKLM 读回两值都对；离线 hive 卸载/重挂后 Start Page 仍在
+```
+
+SYSTEM 身份、HKCU 里没有 IE 键时（把 HKLM 设成 `http://machine-marker.test/` 做记号）：
+
+```
+RegSetValueEx  ... "Start Page" (sz) = http://machine-marker.test/
+说明：来源：机器默认的 HKLM；起始页 = http://machine-marker.test/
+```
+
+验收脚本 `tests/tools/verify_hive.ps1` 也跟着改了判定标准：
+以前是「写入成功**或**降级为告警」，现在是「默认用户 hive 真的写了、两个机器默认值都写了、
+HKLM 读回来就是配置的网址、跑完把本机 HKLM 原样还原」。客机上 11 项全 PASS。
+
+#### 两个操作坑（本轮踩到）
+
+- **`runProgramInGuest` 的长参数会被打散**：`schtasks /create ... /tr "powershell ... -File ..."` 直接
+  传给 vmrun 会报 `文件名或扩展名太长` / `无效参数`。把整串写进一个 `.bat`（CRLF！）再从客人机里跑。
+- **PowerShell 5.1 读无 BOM 的 UTF-8 会把中文读成 ANSI**，脚本里一有中文就可能报
+  `表达式或语句中包含意外的标记`。仓库里的 `.ps1` 必须存成 **UTF-8 with BOM**；
+  用 Python 改写这类文件时用 `encoding='utf-8-sig'`，并且 `newline=''` + 手工换行会写出 `\r\r\n`，
+  要先按通用换行读进来再以 `newline='\r\n'` 写。

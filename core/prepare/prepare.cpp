@@ -656,6 +656,32 @@ std::string currentUserIeHomePage()
     return result;
 }
 
+// 机器的 IE 默认主页（HKLM 的 Start Page）。为什么需要它：
+// `--prepare` 在部署/封装脚本里常常以 SYSTEM 身份跑，那时 HKCU 是 SYSTEM 自己的 hive，
+// 里面根本没有 IE 的 Start Page —— 只看 HKCU 就会得到「读不到主页」然后整项跳过。
+// HKLM 值是安装时就有的机器默认（实测 Win10/11 都是
+// http://go.microsoft.com/fwlink/p/?LinkId=255141），拿它兜底比直接放弃合理。
+std::string machineIeHomePage()
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Internet Explorer\\Main", 0, KEY_READ, &key
+        ) != ERROR_SUCCESS)
+    {
+        return std::string();
+    }
+    wchar_t buffer[2048] = {};
+    DWORD bytes = sizeof(buffer);
+    DWORD type = 0;
+    std::string result;
+    if (RegGetValueW(key, nullptr, L"Start Page", RRF_RT_REG_SZ, &type, buffer, &bytes) == ERROR_SUCCESS)
+    {
+        result = toUtf8(std::wstring(buffer));
+    }
+    RegCloseKey(key);
+    return result;
+}
+
 regio::Value valueOf(const Action& action)
 {
     regio::Value value;
@@ -1971,7 +1997,9 @@ Plan build(const config::Config& cfg, const Options& options)
 
     // IE 窗口标题（SC 的 Ed_Oemietitle）。这是 OEM 品牌字样，不是主页/默认搜索 ——
     // §7 禁止的是改主页，改窗口标题不在其中。
-    // 写到默认用户的 NTUSER.DAT；Win10+ 上这个键对对某些值拒绝写入，故 tolerateFailure。
+    // 写到默认用户的 NTUSER.DAT。这个键在 Win10 22H2 / Win11 上实测是
+    // Administrators+SYSTEM FullControl（没有拒绝写入的 ACE），所以 tolerateFailure
+    // 只为「hive 文件被占用」这种情形留的余地，不是预期的常态。
     if (!cfg.oem.ieTitle.empty())
     {
         Action action = makeRegistryAction(
@@ -2185,41 +2213,98 @@ Plan build(const config::Config& cfg, const Options& options)
 
     if (cfg.optimization.saveIeHomePage)
     {
-        // SC 的语义是「同步封装前 IE 主页网址」：把**当前用户**的主页写进默认配置，
-        // 这样新用户进桌面看到的还是封装前那个主页。没显式给就用当前用户的。
+        // SC 的语义是「同步封装前 IE 主页网址」：把封装前那个主页写进默认配置，
+        // 这样新用户进桌面看到的还是封装前那个主页。三个来源按优先级取：
+        //   配置里显式给的 → 当前进程 HKCU → 机器默认 HKLM
+        // 第三个来源是必须的：以 SYSTEM 跑 `--prepare` 时 HKCU 是 SYSTEM 的 hive，
+        // 里面没有 Start Page，只看 HKCU 会得到「读不到」然后整项跳过（实测踩到）。
         std::string homePage = cfg.optimization.ieHomePage;
+        std::string homeSource = "optimization.ieHomePage";
         if (homePage.empty())
         {
             homePage = currentUserIeHomePage();
+            homeSource = "当前用户的 HKCU";
         }
         if (homePage.empty())
         {
-            plan.warnings.push_back(
-                "同步 IE 主页：读不到当前用户的 IE 主页，跳过（可用 optimization.ieHomePage 显式指定）"
-            );
+            homePage = machineIeHomePage();
+            homeSource = "机器默认的 HKLM";
+        }
+        if (homePage.empty())
+        {
+            plan.warnings.push_back("同步 IE 主页：三处都读不到主页（配置 / HKCU / HKLM），跳过"
+                                    "（可用 optimization.ieHomePage 显式指定）");
         }
         else
         {
-            if (!defaultHiveExists)
+            const std::string ieHive = cfg.optimization.defaultUserHive.empty()
+                ? joinPath(opt.defaultUserProfile, "NTUSER.DAT")
+                : cfg.optimization.defaultUserHive;
+            const bool ieHiveExists = fileExists(ieHive);
+            if (!ieHiveExists)
             {
-                plan.warnings.push_back("找不到默认用户配置 " + defaultHive + "，IE 主页在执行时会失败");
+                plan.warnings.push_back(
+                    "同步 IE 主页：找不到默认用户配置 " + ieHive +
+                    "，只写机器默认（新用户第一次运行 IE 时从 HKLM 继承）"
+                );
             }
-            Action action;
-            action.kind = ActionKind::HiveSet;
-            action.id = "optimization.saveIeHomePage";
-            action.group = "首次进桌面";
-            action.title = "同步封装前 IE 主页到所有新用户";
-            action.sourceField = "optimization.saveIeHomePage";
-            action.hiveFile = defaultHive;
-            action.key = "Software\\Microsoft\\Internet Explorer\\Main";
-            action.valueName = "Start Page";
-            action.valueType = "sz";
-            action.text = homePage;
-            // Win10/11 上这个键带拒绝写入的 ACL，写不进去只告警、不中断封装
-            action.tolerateFailure = true;
-            action.note = "起始页 = " + homePage +
-                "；若被系统键保护拒绝，可在运行计划→登录时 增加一条 reg add 作为替代";
-            plan.actions.push_back(std::move(action));
+
+            // 落点一、二：机器默认。IE 首次运行时把这两个值复制进用户的 HKCU，
+            // 也是微软 unattend 的 Home_Page 走的那条路
+            // （Microsoft-Windows-IE-InternetExplorer\Home_Page → HKLM 的 Main）。
+            // 实测 Win10 22H2 与 Win11 上 HKLM 的 Main 键都是
+            // Administrators/SYSTEM FullControl，没有拒绝写入的 ACE。
+            Action machine = makeRegistryAction(
+                ActionKind::RegistrySet,
+                "optimization.saveIeHomePage.machine",
+                "首次进桌面",
+                "同步 IE 主页到机器默认（新用户首次运行 IE 时继承）",
+                "optimization.saveIeHomePage",
+                "HKLM",
+                "SOFTWARE\\Microsoft\\Internet Explorer\\Main",
+                "Start Page",
+                "sz"
+            );
+            machine.text = homePage;
+            machine.note = "来源：" + homeSource + "；起始页 = " + homePage;
+            plan.actions.push_back(std::move(machine));
+
+            Action machineDefault = makeRegistryAction(
+                ActionKind::RegistrySet,
+                "optimization.saveIeHomePage.defaultPageUrl",
+                "首次进桌面",
+                "同步 IE 默认页（Default_Page_URL）",
+                "optimization.saveIeHomePage",
+                "HKLM",
+                "SOFTWARE\\Microsoft\\Internet Explorer\\Main",
+                "Default_Page_URL",
+                "sz"
+            );
+            machineDefault.text = homePage;
+            machineDefault.note = "与 Start Page 同值；IE 的「还原默认」读这个值";
+            plan.actions.push_back(std::move(machineDefault));
+
+            // 落点三：默认用户的配置单元。直接写进去的新用户连「首次运行」都不用等。
+            // 这里 tolerateFailure 不是因为 ACL（实测该键对 SYSTEM 是 FullControl），
+            // 而是这枚 hive 文件可能被别的进程占用：那时机器默认那两个动作已经落地，
+            // 不值得为一份离线 hive 让整次封装失败。
+            if (ieHiveExists)
+            {
+                Action action;
+                action.kind = ActionKind::HiveSet;
+                action.id = "optimization.saveIeHomePage";
+                action.group = "首次进桌面";
+                action.title = "同步封装前 IE 主页到所有新用户";
+                action.sourceField = "optimization.saveIeHomePage";
+                action.hiveFile = ieHive;
+                action.key = "Software\\Microsoft\\Internet Explorer\\Main";
+                action.valueName = "Start Page";
+                action.valueType = "sz";
+                action.text = homePage;
+                action.tolerateFailure = true;
+                action.note = "离线写入 " + ieHive + "；来源：" + homeSource;
+                plan.actions.push_back(std::move(action));
+            }
         }
     }
     if (cfg.optimization.autoSetIp)

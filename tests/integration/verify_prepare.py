@@ -536,8 +536,20 @@ def main() -> int:
     check("IE 主页走 hiveSet 动作", ie.get("kind") == "hiveSet")
     check("IE 主页写到 Start Page", ie.get("valueName") == "Start Page")
     check("IE 主页值是配置里的网址", ie.get("value") == "http://osp.example/home")
-    # Win10/11 上这个键带拒绝写入的 ACL，必须允许降级为告警，否则整份封装会失败
-    check("IE 主页允许写入失败降级", ie.get("tolerateFailure") is True, str(ie)[:150])
+    # hive 被占用时不拖垮整份封装；真正的保底是机器默认那两个动作
+    check("IE 主页允许 hive 写入失败降级", ie.get("tolerateFailure") is True, str(ie)[:150])
+
+    # 机器默认：IE 首次运行把 HKLM 的这两个值复制进用户 HKCU
+    # （微软 unattend 的 Home_Page 也写这里）。以前只写默认用户 hive 一个落点，
+    # hive 读不到时整项就没了 —— 而且 HKLM 侧本来就没有什么拒绝写入的 ACL。
+    ie_machine = hive_actions.get("optimization.saveIeHomePage.machine") or {}
+    check("IE 主页写机器默认 Start Page", ie_machine.get("hive") == "HKLM"
+          and ie_machine.get("valueName") == "Start Page"
+          and ie_machine.get("value") == "http://osp.example/home", str(ie_machine)[:160])
+    ie_default = hive_actions.get("optimization.saveIeHomePage.defaultPageUrl") or {}
+    check("IE 主页写 Default_Page_URL", ie_default.get("hive") == "HKLM"
+          and ie_default.get("valueName") == "Default_Page_URL"
+          and ie_default.get("value") == "http://osp.example/home", str(ie_default)[:160])
 
     # ------------------------------------------------------------ 体检项（M10）
     section("体检项与阻断判定")

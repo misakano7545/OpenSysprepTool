@@ -68,17 +68,56 @@ $json = @"
 Set-Content -LiteralPath $cfg -Value $json -Encoding UTF8
 
 $journal = Join-Path $work 'journal.json'
+
+# 机器默认那两个值会真的写进本机 HKLM（那正是要验的落点），
+# 所以先拍下来，跑完原样写回 —— 验收脚本不许把测试网址留在测试机上。
+$hklmKey = 'HKLM\SOFTWARE\Microsoft\Internet Explorer\Main'
+function ReadHklmValue([string]$name) {
+    # 不要用 reg.exe 的输出做字符串切分：值名里有空格（"Start Page"），
+    # 按空白切出来的第 4 段会是 "REG_SZ    http://..."。直接用注册表提供程序取值。
+    $item = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Internet Explorer\Main' `
+        -Name $name -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $null }
+    return $item.$name
+}
+$beforeStart = ReadHklmValue 'Start Page'
+$beforeDefault = ReadHklmValue 'Default_Page_URL'
+
 $output = & $ospt --prepare $cfg --execute --journal $journal *>&1 | ForEach-Object { [string]$_ }
 $code = $LASTEXITCODE
 $output | ForEach-Object { Write-Host "    $_" }
 
 Check 'prepare --execute 退出码 0' ($code -eq 0) "exit=$code"
-# IE 主页在 Win10/11 上写不进（系统键保护），必须降级为告警而不是失败。
 # 判定用 ASCII 标记：ospt 输出是 UTF-8，PowerShell 用 ANSI 解码后中文会成乱码，
-# 拿中文去匹配必然匹配不上（实测踩过），所以只看 warning: 前缀与 Start Page。
+# 拿中文去匹配必然匹配不上（实测踩过），所以只看动作名与值名。
 $ieWarning = ($output | Select-String -Pattern 'warning:\s*optimization\.saveIeHomePage').Count -gt 0
-$ieWritten = ($output | Select-String -Pattern 'HiveSet.*Start Page').Count -gt 0
-Check 'IE 主页：写入成功或降级为告警' ($ieWarning -or $ieWritten) ("warning=$ieWarning written=$ieWritten")
+$ieHive = ($output | Select-String -Pattern 'HiveSet.*Start Page').Count -gt 0
+$ieMachine = ($output | Select-String -Pattern 'saveIeHomePage\.machine').Count -gt 0
+$ieDefault = ($output | Select-String -Pattern 'saveIeHomePage\.defaultPageUrl').Count -gt 0
+Check 'IE 主页：默认用户 hive 真的写了（不是降级告警）' ($ieHive -and -not $ieWarning) `
+      "warning=$ieWarning hive=$ieHive"
+Check 'IE 主页：机器默认两个值都写了' ($ieMachine -and $ieDefault) `
+      "machine=$ieMachine defaultPageUrl=$ieDefault"
+
+# 机器默认的落地证据：直接读 HKLM（离屏 hive 与它无关）
+$nowStart = ReadHklmValue 'Start Page'
+$nowDefault = ReadHklmValue 'Default_Page_URL'
+Check 'HKLM Start Page = 配置里的网址' ($nowStart -eq 'http://osp.example/home') "实际=$nowStart"
+Check 'HKLM Default_Page_URL = 配置里的网址' ($nowDefault -eq 'http://osp.example/home') "实际=$nowDefault"
+
+# 还原本机（原来没有这个值就删掉，别留一个测试网址）
+if ($null -eq $beforeStart) {
+    & reg.exe delete $hklmKey /v 'Start Page' /f 2>&1 | Out-Null
+} else {
+    & reg.exe add $hklmKey /v 'Start Page' /t REG_SZ /d $beforeStart /f 2>&1 | Out-Null
+}
+if ($null -eq $beforeDefault) {
+    & reg.exe delete $hklmKey /v 'Default_Page_URL' /f 2>&1 | Out-Null
+} else {
+    & reg.exe add $hklmKey /v 'Default_Page_URL' /t REG_SZ /d $beforeDefault /f 2>&1 | Out-Null
+}
+Check '本机 HKLM 已还原' ((ReadHklmValue 'Start Page') -eq $beforeStart) `
+      ("现在=" + (ReadHklmValue 'Start Page') + " 原来=$beforeStart")
 
 # 重新挂载副本，读回两个路径值 —— 这才证明「卸载后真的落盘」
 & reg.exe unload 'HKU\OSPTCHECK' 2>&1 | Out-Null
@@ -95,6 +134,13 @@ if ($loadOk) {
     Check "我的文档已写入副本 (Personal = D:\OspDocs)" ($personalValue -eq 'D:\OspDocs') "实际=$personalValue"
     Check "收藏夹已写入副本 (Favorites = D:\OspFavs)" ($favoritesValue -eq 'D:\OspFavs') "实际=$favoritesValue"
     Check '路径值是 REG_EXPAND_SZ' (($folders | Select-String -Pattern 'REG_EXPAND_SZ').Count -ge 2)
+
+    # IE 主页：卸载后重新挂载读回 —— 只信读回来的值，不信「写入成功」这句话
+    $ieMain = & reg.exe query 'HKU\OSPTCHECK\Software\Microsoft\Internet Explorer\Main' /v 'Start Page' 2>&1
+    $ieLine = $ieMain | Select-String -Pattern 'Start Page\s+REG_SZ\s+(\S+)$'
+    $ieValue = if ($ieLine) { $ieLine.Matches[0].Groups[1].Value } else { '' }
+    Check 'IE 主页已写入副本并被读回' ($ieValue -eq 'http://osp.example/home') "实际=$ieValue"
+
     & reg.exe unload 'HKU\OSPTCHECK' 2>&1 | Out-Null
 }
 

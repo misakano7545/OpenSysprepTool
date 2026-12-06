@@ -7,6 +7,24 @@
 
 ### Fixed
 
+- **「同步封装前 IE 主页」不再降级为告警 —— 那条「Win10+ 拒绝写入 ACL」的结论是误判**：
+  实测 Win10 22H2 与 Win11 上，`HKLM\SOFTWARE\Microsoft\Internet Explorer\Main`、
+  已登录用户的 `HKCU\...\Internet Explorer\Main`、以及 `Default\NTUSER.DAT` 里的同一键，
+  **都没有**拒绝写入的 ACE（Administrators 与 SYSTEM 都是 FullControl）。
+  `reg add` 三个位置全部返回「操作成功完成」，读回来也对得上。
+  所以上一版写在这里的「写不进只告警」被当成正常结果接受，其实是把误判固化进了验收脚本。
+
+  真正会失败的是另一件事：`--prepare` 常以 SYSTEM 身份跑，那时 `HKCU` 是 SYSTEM 的 hive，
+  里面没有 IE 的 `Main` 键，于是旧代码报「读不到当前用户的主页」直接跳过整项。
+  现在主页来源按 `optimization.ieHomePage` → 当前 HKCU → **HKLM 机器默认**三级取，
+  并把「来源」写进动作说明。
+
+  落点同时从 1 个补到 3 个：默认用户配置单元 + `HKLM` 的 `Start Page` +
+  `HKLM` 的 `Default_Page_URL`。后两个在 `--prepare --execute` 里就落地，
+  即使离线 hive 被占用也不影响主页同步（`tolerateFailure` 现在只为这个情形留着）。
+  `tests/tools/verify_hive.ps1` 的判定从「写入成功**或**告警」改成「三个落点都要真的写、
+  HKLM 读回来是配置的网址、跑完把本机 HKLM 原样还原」，客机 11 项全 PASS。
+
 ### Changed
 
 - **`--checkup` 默认自动提权，提不上去就降级并说明**：体检里有三项读的是 ACL 只给

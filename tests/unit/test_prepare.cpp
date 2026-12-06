@@ -759,7 +759,7 @@ TEST_CASE("prepare: 我的文档与收藏夹走离线 hive，智能/指定两种
     }
 }
 
-TEST_CASE("prepare: IE 主页同步写进默认 hive，且写不进去只告警不中断")
+TEST_CASE("prepare: IE 主页同步写三个落点（机器默认两个 + 默认用户 hive）")
 {
     osp::config::Config cfg;
     cfg.optimization.saveIeHomePage = true;
@@ -769,13 +769,57 @@ TEST_CASE("prepare: IE 主页同步写进默认 hive，且写不进去只告警�
     const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
     REQUIRE(plan.ok);
 
+    // 机器默认：IE 首次运行时把这两个值复制进用户 HKCU（微软 unattend 的 Home_Page 同路）
+    const osp::prepare::Action* machine = findAction(plan, "optimization.saveIeHomePage.machine");
+    REQUIRE(machine != nullptr);
+    CHECK(machine->kind == osp::prepare::ActionKind::RegistrySet);
+    CHECK(machine->hive == "HKLM");
+    CHECK(machine->key == "SOFTWARE\\Microsoft\\Internet Explorer\\Main");
+    CHECK(machine->valueName == "Start Page");
+    CHECK(machine->text == "http://example.com/osp");
+
+    const osp::prepare::Action* defaultPage = findAction(plan, "optimization.saveIeHomePage.defaultPageUrl");
+    REQUIRE(defaultPage != nullptr);
+    CHECK(defaultPage->hive == "HKLM");
+    CHECK(defaultPage->valueName == "Default_Page_URL");
+    CHECK(defaultPage->text == "http://example.com/osp");
+
+    // 默认用户 hive：直接写进去，新用户连「首次运行」都不用等
     const osp::prepare::Action* ie = findAction(plan, "optimization.saveIeHomePage");
     REQUIRE(ie != nullptr);
     CHECK(ie->kind == osp::prepare::ActionKind::HiveSet);
     CHECK(ie->valueName == "Start Page");
     CHECK(ie->text == "http://example.com/osp");
-    // Win10/11 上这个键带拒绝写入的 ACL，必须允许降级为告警 —— 否则整份封装会失败
+    // 留着 tolerateFailure 是为了 hive 被占用时不拖垮整份封装；
+    // 机器默认那两条已经落地，主页照样同步得到
     CHECK(ie->tolerateFailure);
+
+    // 三个落点的值必须一致 —— 不一致就是「机器默认是新站、老用户还是旧站」
+    REQUIRE(plan.actions.size() >= 3);
+}
+
+TEST_CASE("prepare: 默认用户 hive 不存在时 IE 主页只写机器默认，并如实告警")
+{
+    osp::config::Config cfg;
+    cfg.optimization.saveIeHomePage = true;
+    cfg.optimization.ieHomePage = "http://example.com/osp";
+    cfg.optimization.defaultUserHive = "T:\\no-such-dir\\ntuser.dat";
+
+    osp::prepare::Options options = osp::prepare::defaultOptions();
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+
+    CHECK(findAction(plan, "optimization.saveIeHomePage") == nullptr);
+    CHECK(findAction(plan, "optimization.saveIeHomePage.machine") != nullptr);
+    bool warned = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("同步 IE 主页：找不到默认用户配置") != std::string::npos)
+        {
+            warned = true;
+        }
+    }
+    CHECK(warned);
 }
 
 TEST_CASE("prepare: 默认用户 hive 路径可覆盖")
