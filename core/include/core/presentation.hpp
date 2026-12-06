@@ -1,0 +1,121 @@
+#pragma once
+
+// 部署画面的四个呈现模块（对标 SC 的四个独立 exe）
+//
+// SC 把「部署时屏幕上长什么样」做成了四个互相独立的程序：
+//   ScProcessBar.exe  —— Items_Line11「四格进度部署模块」
+//   ScColourPb.exe    —— Items_Line31「多彩进度条部署模块」
+//   Scpicm.exe        —— Items_Line41「图片控件部署模块」
+//   TrueTrans         —— Items_Line22「让部署中所有窗体拥有 Aero 风格的控件」
+// 之前我们只有一个 paint() 里的 switch：四个分支共用同一套布局，只有进度条那一条
+// 画法不同，等于只有一个模块。这里把它们拆成真模块：**布局、配色、窗口样式各自决定**，
+// 页面只负责开窗、缓冲、背景图轮换与把状态喂进来。
+//
+// 为什么模块放在 core 而不是 deploy：单测要直接对每个模块离屏渲染并断言布局差异，
+// 而 deploy/ 只产出 osptd.exe，测试目标链的是 osp::core。
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+namespace osp::deploy {
+
+// 模块执行时需要的一切状态（只读）。页面每帧组一份，模块不持有任何页面状态。
+struct Scene
+{
+    int width = 0;
+    int height = 0;
+    int percent = 0;
+    int doneTasks = 0;
+    int totalTasks = 0;
+    int failedTasks = 0;
+
+    std::string title;      // 顶部标题（空 = 模块自己给默认文案）
+    std::string stageTitle; // 三段文案的标题（SC 的 Text1/2/4）
+    std::string stageText;
+    std::string phaseLabel;
+    int phaseOrdinal = 0;
+    int phaseTotal = 0;
+    std::string taskText;
+    std::string statusLine;
+    std::vector<std::string> recent;
+    bool hotkeyRegistered = false;
+
+    std::string elapsed; // 已用时间，如 "00:42"
+    bool showElapsed = true;
+
+    bool hasFontColor = false;
+    COLORREF fontColor = RGB(226, 232, 240);
+};
+
+// 模块决定的版面。单测拿它断言「四个模块的布局确实不一样」，
+// 而不是只断言「都画了东西」。
+struct Layout
+{
+    RECT title = {};
+    RECT progress = {};
+    RECT caption = {};
+    RECT detail = {};
+    RECT stats = {};
+};
+
+// 页面能提供的背景（背景图与多图轮换在页面里，模块只决定要不要铺）
+class BackgroundSource
+{
+public:
+    virtual ~BackgroundSource() = default;
+    virtual bool hasImage() const = 0;
+    virtual bool paint(HDC dc, int width, int height) = 0;
+};
+
+class PresentationModule
+{
+public:
+    virtual ~PresentationModule() = default;
+
+    virtual const char* id() const = 0;
+    // SC 语言文件里的模块名，界面对照用
+    virtual const char* label() const = 0;
+
+    virtual Layout layout(int width, int height) const = 0;
+
+    // 窗口扩展样式：TrueTrans 要分层/玻璃窗体，其余用 WS_EX_TOPMOST
+    virtual DWORD windowExStyle() const;
+    // TrueTrans 用 DWM 把客户区扩到边框，形成 Aero 玻璃
+    virtual bool usesGlassFrame() const;
+    // DWM 合成是否可用（Win7 起一直可用；服务会话里可能是关的）
+    virtual void onWindowCreated(HWND hwnd) const;
+
+    virtual void paint(HDC dc, const Scene& scene, BackgroundSource* background) const = 0;
+};
+
+struct ModuleInfo
+{
+    std::string id;
+    std::string label;
+};
+
+// id 未知时返回 grid 模块（与 runplan 的校验口径一致：非法值按默认处理）
+PresentationModule* createPresentationModule(const std::string& id);
+
+// 四个模块的 id 与标签，界面下拉与验收脚本共用这一份
+const std::vector<ModuleInfo>& presentationModules();
+
+// ---- 供模块与页面共用的绘制原语（单测也用） ----
+
+void fillRectColor(HDC dc, const RECT& rect, COLORREF color);
+void drawTextLeft(HDC dc, int x, int y, const std::wstring& text, COLORREF color, HFONT font);
+void drawTextAligned(
+    HDC dc, const RECT& area, const std::wstring& text, COLORREF color, HFONT font, UINT flags
+);
+COLORREF blendColor(COLORREF from, COLORREF to, int percent);
+HFONT makeFont(HDC dc, int pointSize, int weight, const wchar_t* face);
+
+// UTF-8 -> UTF-16（模块里所有文案都是 UTF-8 字符串）
+std::wstring toWideText(const std::string& text);
+
+// "#RRGGBB" -> COLORREF
+bool parseHexColor(const std::string& text, COLORREF& color);
+
+} // namespace osp::deploy

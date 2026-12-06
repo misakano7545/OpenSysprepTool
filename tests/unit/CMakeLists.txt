@@ -25,6 +25,7 @@ add_executable(osp_unit_tests
   test_deploy_preflight.cpp
   test_deploy_resume.cpp
   test_deploy_stage.cpp
+  test_presentation.cpp
   test_taskbar.cpp
   test_pppoe.cpp
   test_oem_wallpaper.cpp

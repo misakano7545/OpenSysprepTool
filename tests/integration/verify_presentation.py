@@ -99,6 +99,31 @@ class Bmp:
                 seen.add(self.pixel(x, y))
         return len(seen)
 
+    def row_signature(self) -> tuple:
+        """整幅图的粗粒度签名：每 40 行取一次，记录该行采样到的颜色集合大小与首像素。
+        用来判断「两个模块画出来的是不是同一张图」，不追求哈希级严格。"""
+        signature = []
+        for y in range(0, self.height, 40):
+            row = set()
+            for x in range(0, self.width, 37):
+                row.add(self.pixel(x, y))
+            signature.append((y, len(row), self.pixel(self.width // 2, y), self.pixel(self.width // 8, y)))
+        return tuple(signature)
+
+    def busiest_row_ratio(self) -> float:
+        """最「花」的那一行在整幅图里的相对位置（0=顶部，1=底部）。
+        进度条所在的行颜色跳变最多，所以这个比例能反映进度条画在哪一条高度上。"""
+        best_row = 0
+        best = -1
+        for y in range(0, self.height, 2):
+            row = set()
+            for x in range(0, self.width, 9):
+                row.add(self.pixel(x, y))
+            if len(row) > best:
+                best = len(row)
+                best_row = y
+        return best_row / max(1, self.height)
+
 
 def analyze(path: str) -> tuple[bool, str]:
     """返回 (是否有内容, 说明)。判据：颜色种类要够多，且不能整屏同色。"""
@@ -167,6 +192,7 @@ def main() -> int:
         ("colorBar", "多彩进度条"),
         ("image", "图片控件"),
     ]
+    rendered: dict[str, str] = {}
     for module, label in modules:
         plan_dir = write_plan(
             os.path.join(work, f"plan-{module}"),
@@ -197,6 +223,52 @@ def main() -> int:
         check(f"{module} 输出 RESULT: OK", "RESULT: OK" in output, output[-200:])
         ok, detail = analyze(bmp)
         check(f"{module} 画面有内容", ok, detail)
+        rendered[module] = bmp
+
+    section("四个模块是四套画法（不是一套布局换四个名字）")
+    if len(rendered) == 4:
+        # 1) 四张图两两不同：同一份进度状态，四个模块画出的像素必须不一样
+        signatures = {}
+        for module, path in rendered.items():
+            try:
+                signatures[module] = Bmp(path).row_signature()
+            except ValueError as exc:
+                check(f"{module} 能读出行签名", False, str(exc))
+        names = sorted(signatures)
+        for i, left in enumerate(names):
+            for right in names[i + 1:]:
+                check(
+                    f"{left} 与 {right} 的画面不同",
+                    signatures[left] != signatures[right],
+                    "两张图完全一样，说明模块没真的分开",
+                )
+
+        # 2) 各模块的特征带：进度条所在的纵向区间不一样
+        bars = {}
+        for module, path in rendered.items():
+            try:
+                bars[module] = Bmp(path).busiest_row_ratio()
+            except ValueError:
+                continue
+        if len(bars) == 4:
+            # 最「花」的那一行：四格模块落在中部的步骤条与步骤名一带，
+            # 图片模块落在贴近底部的细进度线与文字带。两者必须明显分开。
+            # （阈值按实测取：四格 0.73、图片 0.88 左右，留出余量）
+            # 只断言「位置差得开」，不断言谁高谁低：
+            # 同一模块在不同屏幕尺寸下最花的那一行会漂（文字行也会被算进去），
+            # 方向性断言会在换分辨率时变成假失败 —— 实测 1024x768 与 1718x918 就出现过翻转。
+            check(
+                "四格与图片的版面落点明显不同",
+                abs(bars["grid"] - bars["image"]) > 0.05,
+                f"grid={bars['grid']:.2f} image={bars['image']:.2f}",
+            )
+            check(
+                "多彩与 Aero 的版面落点明显不同",
+                abs(bars["colorBar"] - bars["trueTrans"]) > 0.05,
+                f"colorBar={bars['colorBar']:.2f} trueTrans={bars['trueTrans']:.2f}",
+            )
+    else:
+        skip("四模块画法差异", f"只有 {len(rendered)} 个模块出了画面")
 
 #-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 异常配置
     section("异常配置不能崩")

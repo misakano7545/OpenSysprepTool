@@ -220,76 +220,9 @@ std::vector<std::string> listImages(const std::string& directory)
     return result;
 }
 
-void fillRect(HDC dc, const RECT& rect, COLORREF color)
-{
-    HBRUSH brush = CreateSolidBrush(color);
-    FillRect(dc, &rect, brush);
-    DeleteObject(brush);
-}
-
-void drawTextLine(HDC dc, int x, int y, const std::wstring& text, COLORREF color, HFONT font)
-{
-    if (text.empty())
-    {
-        return;
-    }
-    HGDIOBJ previousFont = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    TextOutW(dc, x, y, text.c_str(), static_cast<int>(text.size()));
-    SelectObject(dc, previousFont);
-}
-
-// 在矩形里居中画一行文字（垂直也居中）
-void drawTextCentered(HDC dc, const RECT& area, const std::wstring& text, COLORREF color, HFONT font)
-{
-    if (text.empty())
-    {
-        return;
-    }
-    HGDIOBJ previousFont = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    RECT target = area;
-    DrawTextW(
-        dc, text.c_str(), static_cast<int>(text.size()), &target, DT_CENTER | DT_VCENTER | DT_SINGLELINE
-    );
-    SelectObject(dc, previousFont);
-}
-
-COLORREF blend(COLORREF a, COLORREF b, int percent)
-{
-    const int inv = 100 - percent;
-    const int r = (GetRValue(a) * inv + GetRValue(b) * percent) / 100;
-    const int g = (GetGValue(a) * inv + GetGValue(b) * percent) / 100;
-    const int bl = (GetBValue(a) * inv + GetBValue(b) * percent) / 100;
-    return RGB(r, g, bl);
-}
-
 } // namespace
 
 // ---------------------------------------------------------------- Presentation
-
-bool parseHexColor(const std::string& text, COLORREF& color)
-{
-    if (text.size() != 7 || text[0] != '#')
-    {
-        return false;
-    }
-    for (std::size_t i = 1; i < text.size(); ++i)
-    {
-        if (std::isxdigit(static_cast<unsigned char>(text[i])) == 0)
-        {
-            return false;
-        }
-    }
-    const auto component = [&text](std::size_t offset) -> int {
-        const std::string part = text.substr(offset, 2);
-        return static_cast<int>(std::strtol(part.c_str(), nullptr, 16));
-    };
-    color = RGB(component(1), component(3), component(5));
-    return true;
-}
 
 Presentation Presentation::fromPlan(const Plan& plan)
 {
@@ -362,6 +295,8 @@ bool graphicalPageAvailable()
 GraphProgressPage::GraphProgressPage(const Presentation& presentation, int totalTasks)
     : presentation_(presentation), totalTasks_(totalTasks)
 {
+    // 模块在窗口之前选定：窗体的扩展样式与 DWM 玻璃都由模块决定
+    module_ = createPresentationModule(presentation_.module);
     startedAtMs_ = nowMs();
     lastSwitchTick_ = startedAtMs_;
 
@@ -429,7 +364,7 @@ bool GraphProgressPage::createWindow()
     const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
 
     hwnd_ = CreateWindowExW(
-        WS_EX_TOPMOST,
+        module_ != nullptr ? module_->windowExStyle() : WS_EX_TOPMOST,
         kWindowClass,
         L"OpenSysprepTool 部署",
         WS_POPUP,
@@ -449,6 +384,12 @@ bool GraphProgressPage::createWindow()
 
     width_ = screenWidth;
     height_ = screenHeight;
+
+    // Aero 模块在这里把客户区扩成玻璃；其余模块是空实现
+    if (module_ != nullptr)
+    {
+        module_->onWindowCreated(hwnd_);
+    }
 
     HDC screenDc = GetDC(hwnd_);
     memoryDc_ = CreateCompatibleDC(screenDc);
@@ -735,10 +676,47 @@ bool GraphProgressPage::saveToBmp(const std::string& utf8Path, std::string& erro
 
 // ---------------------------------------------------------------- 绘制
 
-void GraphProgressPage::drawBackground(HDC dc)
+// 页面把「有没有背景图 / 怎么铺」交给模块，模块自己决定要不要用
+bool GraphProgressPage::hasBackgroundImage() const
+{
+    return gdiplusImage_ != nullptr || !imagePaths_.empty();
+}
+
+namespace {
+
+class PageBackground final : public BackgroundSource
+{
+public:
+    explicit PageBackground(GraphProgressPage& page) : page_(page)
+    {}
+
+    bool hasImage() const override
+    {
+        return page_.hasBackgroundImage();
+    }
+
+    bool paint(HDC dc, int width, int height) override
+    {
+        (void)width;
+        (void)height;
+        if (!page_.hasBackgroundImage())
+        {
+            return false;
+        }
+        page_.paintBackground(dc);
+        return true;
+    }
+
+private:
+    GraphProgressPage& page_;
+};
+
+} // namespace
+
+void GraphProgressPage::paintBackground(HDC dc)
 {
     RECT full = {0, 0, width_, height_};
-    fillRect(dc, full, RGB(24, 32, 44));
+    fillRectColor(dc, full, RGB(24, 32, 44));
 
     if (gdiplusImage_ != nullptr)
     {
@@ -749,9 +727,6 @@ void GraphProgressPage::drawBackground(HDC dc)
             api.drawImageRect(graphics, gdiplusImage_, 0, 0, width_, height_);
             api.deleteGraphics(graphics);
         }
-        // GDI 没有真正的 alpha 合成：在文字区域压一条实色暗带，保证可读性
-        RECT band = {0, height_ - 240, width_, height_};
-        fillRect(dc, band, RGB(18, 24, 32));
         return;
     }
 
@@ -774,294 +749,39 @@ void GraphProgressPage::drawBackground(HDC dc)
     }
 }
 
-void GraphProgressPage::drawTitle(HDC dc)
-{
-    const COLORREF color = presentation_.hasFontColor ? presentation_.fontColor : RGB(240, 240, 240);
-    HFONT titleFont = CreateFontW(
-        -MulDiv(32, GetDeviceCaps(dc, LOGPIXELSY), 72),
-        0,
-        0,
-        0,
-        FW_SEMIBOLD,
-        FALSE,
-        FALSE,
-        FALSE,
-        DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY,
-        DEFAULT_PITCH,
-        L"Microsoft YaHei"
-    );
-
-    // 没配标题时给一个默认的：空着会让上半屏看起来像没画出来
-    const std::string title = presentation_.title.empty() ? "正在部署系统，请稍候…" : presentation_.title;
-    const std::wstring wide = toWide(title);
-
-    // 标题水平居中，垂直放在上方 1/6 处
-    RECT area = {80, height_ / 6, width_ - 80, height_ / 6 + 60};
-    HGDIOBJ previousFont = SelectObject(dc, titleFont);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    DrawTextW(dc, wide.c_str(), static_cast<int>(wide.size()), &area, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-    SelectObject(dc, previousFont);
-    DeleteObject(titleFont);
-}
-
-void GraphProgressPage::paintGrid(HDC dc, const RECT& area, int percent)
-{
-    // 四格进度：SC 的「四格进度」模块。
-    // 四格代表 0–25–50–75–100% 的完成度，不是「一个阶段一格」——
-    // 旁边补一个百分比，免得 5 个阶段配 4 格让人误读。
-    const int gap = 12;
-    const int cellWidth = (area.right - area.left - gap * 3) / 4;
-    const int filled = (percent * 4 + 99) / 100;
-
-    for (int i = 0; i < 4; ++i)
-    {
-        RECT cell = {
-            area.left + i * (cellWidth + gap),
-            area.top,
-            area.left + i * (cellWidth + gap) + cellWidth,
-            area.bottom,
-        };
-        fillRect(dc, cell, i < filled ? RGB(58, 150, 240) : RGB(52, 62, 78));
-    }
-
-    HFONT font = CreateFontW(
-        -MulDiv(18, GetDeviceCaps(dc, LOGPIXELSY), 72),
-        0,
-        0,
-        0,
-        FW_NORMAL,
-        FALSE,
-        FALSE,
-        FALSE,
-        DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY,
-        DEFAULT_PITCH,
-        L"Microsoft YaHei"
-    );
-    char buffer[16] = {};
-    std::snprintf(buffer, sizeof(buffer), "%d%%", percent);
-    RECT textArea = {area.right + 16, area.top, area.right + 96, area.bottom};
-    drawTextCentered(dc, textArea, toWide(buffer), RGB(230, 236, 245), font);
-    DeleteObject(font);
-}
-
-void GraphProgressPage::paintTrueTrans(HDC dc, const RECT& area, int percent)
-{
-    // Aero 风格：浅色底槽 + 渐变高光 + 右侧百分比
-    RECT track = area;
-    fillRect(dc, track, RGB(46, 56, 72));
-
-    RECT fillArea = track;
-    fillArea.right = track.left + (track.right - track.left) * percent / 100;
-    if (fillArea.right > fillArea.left)
-    {
-        fillRect(dc, fillArea, RGB(86, 178, 255));
-        RECT highlight = fillArea;
-        highlight.bottom = fillArea.top + (fillArea.bottom - fillArea.top) / 2;
-        fillRect(dc, highlight, RGB(150, 210, 255));
-    }
-
-    HFONT font = CreateFontW(
-        -MulDiv(18, GetDeviceCaps(dc, LOGPIXELSY), 72),
-        0,
-        0,
-        0,
-        FW_NORMAL,
-        FALSE,
-        FALSE,
-        FALSE,
-        DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY,
-        DEFAULT_PITCH,
-        L"Microsoft YaHei"
-    );
-    char buffer[16] = {};
-    std::snprintf(buffer, sizeof(buffer), "%d%%", percent);
-    RECT textArea = area;
-    textArea.left = area.right + 16;
-    textArea.right = textArea.left + 80;
-    drawTextCentered(dc, textArea, toWide(buffer), RGB(230, 236, 245), font);
-    DeleteObject(font);
-}
-
-void GraphProgressPage::paintColorBar(HDC dc, const RECT& area, int percent)
-{
-    // 多彩进度条：按进度分段换色
-    RECT track = area;
-    fillRect(dc, track, RGB(40, 48, 62));
-
-    RECT fillArea = track;
-    fillArea.right = track.left + (track.right - track.left) * percent / 100;
-    if (fillArea.right > fillArea.left)
-    {
-        const COLORREF from = percent < 50 ? RGB(255, 176, 32) : RGB(64, 196, 120);
-        const COLORREF to = percent < 50 ? RGB(255, 96, 64) : RGB(120, 232, 168);
-        const int width = fillArea.right - fillArea.left;
-        for (int x = 0; x < width; ++x)
-        {
-            RECT line = {fillArea.left + x, fillArea.top, fillArea.left + x + 1, fillArea.bottom};
-            fillRect(dc, line, blend(from, to, width == 0 ? 0 : x * 100 / width));
-        }
-    }
-}
-
-void GraphProgressPage::paintImageModule(HDC dc, const RECT& area, int percent)
-{
-    // 图片控件：背景图已经铺满，这里只画一条细进度线与百分比
-    RECT line = area;
-    line.bottom = area.top + 6;
-    fillRect(dc, line, RGB(30, 38, 50));
-
-    RECT fillArea = line;
-    fillArea.right = line.left + (line.right - line.left) * percent / 100;
-    if (fillArea.right > fillArea.left)
-    {
-        fillRect(dc, fillArea, RGB(120, 220, 160));
-    }
-}
-
 void GraphProgressPage::paint(HDC dc)
 {
-    drawBackground(dc);
-    drawTitle(dc);
-
-    const int percent = totalTasks_ <= 0 ? 0 : std::min(100, doneTasks_ * 100 / totalTasks_);
-
-    // 进度条放在屏幕中偏下（55% 处），文字块紧跟其后 —— 与 SC 的部署页观感一致，
-    // 而不是把所有内容都堆在屏幕最底部。
-    const int barTop = height_ * 55 / 100;
-    RECT progressArea = {80, barTop, width_ - 160, barTop + 30};
-    switch (presentation_.module == "trueTrans"      ? 1
-                : presentation_.module == "colorBar" ? 2
-                : presentation_.module == "image"    ? 3
-                                                     : 0)
+    if (module_ == nullptr)
     {
-    case 1:
-        paintTrueTrans(dc, progressArea, percent);
-        break;
-    case 2:
-        paintColorBar(dc, progressArea, percent);
-        break;
-    case 3:
-        paintImageModule(dc, progressArea, percent);
-        break;
-    default:
-        paintGrid(dc, progressArea, percent);
-        break;
+        return;
     }
 
-    HFONT bodyFont = CreateFontW(
-        -MulDiv(16, GetDeviceCaps(dc, LOGPIXELSY), 72),
-        0,
-        0,
-        0,
-        FW_NORMAL,
-        FALSE,
-        FALSE,
-        FALSE,
-        DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY,
-        DEFAULT_PITCH,
-        L"Microsoft YaHei"
-    );
-    HFONT monoFont = CreateFontW(
-        -MulDiv(14, GetDeviceCaps(dc, LOGPIXELSY), 72),
-        0,
-        0,
-        0,
-        FW_NORMAL,
-        FALSE,
-        FALSE,
-        FALSE,
-        DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS,
-        CLEARTYPE_QUALITY,
-        FIXED_PITCH,
-        L"Consolas"
-    );
+    // 页面只负责「攒一份状态 + 交出背景能力」，版面与画法全在模块里
+    Scene scene;
+    scene.width = width_;
+    scene.height = height_;
+    scene.percent = totalTasks_ <= 0 ? 0 : std::min(100, doneTasks_ * 100 / totalTasks_);
+    scene.doneTasks = totalTasks_ > 0 ? std::min(doneTasks_, totalTasks_) : doneTasks_;
+    scene.totalTasks = totalTasks_;
+    scene.failedTasks = failedTasks_;
+    scene.title = presentation_.title;
+    scene.stageTitle = stageTitle_;
+    scene.stageText = stageText_;
+    scene.phaseLabel = phaseLabel_;
+    scene.phaseOrdinal = phaseOrdinal_;
+    scene.phaseTotal = phaseTotal_;
+    scene.taskText = taskText_;
+    scene.statusLine = statusLine_;
+    scene.recent = recent_;
+    scene.hotkeyRegistered = hotkeyRegistered_;
+    scene.elapsed = formatDuration(nowMs() - startedAtMs_);
+    scene.showElapsed = presentation_.showElapsed;
+    scene.hasFontColor = presentation_.hasFontColor;
+    scene.fontColor = presentation_.fontColor;
 
-    const COLORREF color = presentation_.hasFontColor ? presentation_.fontColor : RGB(226, 232, 240);
-
-    int y = barTop + 56;
-    if (!stageTitle_.empty())
-    {
-        drawTextLine(dc, 80, y, toWide(stageTitle_), color, bodyFont);
-        y += 34;
-    }
-    if (!stageText_.empty())
-    {
-        drawTextLine(dc, 80, y, toWide(stageText_), blend(color, RGB(24, 32, 44), 40), bodyFont);
-        y += 30;
-    }
-    if (!phaseLabel_.empty())
-    {
-        drawTextLine(
-            dc,
-            80,
-            y,
-            toWide(
-                "阶段 " + std::to_string(phaseOrdinal_) + "/" + std::to_string(phaseTotal_) + "  " +
-                phaseLabel_
-            ),
-            color,
-            bodyFont
-        );
-        y += 30;
-    }
-    if (!taskText_.empty())
-    {
-        drawTextLine(dc, 80, y, toWide(taskText_), blend(color, RGB(24, 32, 44), 30), bodyFont);
-        y += 28;
-    }
-    if (!statusLine_.empty())
-    {
-        drawTextLine(dc, 80, y, toWide(statusLine_), RGB(120, 220, 160), bodyFont);
-        y += 28;
-    }
-
-    for (std::size_t i = 0; i < recent_.size() && i < 3; ++i)
-    {
-        drawTextLine(dc, 80, y, toWide(recent_[recent_.size() - 1 - i]), RGB(150, 162, 178), monoFont);
-        y += 22;
-    }
-
-    // 预览模式下计划里的 taskCount 可能与实际画的条数不同，显示时夹到 [0, total]
-    const int shownDone = totalTasks_ > 0 ? std::min(doneTasks_, totalTasks_) : doneTasks_;
-    char stats[160] = {};
-    std::snprintf(
-        stats,
-        sizeof(stats),
-        "完成 %d / %d    失败 %d    已用 %s",
-        shownDone,
-        totalTasks_,
-        failedTasks_,
-        formatDuration(nowMs() - startedAtMs_).c_str()
-    );
-    RECT statsArea = {80, height_ - 60, width_ - 80, height_ - 24};
-    drawTextLine(dc, statsArea.left, statsArea.top, toWide(stats), RGB(180, 190, 205), monoFont);
-
-    if (hotkeyRegistered_)
-    {
-        RECT hintArea = {width_ - 420, height_ - 60, width_ - 80, height_ - 24};
-        drawTextCentered(dc, hintArea, L"显示异常按 Ctrl+F11 恢复", RGB(130, 142, 158), monoFont);
-    }
-
-    DeleteObject(bodyFont);
-    DeleteObject(monoFont);
+    PageBackground background(*this);
+    module_->paint(dc, scene, &background);
 }
-
-// ---------------------------------------------------------------- Sink
 
 void GraphProgressPage::phaseStart(const Phase& phase, int ordinal, int total)
 {

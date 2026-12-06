@@ -18,6 +18,7 @@
 #include <windows.h>
 
 #include "core/deploy.hpp"
+#include "core/presentation.hpp"
 
 namespace osp::deploy {
 
@@ -72,6 +73,11 @@ public:
     // 进度页自己的消息泵。执行器在长任务之间会调用它，保证窗口不假死。
     void pump();
 
+    // 背景：模块通过 BackgroundSource 回问页面「有没有图 / 把图铺上去」。
+    // 这两个方法对模块是接口的一部分，所以放在 public。
+    bool hasBackgroundImage() const;
+    void paintBackground(HDC dc);
+
     // 把当前画面存成 24 位 BMP。
     // 验收需要它：CI 与锁屏会话里看不见窗口，只能靠「自己画出像素再存盘」证明
     // 页面真的渲染了，而不是「窗口建起来了但一片黑」。
@@ -87,14 +93,10 @@ private:
     void loadImages();
     void advanceImageIfNeeded();
     void paint(HDC dc);
-    void paintGrid(HDC dc, const RECT& area, int percent);
-    void paintTrueTrans(HDC dc, const RECT& area, int percent);
-    void paintColorBar(HDC dc, const RECT& area, int percent);
-    void paintImageModule(HDC dc, const RECT& area, int percent);
-    void drawBackground(HDC dc);
-    void drawTitle(HDC dc);
 
     Presentation presentation_;
+    // 呈现模块：四个模块各有自己的布局、配色与窗口样式（见 core/presentation.hpp）
+    PresentationModule* module_ = nullptr;
     int totalTasks_ = 0;
     int doneTasks_ = 0;
     int failedTasks_ = 0;
