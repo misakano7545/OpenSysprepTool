@@ -2016,40 +2016,54 @@ Plan build(const config::Config& cfg, const Options& options)
                 continue;
             }
 
-            Action action = makeRegistryAction(
-                ActionKind::RegistrySet,
-                tweak->id,
-                "系统优化（SC 优化项）",
-                tweak->title,
-                "optimization.sysTweaks",
-                tweak->hive == tweaks::Hive::CurrentUser ? "HKCU" : "HKLM",
-                tweak->path,
-                tweak->name,
-                tweak->type == tweaks::ValueType::Integer
-                    ? "dword"
-                    : (tweak->type == tweaks::ValueType::String ? "sz" : "binary")
-            );
+            // 一条优化项可能写多个值（SC 的 `reg|aero` 要写 7 个），
+            // 所以这里按值展开成多条动作；只有一个值的项保持原来的 id 不变，
+            // 多值的按 `tweak.aeroEffects[3]` 编号 —— 回滚账本按 id 记，
+            // 没有后缀就分不清是哪一条值了。
+            for (std::size_t index = 0; index < tweak->values.size(); ++index)
+            {
+                const tweaks::ValueEntry& entry = tweak->values[index];
+                std::string actionId = tweak->id;
+                if (tweak->values.size() > 1)
+                {
+                    actionId += "[" + std::to_string(index) + "]";
+                }
 
-            if (tweak->type == tweaks::ValueType::Integer)
-            {
-                action.dword = static_cast<std::uint32_t>(std::stoul(tweak->value));
+                Action action = makeRegistryAction(
+                    ActionKind::RegistrySet,
+                    actionId,
+                    "系统优化（SC 优化项）",
+                    tweak->title,
+                    "optimization.sysTweaks",
+                    entry.hive == tweaks::Hive::CurrentUser ? "HKCU" : "HKLM",
+                    entry.path,
+                    entry.name,
+                    entry.type == tweaks::ValueType::Integer
+                        ? "dword"
+                        : (entry.type == tweaks::ValueType::String ? "sz" : "binary")
+                );
+
+                if (entry.type == tweaks::ValueType::Integer)
+                {
+                    action.dword = static_cast<std::uint32_t>(std::stoul(entry.value));
+                }
+                else if (entry.type == tweaks::ValueType::String)
+                {
+                    action.text = entry.value;
+                }
+                else
+                {
+                    // SC 表里的 binary 值是 "00000000" 这种以字节为单位的十六进制串，
+                    // 而 Action::bytesHex 按字节对存，所以原样搬即可。
+                    action.bytesHex = entry.value;
+                }
+                action.requiresReboot = tweak->requiresReboot;
+                if (!tweak->scLabel.empty())
+                {
+                    action.note = "SC " + tweak->scLabel;
+                }
+                plan.actions.push_back(std::move(action));
             }
-            else if (tweak->type == tweaks::ValueType::String)
-            {
-                action.text = tweak->value;
-            }
-            else
-            {
-                // SC 表里的 binary 值是 "00000000" 这种以字节为单位的十六进制串，
-                // 而 Action::bytesHex 按字节对存，所以原样搬即可。
-                action.bytesHex = tweak->value;
-            }
-            action.requiresReboot = tweak->requiresReboot;
-            if (!tweak->scLabel.empty())
-            {
-                action.note = "SC " + tweak->scLabel;
-            }
-            plan.actions.push_back(std::move(action));
         }
 
         // 语言文件里有描述、但没有原始数据的那几条：如实报「尚未实现」，

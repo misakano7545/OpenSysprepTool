@@ -2155,3 +2155,136 @@ Win10 客机（SYSTEM 计划任务，先在两个启动文件夹各放一个 `OS
 冒烟测试新增三条**读控件文本**的断言（不是读模型）：结果表里必须出现
 `启动项_文件` / `启动项_服务名` / `启动项_计划任务` 三行。只查模型不够 ——
 模型有、控件里丢了的情况在本仓库真实发生过。
+
+### 11.23 系统优化项补到 33 条：六条「命名记录」的值是从写入函数里读出来的
+
+上一版把优化表写成「27 条普通记录 + 6 条只有文案没有记录」。后半句是错的，
+原因也简单：只认 `reg|2|...` / `reg|3|...` 这种第二段是寄存器号的记录，
+而 SC 的表里还有 **六条第二段是名字**的记录。
+
+#### 记录表长什么样
+
+整串记录是带长度前缀的 UTF-16 串，`reg|` / `cmd|` 开头：
+
+```
+reg|3|integer|SYSTEM\ControlSet001\Control\Session Manager|AutoChkTimeOut|5
+reg|2|string|Control Panel\Desktop|AutoEndTasks|1
+reg|2|binary|Software\...\Explorer|Link|00000000
+cmd|powercfg /hibernate off
+
+reg|aero        reg|DoReport     reg|Netfast
+reg|PMTU        reg|Netcmd       reg|sdmsg
+```
+
+**为什么以前扫 xref 扫不到**：这个主程序是易语言编译的，字符串常量的引用不是
+`lea rcx,[rip+disp]`，而是 **`mov edx, 0x92xxxx`（32 位立即数）** —— 镜像基址
+0x400000，地址装得进 32 位。按 `lea` 扫一律扫空，看起来就像「代码里没有引用」。
+改成扫 `B8+r + imm32` 之后，95 个字符串引用全部现形（§11.23 的地址表就是这么来的）。
+
+表在镜像里有两份副本，内容不完全一样：
+
+| 副本 | 位置（文件偏移） | 记录数 | 独有 |
+|---|---|---|---|
+| A（主用） | `0x523788`–`0x526584` | 33 | 大部分 |
+| B | `0x52e550`–`0x52ffd8` | 17 | `reg\|Boot`（`optimize_Boot`）、`reg\|NoSimpleNetIDList`（`optimize_RefreshFile`） |
+
+两份合起来 35 条，其中普通记录 25 条、命名记录 6 条、命令记录 2 条 —— 与
+`core/tweaks` 里的 33 条（A 的 33 条 + B 独有的 2 条）对应。B 副本里的 `Boot`
+与 `NoSimpleNetIDList` 如果漏掉，体检就会少报两项。
+
+#### 六条命名记录：值在写入函数里
+
+写入函数在 `0x93f0a0`–`0x93f5f0`（B 副本的孪生在 `0x948d40` 起），结构是
+「读记录的第二个字段 → 比较名字 → 一连串固定写值」。每个写值调用长这样：
+
+```
+push 2                  ; 值（整数）
+push 0
+push 0f003f             ; samDesired
+mov  ecx, <值名>        ; 0x93fd3c = "VisualFXSetting"
+mov  edx, <键路径>      ; 0x93fd68 = "Software\...\Explorer\VisualEffects"
+mov  eax, 80000001      ; hive：80000001=HKCU, 80000002=HKLM
+call 0x7df3a8           ; RegCreateKeyEx + RegSetValueEx 的包装
+```
+
+对应的分支（地址 → 名字）：
+
+| 地址 | 记录名 | 写什么 |
+|---|---|---|
+| `0x93f173` | `aero` | 见下表 |
+| `0x93f26b` | `DoReport` | `DoReport=0`、`ShowUI=0`（HKLM） |
+| `0x93f2ce` | `Netfast` | `SackOpts=1`、`TcpMaxDupAcks=2`（HKLM） |
+| `0x93f331` | `PMTU` | `EnablePMTUDiscovery=1`、`EnablePMTUBHDetect=1`（HKLM） |
+| `0x93f394` | `Netcmd` | `MaxThreads=0x1e(30)`、`MaxCollectionCount=0x20(32)`、`MaxCmds=0x1e(30)`（HKLM） |
+| `0x93f414` | `sdmsg` | `ShutdownReasonUI=0`、`ShutdownReasonOn=0`（HKLM） |
+
+`aero` 的七个值（`0x93f183`–`0x93f24e`，全部 HKCU）：
+
+| 键 | 值名 | 值 |
+|---|---|---|
+| `...\Explorer\Advanced` | `ListviewAlphaSelect` | 0 |
+| `...\Explorer\Advanced` | `TaskbarAnimations` | 0 |
+| `...\Explorer\VisualEffects\CursorShadow` | `DefaultApplied` | 0 |
+| `...\Explorer\VisualEffects\DropShadow` | `DefaultApplied` | 0 |
+| `...\Explorer\VisualEffects\MenuAnimation` | `DefaultApplied` | 0 |
+| `...\Explorer\VisualEffects\TaskbarAnimations` | `DefaultApplied` | 0 |
+| `...\Explorer\VisualEffects` | `VisualFXSetting` | 2 |
+
+旁证是同一套值得**体检**函数：`0x91fc30`–`0x9200xx` 先读 `ListviewAlphaSelect`、
+再逐个读四个子键的 `DefaultApplied`、最后 `cmp eax, 2` 判 `VisualFXSetting` ——
+六项全为 0、总开关为 2 才算「已优化」。这与写入函数一侧完全对上，不是从文案猜的。
+
+#### 语言键与记录的配对：按代码顺序，不按语义
+
+每个检查块的结构是「引用 `reg|XXX` → 引用 `optimize_YYY` → 写结论」，所以
+按地址顺序配对就是权威映射。由此发现 SC 自己的文案与记录语义**常常错位**：
+
+| 记录 | SC 配的语言键 | 文案说的是 |
+|---|---|---|
+| `reg\|NoLowDiskSpaceChecks` | `optimize_diskrw` | 优化磁盘性能 |
+| `reg\|DesktopProcess` | `optimize_Process` | 优化程序进程 |
+| `reg\|AutoRestartShell` | `optimize_AutoRefresh` | 异常后自动刷新 |
+| `reg\|WaitToKillAppTimeout` | `optimize_Toolwkilltime` | 优化程序反应时间 |
+| `reg\|NoSimpleNetIDList` | `optimize_RefreshFile` | 文件列表刷新策略 |
+| `reg\|disablecad` | `optimize_Cmsgsd` | 禁止非法关机的关机原因提示 |
+
+照抄配对（`scLabel`）便于和 SC 界面对照；标题仍写这条记录**实际做了什么**，
+不然用户会看到「优化磁盘性能」却只是关了空间不足提示。
+
+#### 两处必须修正的地方
+
+1. **`disablecad` 是 HKLM，不是 HKCU。** 记录是 `reg|3|integer|Software\...\Policies\system|disablecad|1`，
+   体检函数 `0x920070` 用的也是 `mov eax, 0x80000002`（HKLM）。上一版按直觉写成
+   HKCU，体检与修复会一起错 —— 两边同时错就永远看不出问题。本轮改成 HKLM。
+2. **六条命名记录必须展开成多值**，一条记录写 7 个值（aero）。`Tweak` 因此从
+   「一个值」变成 `std::vector<ValueEntry>`；`--prepare` 展开成多条动作，
+   id 带 `[i]` 后缀，否则回滚账本分不清是哪一条值。
+
+`ControlSet001` → `CurrentControlSet` 的改写照旧（唯一刻意偏离数据的地方）。
+
+#### 实机与验收
+
+宿主（Win11，`--repair --execute` 真实写入后回滚）：
+
+```
+体检：33 条优化项
+aero evidence = Advanced\ListviewAlphaSelect = 1；Advanced\TaskbarAnimations = 1；
+                VisualEffects\CursorShadow\DefaultApplied = 1；…（七条全列出）
+修复：写入 45 个注册表值 → 复查全部转为「已优化」→ --rollback 全部还原
+```
+
+```
+单测   345 例 / 30,017 断言（新增 test_tweaks.cpp 9 例：
+       33 条 / 45 值、id 与语言键唯一、aero 七值、Netcmd 30/32/30、
+       Netfast 2 而非 3、disablecad 在 HKLM、无 ControlSet001、配对关系）
+冒烟   400 项 0 失败
+verify_tweaks 29 项（新增六条命名记录「值都落到了」的断言，evidence 逐条核对）
+verify_prepare 211 项（新增 aero 展开 7 个动作、disableCad 落 HKLM）
+x64 / x86 两架构 0 warning（/WX）
+```
+
+#### 一个操作教训
+
+`clang-format -i` 不能喂 `CMakeLists.txt`：它会把 CMake 当 C++ 重排
+（`add_executable(...#单元测试` 开头被当成宏，整段被打散）。本轮踩到了，
+`git checkout` 回来重新加一行了事。格式检查只喂 `.cpp/.hpp`。

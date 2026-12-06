@@ -52,46 +52,70 @@
 
 ### 系统优化项（33 条，SC 自带数据表）
 
-SC 把优化项存成一条条 `序号|类型|路径|键名|值` 的记录（序号 2 = HKCU、3 = HKLM）。
-下列 27 条已从二进制逐字提取，是**数据而不是猜测**：
+SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的记录（寄存器号 2 = HKCU、
+3 = HKLM），命令类的记录写 `cmd|...`。整张表一共 **33 条**：25 条普通记录 +
+6 条「命名记录」+ 2 条命令记录。
+
+先看 25 条普通记录（数据而不是猜测；# 是记录在原表里的序号）：
 
 | # | SC 描述键 | 注册表位置 | 键名 | 值 |
 |---|---|---|---|---|
-| 1 | `optimize_diskouttime` | `SYSTEM\ControlSet001\Control\Session Manager` | `AutoChkTimeOut` | `5` (int) |
-| 2 | — | `Software\...\Policies\Explorer` | `NoLowDiskSpaceChecks` | `1` (int) |
-| 3 | `optimize_Memory` | `SYSTEM\ControlSet001\Control\Session Manager\Memory Management` | `IoPageLockLimit` | `134217728` (int) |
-| 4 | `optimize_Closetool` | `Control Panel\Desktop` | `AutoEndTasks` | `1` (str) |
-| 5 | `optimize_Pro` | `Software\Microsoft\Windows\CurrentVersion\Explorer` | `DesktopProcess` | `1` (int) |
-| 6 | — | `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon` | `AutoRestartShell` | `1` (int) |
-| 7 | `optimize_Toolwtime` | `Control Panel\Desktop` | `HungAppTimeout` | `3000` (str) |
-| 8 | `optimize_Toolwtime` | `Control Panel\Desktop` | `WaitToKillAppTimeout` | `10000` (str) |
-| 9 | `optimize_Pro` | `SYSTEM\ControlSet001\Control\PriorityControl` | `Win32PriorityControl` | `38` (int) |
-| 10 | `optimize_BsReboot` | `SYSTEM\ControlSet001\Control\CrashControl` | `AutoReboot` | `0` (int) |
-| 11 | `optimize_EditReg` | `SYSTEM\ControlSet001\Control\SecurePipeServers\winreg` | `remoteregaccess` | `1` (int) |
-| 12 | `optimize_AeDebug` | `SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug` | `Auto` | `0` (str) |
-| 13 | `optimize_NTFS` | `SYSTEM\ControlSet001\Control\FileSystem` | `NtfsDisableLastAccessUpdate` | `1` (int) |
-| 14 | `optimize_Datasave` | `SOFTWARE\Microsoft\Windows\CurrentVersion\OptimalLayout` | `EnableAutoLayout` | `1` (int) |
-| 15 | `optimize_MaxCached` | `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer` | `Max Cached Icons` | `2000` (str) |
-| 16 | `optimize_IEConnect` | `Software\Microsoft\Windows\CurrentVersion\Internet Settings` | `MaxConnectionsPer1_0Server` | `10` (int) |
-| 17 | `optimize_Drvcat` | `Software\Policies\Microsoft\Windows NT\Driver Signing` | `BehaviorOnFailedVerify` | `0` (int) |
-| 18 | `optimize_USBauto` | `SYSTEM\ControlSet001\Services\USBSTOR` | `AutoRun` | `1` (int) |
-| 19 | `optimize_Winstime` | `SYSTEM\ControlSet001\services\NetBT\Parameters` | `NameSrvQueryTimeout` | `3000` (int) |
-| 20 | `optimize_NetTTL` | `SYSTEM\ControlSet001\services\Tcpip\Parameters` | `DefaultTTL` | `64` (int) |
-| 21 | `optimize_NetOpts` | `SYSTEM\ControlSet001\services\Tcpip\Parameters` | `Tcp1323Opts` | `1` (int) |
-| 22 | `optimize_Dellnk` | `Software\Microsoft\Windows\CurrentVersion\Explorer` | `Link` | `00000000` (binary) |
-| 23 | `optimize_Mousetime` | `Control Panel\Mouse` | `mousehovertime` | `100` (str) |
-| 24 | `optimize_MenuShow` | `Control Panel\desktop` | `MenuShowDelay` | `0` (str) |
-| 25 | — | `Software\Microsoft\Windows\CurrentVersion\Policies\system` | `disablecad` | `1` (int) |
-| 26 | `optimize_Boot` | `SOFTWARE\Microsoft\Dfrg\BootOptimizeFunction` | `Enable` | `Y` (str) |
-| 27 | — | `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer` | `NoSimpleNetIDList` | `1` (int) |
+| 3 | `optimize_diskouttime` | `SYSTEM\ControlSet001\Control\Session Manager` | `AutoChkTimeOut` | `5` (int) |
+| 4 | `optimize_diskrw` | `Software\...\Policies\Explorer` | `NoLowDiskSpaceChecks` | `1` (int) |
+| 5 | `optimize_Memory` | `SYSTEM\ControlSet001\Control\Session Manager\Memory Management` | `IoPageLockLimit` | `134217728` (int) |
+| 6 | `optimize_Closetool` | `Control Panel\Desktop` | `AutoEndTasks` | `1` (str) |
+| 7 | `optimize_Process` | `Software\Microsoft\Windows\CurrentVersion\Explorer` | `DesktopProcess` | `1` (int) |
+| 8 | `optimize_AutoRefresh` | `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon` | `AutoRestartShell` | `1` (int) |
+| 9 | `optimize_Toolwtime` | `Control Panel\Desktop` | `HungAppTimeout` | `3000` (str) |
+| 10 | `optimize_Toolwkilltime` | `Control Panel\Desktop` | `WaitToKillAppTimeout` | `10000` (str) |
+| 11 | `optimize_Pro` | `SYSTEM\ControlSet001\Control\PriorityControl` | `Win32PriorityControl` | `38` (int) |
+| 12 | `optimize_BsReboot` | `SYSTEM\ControlSet001\Control\CrashControl` | `AutoReboot` | `0` (int) |
+| 13 | `optimize_EditReg` | `SYSTEM\ControlSet001\Control\SecurePipeServers\winreg` | `remoteregaccess` | `1` (int) |
+| 14 | `optimize_AeDebug` | `SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug` | `Auto` | `0` (str) |
+| 16 | `optimize_NTFS` | `SYSTEM\ControlSet001\Control\FileSystem` | `NtfsDisableLastAccessUpdate` | `1` (int) |
+| 17 | `optimize_Datasave` | `SOFTWARE\Microsoft\Windows\CurrentVersion\OptimalLayout` | `EnableAutoLayout` | `1` (int) |
+| 18 | `optimize_MaxCached` | `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer` | `Max Cached Icons` | `2000` (str) |
+| 19 | `optimize_IEConnect` | `Software\Microsoft\Windows\CurrentVersion\Internet Settings` | `MaxConnectionsPer1_0Server` | `10` (int) |
+| 20 | `optimize_Drvcat` | `Software\Policies\Microsoft\Windows NT\Driver Signing` | `BehaviorOnFailedVerify` | `0` (int) |
+| 21 | `optimize_USBauto` | `SYSTEM\ControlSet001\Services\USBSTOR` | `AutoRun` | `1` (int) |
+| 22 | `optimize_Winstime` | `SYSTEM\ControlSet001\services\NetBT\Parameters` | `NameSrvQueryTimeout` | `3000` (int) |
+| 24 | `optimize_NetTTL` | `SYSTEM\ControlSet001\services\Tcpip\Parameters` | `DefaultTTL` | `64` (int) |
+| 26 | `optimize_NetOpts` | `SYSTEM\ControlSet001\services\Tcpip\Parameters` | `Tcp1323Opts` | `1` (int) |
+| 28 | `optimize_Dellnk` | `Software\Microsoft\Windows\CurrentVersion\Explorer` | `Link` | `00000000` (binary) |
+| 29 | `optimize_Mousetime` | `Control Panel\Mouse` | `mousehovertime` | `100` (str) |
+| 30 | `optimize_MenuShow` | `Control Panel\desktop` | `MenuShowDelay` | `0` (str) |
+| 32 | `optimize_Cmsgsd` | **`HKLM`** `Software\Microsoft\Windows\CurrentVersion\Policies\system` | `disablecad` | `1` (int) |
 
-另有 6 条在语言文件里有描述、但二进制里没有对应的单行记录（走命令或另有实现）：
-`optimize_Aero`、`optimize_RefreshFile`、`optimize_Process`、`optimize_AutoRefresh`、
-`optimize_Cmsgsd`、`optimize_Sdmsg`（后者已由 `closeRebootDialog` 覆盖）。
+再看 6 条「命名记录」—— 记录的第二段不是数字而是名字，一个记录写多个值，
+写什么由 SC 的固定代码决定（反汇编见 §11.23）：
 
-> 实现约定：`ControlSet001` 一律改写为 `CurrentControlSet` —— 目标机的当前控制集不一定是
-> 001，照抄会把设置写到一份没被使用的控制集里。这是唯一一处刻意偏离 SC 数据的地方，
-> 原因写在代码注释里。
+| # | 记录 | 写什么 | 落点 |
+|---|---|---|---|
+| 15 | `reg\|DoReport` | `DoReport=0`、`ShowUI=0` | `HKLM\SOFTWARE\Microsoft\PCHealth\ErrorReporting` |
+| 23 | `reg\|Netfast` | `SackOpts=1`、`TcpMaxDupAcks=2` | `HKLM\SYSTEM\...\services\Tcpip\Parameters` |
+| 25 | `reg\|PMTU` | `EnablePMTUDiscovery=1`、`EnablePMTUBHDetect=1` | 同上 |
+| 27 | `reg\|Netcmd` | `MaxThreads=30`、`MaxCollectionCount=32`、`MaxCmds=30` | `HKLM\SYSTEM\...\LanmanWorkstation\Parameters` |
+| 31 | `reg\|aero` | `ListviewAlphaSelect=0`、`TaskbarAnimations=0`、四个 `VisualEffects\<子键>\DefaultApplied=0`、`VisualFXSetting=2` | `HKCU\Software\...\Explorer\...` |
+| 33 | `reg\|sdmsg` | `ShutdownReasonUI=0`、`ShutdownReasonOn=0` | `HKLM\Software\Policies\Microsoft\Windows NT\Reliability` |
+
+两条命令记录：`cmd|powercfg /hibernate off`（休眠项，`envcheck` 的休眠检查消费）、
+`cmd|sfc /purgecache`（工序 6 的 ClearDllcache）。
+
+> **上一版这节写错了一句**：说「另有 6 条语言键在二进制里没有记录」——那是只认
+> `reg|2|` / `reg|3|` 这种带寄存器号的记录造成的误判。`reg|aero` 这类命名记录一直都在，
+> 值也确实存在（在写入函数里，以立即数的形式）。现在 34 个 `optimize_*` 语言键
+> **全部**能对上记录，`tweaks::unresolvedLabels()` 返回空。
+
+> 实现约定一：`ControlSet001` 一律改写为 `CurrentControlSet` —— 目标机的当前控制集
+> 不一定是 001，照抄会把设置写到一份没被使用的控制集里。这是唯一一处刻意偏离
+> SC 数据的地方，原因写在代码注释里。
+>
+> 实现约定二：`disablecad` 落 **HKLM**。记录写的是 `reg|3`，SC 自己的体检代码也用
+> `0x80000002`（HKLM）读；照直觉写成 HKCU 会让体检和修复一起错，两边同时错就看不出来。
+>
+> 实现约定三：SC 的「语言键 ↔ 记录」配对常有语义错位（`disablecad` 配
+> `optimize_Cmsgsd`、`NoSimpleNetIDList` 配 `optimize_RefreshFile`、
+> `NoLowDiskSpaceChecks` 配 `optimize_diskrw`）。我们照抄配对，不替厂商纠正文案。
 
 ---
 

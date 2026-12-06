@@ -6,7 +6,9 @@
 
 为什么需要它：优化项全部是注册表写入，最容易出的问题是「数据抄错」和
 「修复了不该修的项」。所以这里不只数条数，还要：
-    - 核对从 SC 二进制提取的 27 条确实都在（条数与抽样内容）
+    - 核对从 SC 二进制提取的 33 条记录确实都在（条数与抽样内容）
+    - 六条命名记录（aero / DoReport / Netfast / PMTU / Netcmd / sdmsg）展开后
+      每个值都落到了（一条记录写多个值，只数条数是查不出来的）
     - --repair 只碰 optimization.sysTweaks 的动作（不许顺手改别的字段）
     - 真实执行后再体检，必须从「未优化」变成「已优化」，然后回滚还原
 """
@@ -90,7 +92,32 @@ def main() -> int:
         checks = load_checks(report)
 
         tweak_ids = [k for k in checks if k.startswith("tweak.")]
-        check("优化项条数是 SC 表的 27 条", len(tweak_ids) == 27, f"{len(tweak_ids)} 条")
+        check("优化项条数是 SC 记录表的 33 条", len(tweak_ids) == 33, f"{len(tweak_ids)} 条")
+
+        # 六条「命名记录」是一条记录写多个值（SC 的 `reg|aero` 要写 7 个）。
+        # 体检里每条优化项的 evidence 会把每个落点都列出来，用它核对这些值有没有漏。
+        multi = {
+            "tweak.aeroEffects": ["ListviewAlphaSelect", "TaskbarAnimations", "CursorShadow",
+                                  "DropShadow", "MenuAnimation", "VisualFXSetting"],
+            "tweak.netCommand": ["MaxThreads", "MaxCollectionCount", "MaxCmds"],
+            "tweak.tcpFastPath": ["SackOpts", "TcpMaxDupAcks"],
+            "tweak.pmtuDiscover": ["EnablePMTUDiscovery", "EnablePMTUBHDetect"],
+            "tweak.shutdownReason": ["ShutdownReasonUI", "ShutdownReasonOn"],
+            "tweak.errorReport": ["DoReport", "ShowUI"],
+        }
+        for tweak_id, names in multi.items():
+            item = checks.get(tweak_id) or {}
+            evidence = item.get("evidence", "")
+            missing = [n for n in names if n not in evidence]
+            check(f"{tweak_id} 展开了 {len(names)} 个值", not missing,
+                  f"缺 {','.join(missing)}｜evidence={evidence[:160]}")
+
+        # 记录里 25 条是普通记录、6 条是命名记录；展开后一共 45 个注册表值。
+        # 反过来说：aero 只写 1 个值就是漏了 6 个，这一点单看条数是发现不了的。
+        check("aero 的落点里没有 ControlSet001",
+              all("ControlSet001" not in (checks.get(k) or {}).get("evidence", "") for k in tweak_ids),
+              "出现 ControlSet001，会写进没被使用的控制集")
+
 
         # 抽样核对：这几条的值是从 SC 二进制逐字提取的，错一个字符就说明数据被改过
         samples = {

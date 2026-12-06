@@ -123,6 +123,31 @@
 
 ### Added
 
+- **系统优化项补到 SC 全表的 33 条 —— 六条「命名记录」的值从写入函数里读出来**：
+  上一版把表写成「27 条普通记录 + 6 条只有文案没记录」。后半句是误判：SC 的记录除了
+  `reg|2|` / `reg|3|` 这种第二段是寄存器号的，还有六条第二段是**名字**的命名记录
+  （`reg|aero` / `reg|DoReport` / `reg|Netfast` / `reg|PMTU` / `reg|Netcmd` / `reg|sdmsg`），
+  一条记录写多个值，值在写入函数里以立即数形式给出（`push 2` 就是 `VisualFXSetting=2`）。
+  33 条记录展开成 **45 个注册表值**；`Tweak` 因此从「一个值」改成 `std::vector<ValueEntry>`，
+  `--prepare` 展开成多条动作（id 带 `[i]` 后缀，回滚账本才分得清）。
+  体检判据按 SC 的检查代码：一条记录的所有值都对齐才算「已优化」。
+
+  为什么以前读不出来：主程序是易语言编译的，字符串引用是 `mov edx, 0x92xxxx`
+  （32 位立即数）而不是 `lea rcx,[rip+disp]`，按 `lea` 扫一律扫空，看起来就像没引用。
+
+  顺带修掉两处：
+
+  - **`disablecad` 改到 HKLM**。记录是 `reg|3`，SC 的体检函数也用 `0x80000002`（HKLM）。
+    以前按直觉写成 HKCU，体检与修复会一起错 —— 两边同时错就永远看不出问题。
+  - **语言键按 SC 代码里的配对，不按语义**：`disablecad→optimize_Cmsgsd`、
+    `NoSimpleNetIDList→optimize_RefreshFile`、`NoLowDiskSpaceChecks→optimize_diskrw`、
+    `DesktopProcess→optimize_Process`、`AutoRestartShell→optimize_AutoRefresh`、
+    `WaitToKillAppTimeout→optimize_Toolwkilltime`。标题仍写这条记录实际做了什么。
+
+  另外补上只出现在 SC 第二份记录副本里的 `optimize_Boot`、`optimize_RefreshFile` 两条
+  （漏掉体检会少报两项）。现在 34 个 `optimize_*` 语言键全部能对上记录，
+  `tweaks::unresolvedLabels()` 返回空。新增 `tests/unit/test_tweaks.cpp`（9 例）。
+
 - **启动项_文件（SC 的 `Osstartrun_Path`）补成真正的体检项**：以前只把条目收进
   `startupItems`，报告里没有对应的 Check —— 界面上看不到这一行，等于 SC 的三栏只做了两栏。
   现在扫全 SC 的落点：`Run` / `RunOnce` / `Policies\Explorer\Run(Once)` 四个键 × 两个 hive

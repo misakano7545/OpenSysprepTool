@@ -599,6 +599,7 @@ def main() -> int:
     tweak_cfg = full_config()
     tweak_cfg["optimization"] = dict(tweak_cfg.get("optimization") or {}, sysTweaks=[
         "tweak.diskTimeout", "tweak.bsodNoReboot", "tweak.menuShowDelay",
+        "tweak.aeroEffects", "tweak.disableCad",
     ])
     tweak_cfg_path = os.path.join(work, "cfg-tweaks.json")
     tweak_plan_path = os.path.join(work, "plan-tweaks.json")
@@ -632,6 +633,23 @@ def main() -> int:
           all(item.get("note", "").startswith("SC optimize_")
               for key, item in tweak_actions.items() if key.startswith("tweak.")),
           "缺少 note")
+
+    # 一条记录可能写多个值：aero 要写 7 个（6 个开关 + VisualFXSetting），
+    # 计划里必须展开成 7 条动作，id 带 [i] 后缀 —— 否则回滚账本分不清是哪一条值
+    aero_actions = {k: v for k, v in tweak_actions.items() if k.startswith("tweak.aeroEffects[")}
+    check("aero 展开成 7 个动作", len(aero_actions) == 7, f"{len(aero_actions)} 条")
+    check("aero 的 VisualFXSetting=2 落到 HKCU",
+          any(v.get("value") == "2" and "VisualFXSetting" in v.get("valueName", "")
+              and v.get("hive") == "HKCU" for v in aero_actions.values()),
+          str([(v.get("valueName"), v.get("value")) for v in aero_actions.values()]))
+
+    # disablecad 在 SC 的记录里是 reg|3 = HKLM。照直觉写成 HKCU 是最容易犯的错，
+    # 而且体检会跟着错——两边一起错就看不出问题了。
+    cad = tweak_actions.get("tweak.disableCad", {})
+    check("tweak.disableCad 写到 HKLM",
+          cad.get("hive") == "HKLM" and cad.get("value") == "1"
+          and cad.get("key", "").endswith("Policies\\system"), str(cad))
+
 
     # 未知优化项必须告警而不是静默丢弃
     bad_cfg = full_config()
