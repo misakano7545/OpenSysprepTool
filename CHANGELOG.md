@@ -9,6 +9,16 @@
 
 ### Added
 
+- **部署入口登记与断点续跑（SC 的 `ScTasks.exe /Reg` 与 `ScRestart.exe` 的等价物）**：
+  `osptd --register` 在 specialize 阶段登记「登录时以 SYSTEM 运行」的计划任务（建完
+  立刻 `/query` 核实），`--unregister` 在部署跑完后自动撤销；`<计划目录>\state.json`
+  按任务粒度记账，`--resume` 跳过已完成的任务，阶段标记 `restartAfter` 时 `--allow-reboot`
+  真重启、重启后从下一阶段继续。账本坏了直接报错停下，不猜「做到哪了」；
+  `Global\OpenSysprepDeployRun` 互斥量保证两个入口同时被拉起时只有一个真的跑。
+  实机实测（Win10 22H2）：登记 → 阶段间重启 → 登录后自动续跑 → 自动撤销，四步全通。
+  同时查清 `Dcinst.exe` / `Mbinst.exe` 是「驱动总裁 / 软件魔盒」的捆绑在线安装器，
+  按宪章 §7 不实现（依据是两者的 `VS_VERSION_INFO`）。
+
 - **工序 8 执行通道补证据与防伪判定**：`core/sysprep::run()` 本来就调得动 sysprep.exe，
   这次补的是「结论能不能被信任」。判定只有一条 —— 退出码 0 **且**
   `Sysprep_succeeded.tag` 存在。启动前先删上一轮遗留的 tag（留着它，本轮失败也会被

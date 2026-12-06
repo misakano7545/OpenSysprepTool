@@ -128,18 +128,21 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | 9 | 处理 HAL | — | ⬜ |
 | 10 | 加载 SRS | `core/srsinject`（1399 行，模式 A/B）、`ospt --inject-drivers` | ✅ |
 | 11 | 调整系统驱动 | `core/drvpack`（在线注入）+ `core/srsinject` 的解析 | ✅ |
-| 12 | 加载部署组件 | `core/deploy`（687 行，跑 runplan）+ `host/ui/deploy_runner` | 🟡 无组件铺设 |
+| 12 | 加载部署组件 | `core/runtime/deploy_install`（铺 osptd + 计划 + 启动器）+ `deploy_register`（登录登记）+ `core/deploy`（跑 runplan） | ✅ 8 文件铺设 + 真跑校验 + 登录登记；SC 那套组件逐件对照见 §11.13 |
 | 13 | 清理临时文件 | `core/prepare` 的"封装清理"组 | ✅ |
 
 ### 5.2 部署运行时
 
 | SC 组件 | OpenSysprep | 状态 |
 |---|---|---|
-| ScDeploy（主程序） | `osptd.exe` + `core/deploy` | 🟡 有骨架 |
-| ScTasks（任务执行） | `core/runplan`（1041 行）+ 5 阶段脚本 | ✅ |
-| ScProcessBar / ScColourPb / Scpicm / TrueTrans | `host/ui/progress_ui.cpp`、`tmffun.cpp` | 🟡 三选一的皮肤模块未拆 |
-| ScDeployBG | `host/ui` 部署背景 | 🟡 |
-| ScRestart / ScClosebox / ScSkipWLAN | — | ⬜ |
+| ScDeploy（主程序） | `osptd.exe` + `core/deploy` + `deploy/progress_ui.cpp` | ✅ |
+| ScTasks（任务执行） | `core/runplan`（1041 行）+ 5 阶段脚本 + `osptd --register` | ✅ |
+| ScProcessBar / ScColourPb / Scpicm / TrueTrans | `presentation.module` 四选一，同一 exe 内切换 | ✅ 按配置渲染，不拆成 4 个进程 |
+| ScDeployBG | `presentation.background` + `backgroundFile` | ✅ |
+| ScRestart | `state.json` 账本 + `--resume` + `--allow-reboot` | ✅ 实测重启后续跑（§11.14） |
+| ScClosebox | — | ⛔ 不实现：把用户挡在系统之外，宪章 §7 不收 |
+| ScSkipWLAN | 应答文件 `<HideWirelessSetupInOOBE>true` | ✅ |
+| Dcinst / Mbinst | — | ⛔ 捆绑的在线安装器（驱动总裁 / 软件魔盒），§11.13 有版本资源证据 |
 | SccNet（宽带连接） | `core/netcfg/pppoe.cpp`（224 行） | ✅ |
 | NTLDR 接管（NT5） | — | ⬜ 且需评估是否值得做 |
 | 语言包/皮肤铺设 | — | ⬜ |
@@ -189,11 +192,12 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
    与 `core/srsinject` 的离线 hive 能力同源，可以复用。
 5. **工序 2 按 HWID 卸载驱动** —— 先枚举 `Enum` 下非本机 HWID，再 `pnputil /delete-driver`。
 6. **工序 6 清 DllCache** —— `Cb_Dllcache` 的"清理并在部署时还原"要两边都做，否则目标机缺文件。
-7. **工序 12 部署件铺设** —— `osptd.exe` 铺到目标盘 + 自注册为部署入口（NT6 走 unattend，
-   NT5 需评估 NTLDR 接管是否做）。
+7. ~~工序 12 部署件铺设~~ —— **已做完**（§11.6 / §11.13）：铺 8 个文件、铺完真跑一次校验、
+   specialize 里登记登录任务；NT5 的 NTLDR 接管仍未评估。
 8. **部署界面模块收敛** —— SC 有 4 套界面 exe，OpenSysprep 现在是一套 `progress_ui`；
    若要 1:1，建议做成同一 exe 的 4 种渲染模式，而不是 4 个进程。
-9. **组件级收尾** —— `ScRestart`/`ScClosebox`/`ScSkipWLAN` 三个小件。
+9. ~~组件级收尾~~ —— `ScRestart` 已由账本 + 续跑等价实现（§11.13.2）；
+   `ScSkipWLAN` 由 OOBE 选项覆盖；`ScClosebox` 明知是「挡住用户」而不做。
 
 ---
 
@@ -205,7 +209,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 | 工序 4 的 unattend.xml 全文 | 跑一次封装，取回逐字段比对 | ✅ **已取回**，`C:\Windows\Panther\unattend.xml`，全文见 §9.3 |
 | 工序 9 的删除范围 | 抓 sysprep 结束后的 `reg delete` 命令行 | ⬜ 未验（需 Procmon 的注册表事件） |
 | `Scset.ini` 里 60 余个字段的真实语义 | 逐项开关试验 | ⬜ 未验。本次运行压根没生成 `Scset.ini`，说明它不是必经产物 |
-| `Dcinst.exe` / `Mbinst.exe` 的角色 | 从 `ScDeploy.exe` 的调用点或资源里追 | ⬜ 已抓到文件本体（各 ~1.2MB），未逆向 |
+| `Dcinst.exe` / `Mbinst.exe` 的角色 | 从 `ScDeploy.exe` 的调用点或资源里追 | ✅ 已定案（§11.13）：两者的 `VS_VERSION_INFO` 写着「驱动总裁在线安装程序 1.7.0.0」「软件魔盒在线安装程序 2.0.0.0」，是捆绑的在线安装器，不实现 |
 
 > 上一次动态验证（`[D]`）只跑到主界面，没有点"开始封装"。**2026-12-03 已经补上**
 > （见 §九）：完整封装跑通，unattend 全文、sysprep 命令行、落地文件都拿到了。
@@ -1336,3 +1340,61 @@ schtasks /query  /tn "OpenSysprepDeploy" /fo LIST     ← 建完立刻核实
 续跑清 `rebootPending`、重启失败不报成功、`persistState=false` 时完全不碰 state.json。
 
 > 实机验证记录见 §11.14。
+
+### 11.14 实机验证：登记 → 阶段间重启 → 续跑 → 自动撤销（2026-12-06 17:34）
+
+环境：`Win10Fresh` 从 `clean-mother` 起，Win10 Education 22H2 x64，用户 `dev`（管理员，
+`Mandatory Label\High`），被测程序是 CI 产物（`osptd 0.1.2`）。
+运行计划 3 阶段：`preinstall` 1 个任务、`install` 1 个任务且 `restartAfter: true`、
+`postinstall` 1 个任务，每个任务往 `C:\osp\e2e-marks.txt` 追一行。
+
+**1）登记**（`osptd --register --plan C:\Windows\System32\osp\run`）：
+
+```
+计划目录: C:\Windows\System32\osp\run
+计划任务: OpenSysprepDeploy
+  $ cmd.exe /c if not exist "C:\Windows\System32\osp\run" mkdir "..."
+  $ "schtasks.exe" /create /tn "OpenSysprepDeploy" /tr ""C:\Windows\System32\osp\osp-deploy.cmd""
+                   /sc onlogon /ru SYSTEM /rl HIGHEST /f
+  $ "schtasks.exe" /query /tn "OpenSysprepDeploy" /fo LIST
+  已登记登录任务 OpenSysprepDeploy -> C:\Windows\System32\osp\osp-deploy.cmd
+RESULT: OK
+```
+
+`schtasks /query /v` 读回：`Task To Run: C:\Windows\System32\osp\osp-deploy.cmd`、
+`Run As User: SYSTEM`、`Schedule Type: At logon time`、`Status: Ready`。
+
+**2）第一次跑**（`osp-deploy.cmd`，等价于首次登录那条钩子）：
+
+```
+17:34:36.395  阶段 1/3 开始：部署前（preinstall），1 个任务
+17:34:36.490  [preinstall #1] 运行程序 cmd.exe /c echo pre>> ... -> exited（0，8ms）
+17:34:36.499  阶段 2/3 开始：部署中（install），1 个任务
+17:34:36.552  [install #1] ... -> exited（0，7ms）
+17:34:36.557  阶段 install 标记了 restartAfter：安排重启，重启后从断点继续
+17:34:36.582  osptd 结束：成功 2 个，失败 0 个，耗时 297ms
+```
+
+`state.json` 此时：`completed = [preinstall#1, install#1]`、`rebootPending = true`、
+`status = running`。5 秒后机器重启（`net statistics` 显示统计起点 17:35:08）。
+
+**3）重启后**（`dev` 自动登录 → 计划任务在登录时被拉起）：
+
+```
+17:35:25.137  osptd 开始执行运行计划：...\runplan.json
+17:35:25.151  读到状态账本：...\state.json，已完成 2 个任务，状态 running
+17:35:25.151  阶段 1/3 ... preinstall      ← 任务被跳过
+17:35:25.153  阶段 2/3 ... install         ← 任务被跳过，且没有再排一次重启
+17:35:25.154  阶段 3/3 开始：部署后（postinstall），1 个任务
+17:35:25.190  [postinstall #1] ... -> exited（0，2ms）
+17:35:25.226  osptd 结束：成功 1 个，失败 0 个，耗时 62ms
+```
+
+**4）收尾**：`e2e-marks.txt` = `pre / install / post` 三行；`state.json` 的
+`status` 变 `done`、`rebootPending` 变 `false`；启动器随后 `--unregister`，
+`schtasks /query /tn OpenSysprepDeploy` 报 `ERROR: The system cannot find the file specified.`
+—— 登录任务已被删掉，不会每次登录都空跑。
+
+> 这一轮踩到并修掉的自己的 bug：第一版把「要求重启」当成失败打印
+> （`执行失败：阶段  #0 出错`，退出码 1），因为 `rebootRequested` 让 `ok=false`，
+> 而失败分支排在它前面。现在「要求重启」先判、返回退出码 3，启动器才不会误删登录任务。
