@@ -118,6 +118,10 @@ public:
     // utf8File 是 NTUSER.DAT 的完整路径；hiveName 是挂到 HKEY_USERS 下的临时名。
     // 同名已挂载时先尝试沿用（返回 true），避免重复加载报错。
     bool load(const std::string& utf8File, const std::string& hiveName, std::string& error);
+    // 同上，但挂到指定的根键下（参数是 HKEY，用 void* 传是为了本头文件不引 windows.h）。
+    // 用于离线映像的 **SYSTEM** hive：<映像>\System32\config\SYSTEM 只能挂到 HKLM 下，
+    // 挂到 HKU 下 RegLoadKey 会直接失败。
+    bool loadAt(void* hiveRoot, const std::string& utf8File, const std::string& hiveName, std::string& error);
     // 显式卸载；析构也会做，返回值只用于报告
     bool unload(std::string& error);
 
@@ -133,6 +137,8 @@ public:
 private:
     bool loaded_ = false;
     std::string name_;
+    // 卸载必须用加载时的同一个根键，否则 RegUnLoadKey 报「找不到」
+    void* hiveRoot_ = nullptr; // nullptr = HKEY_USERS
 };
 
 // 打开或创建键（父键必须存在）。

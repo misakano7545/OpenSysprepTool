@@ -408,6 +408,13 @@ jobs:
             exit $LASTEXITCODE
           }
           Get-Content 'm10-oem-panel.log' | Select-String -Pattern 'RESULT:'
+          python tools\verify_stage1_storage.py '.\build\bin\Release\ospt.exe' *>&1 |
+            Tee-Object -FilePath 'm10-stage1-storage.log'
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content 'm10-stage1-storage.log' | Select-String -Pattern 'FAIL |Traceback' | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            exit $LASTEXITCODE
+          }
+          Get-Content 'm10-stage1-storage.log' | Select-String -Pattern 'RESULT:'
           python tests\integration\verify_presentation.py '.\build\bin\Release\osptd.exe' *>&1 |
             Tee-Object -FilePath $log
           $code = $LASTEXITCODE

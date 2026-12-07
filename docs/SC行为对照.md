@@ -117,7 +117,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 
 | # | SC 工序 | OpenSysprep 落点 | 状态 |
 |---|---|---|---|
-| 1 | 改 IDE 控制器 | `core/gates`（`applyStorageStandard`：临界设备库补 `pci#cc_0106`→storahci、`pci#cc_0108`→stornvme） | ✅ 机制等价：不改当前控制器，只给目标机留标准控制器兜底（见 §11.19） |
+| 1 | 改 IDE 控制器 | `core/gates`（`applyStorageStandard`：临界设备库按映像里真实存在的驱动补 0101/0104/0106/0108 四条；离线映像写它自己的 SYSTEM hive） | ✅ 机制等价：不改当前控制器，只给目标机留标准控制器兜底（见 §11.19 / §11.33） |
 | 2 | 卸载本机驱动 | `core/drvinv`（SetupAPI 枚举 + 驱动键 InfPath + 问题码）+ `core/prepare` | ✅ 按 HWID 归包，三条安全规则，Win7/Win8+ 两种语法；删前记账、删后两个方向核对（见 §11.19） |
 | 3 | 改电源模式 | `core/gates`（`applyAcpiStandard`：补 `acpi#*pnp0a03`→acpi；NT5 写 `UpdateHAL`/`UpdateUPHAL`） | ✅ 机制等价：NT6 的 HAL 由 ACPI 提供，只保证它在引导期加载（见 §11.19） |
 | 4 | 写应答文件 | `core/unattend`（712 行）、`ospt --gen-unattend` | ✅ |
@@ -3110,3 +3110,121 @@ ospt --oem-preview --config <cfg.json>
 
 **未验证的部分**：没有把 SC 真正的 `Scoem` 品牌库放进目录试一遍（那是别人的素材，§5），
 只用自造的两份 ini 验了格式与流程。XP 实机上「开始菜单里真出现那一项」仍未验（见 §11.31）。
+
+### 11.33 工序 1 的两处硬伤：条目写死了驱动名、root 参数被忽略
+
+§11.19 把工序 1 写成「机制等价」并给了 ✅。这一轮复查发现，那个等价物有两处会
+**安静地失效**，合并起来就是「报告说补了兜底，映像里其实没有，或者补的是一条
+指向不存在驱动的条目」。两处都改了。
+
+#### 硬伤一：服务名写死成 Win8+ 的那一套
+
+旧代码只有两条：
+
+```cpp
+{"pci#cc_0106", "storahci", "HDC",       ...},   // AHCI
+{"pci#cc_0108", "stornvme", "SCSIAdapter", ...}, // NVMe
+```
+
+三条事实叠在一起，这么写就是错的：
+
+1. **Win7 的 AHCI 是 `msahci`，不是 `storahci`**（storahci 是 Win8 起才有的）。
+2. **Win7 默认没有 `stornvme.sys`**（NVMe 支持要装 KB2990941/KB3087873 才有）。
+   写一条 `Service=stornvme` 的 CDD，在那种映像上引导期只会找不到服务，
+   和没写的结果一样（0x7B），却把「为什么还是起不来」藏了起来。
+3. **厂商 RAID（0104）才是最常踩的那一下**，旧代码压根没补 —— 0104 在 Win8+
+   同样由 storahci 接管、Win7 由 msahci 接管，正是「RAID 机器封的映像搬到普通机器」的断点。
+
+现在按**映像里真实存在的 .sys** 生成（`detectStorageDrivers`）：
+
+| 类代码 | 含义 | 服务取哪个 |
+|---|---|---|
+| `pci#cc_0101` | IDE | `pciide`（有 pciide.sys 才写） |
+| `pci#cc_0104` | RAID | AHCI 那个驱动（storahci / msahci） |
+| `pci#cc_0106` | AHCI | 优先 storahci，没有则 msahci |
+| `pci#cc_0108` | NVMe | `stornvme`（有 stornvme.sys 才写） |
+
+`0107`（SAS）与 `0180`（其它大容量）**不补**：微软 in-box 没有通用的 SAS 功能驱动，
+猜一个服务名只会让目标机带着一条假兜底。输出里会明说这一句，而不是默默少两条。
+
+三种「目标不成立」的情形分开报，不再一律算成功：
+
+| 情形 | 结论 |
+|---|---|
+| 根目录里连 `System32\drivers` 都没有（临时目录、没挂载的映像） | 「无法判断」，`ok=true`、`changed=false` |
+| 是真系统目录，但三个 .sys 一个都没有 | `ok=false` —— 这台机器本来就起不来，不许报成功 |
+| 有驱动但某类缺（如没有 stornvme） | 少补那一条，并在 warnings 里点名 |
+
+#### 硬伤二：`applyStorageStandard(root)` 根本不看 root
+
+函数签名叫 `applyStorageStandard(const std::string& systemRoot, ...)`，开头也算了
+`const std::string root = systemRootOf(systemRoot);`，然后就再也没用它 ——
+`cddRoot()` 是写死本机的 `HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase`，
+`systemCddStore()` 也只会写本机。
+
+后果：`ospt --stage-check --execute --root D:\mnt\image` 这种用法（对**离线映像**做工序 1），
+实际写的是跑命令这台机器的临界设备库，映像里一个字都没动，而输出报告成功。
+
+现在先判目标（`storageTargetFor`）：
+
+```
+<root>\System32\config\SYSTEM 不存在 → 写本机
+                          存在且与本机那份 equivalent() → 写本机
+                          存在但不是本机那份 → 离线：RegLoadKey 挂 HKLM\OSP_CDD_SYSTEM
+```
+
+离线这条有两个必须踩对的细节：
+
+1. **`CurrentControlSet` 在离线 hive 里是 REG_LINK，挂载后不解析**。必须读
+   `Select\Current` 拿到真正的 `ControlSet00N`，再写
+   `OSP_CDD_SYSTEM\ControlSet003\Control\CriticalDeviceDatabase`。
+   照抄在线路径（写 `CurrentControlSet`）只会在 hive 里多出一个没人读的字面键 ——
+   又是一个「报告成功、实际无效」。
+2. **挂不上就不写**，绝不回退去写本机：没提权（缺 SeBackup/SeRestore）或 hive 正被
+   占用时报失败并说明原因。把别人的机器配置写到这台机器上，比失败更难查。
+
+`regio::LoadedHive` 原来只会往 `HKEY_USERS` 挂（那是给 NTUSER.DAT 用的），
+SYSTEM hive 必须挂到 `HKLM`，所以加了 `loadAt(void* hiveRoot, ...)`，
+并让卸载记住加载时的根键。
+
+#### 顺手修的两个同源问题
+
+- `--stage-check` 新增 `--root <映像里的 Windows 目录>`，工序 1/3/5/6/9 现在**都**按它走
+  （以前这五处的 root 参数全部被忽略，只有 5 读到了 `options.systemRoot` 但没设）。
+- 工序 1 的输出加了「目标：写本机 / 写离线映像…」一行。以前同一句
+  「需新建 2 条」既可能是写本机也可能是写映像，而代码永远写本机 —— 从输出里看不出来。
+
+#### 验收
+
+```
+ospt --stage-check                      本机（pciide + storahci + stornvme）
+  目标：写本机 HKLM\SYSTEM（目标目录里没有 System32\config\SYSTEM）
+  目标映像的标准存储驱动：IDE=pciide AHCI=storahci NVMe=stornvme
+  需新建 4 条 / 已就位 0 条 / 冲突 0 条
+  待建 pci#cc_0101 → pciide
+  待建 pci#cc_0104 → storahci
+  待建 pci#cc_0106 → storahci
+  待建 pci#cc_0108 → stornvme
+  不补 pci#cc_0107 / pci#cc_0180：微软 in-box 没有通用 SAS 功能驱动，依据不足不猜
+
+ospt --stage-check --root <假Win7映像>   只有 msahci.sys + pciide.sys，带 SYSTEM hive
+  目标：写离线映像的 SYSTEM hive：…\System32\config\SYSTEM
+  目标映像的标准存储驱动：IDE=pciide AHCI=msahci NVMe=-
+  需新建 3 条
+  待建 pci#cc_0101 → pciide
+  待建 pci#cc_0104 → msahci
+  待建 pci#cc_0106 → msahci
+```
+
+```
+单测   376 例 / 30,306 断言（新增 3 例：Win7 的 msahci 与「两个都有时取 storahci」、
+       「不是系统目录只报无法判断、不写也不失败」、本机/离线/临时目录三路的 storageTargetFor）
+验收   tools/verify_stage1_storage.py 25 项（已进 CI）：Win8+ / Win7 / 只有 NVMe /
+       不是系统目录 / 本机，五种情形逐条核对目标、驱动、待建条目
+构建   x64 + x86 0 warning（/WX）
+```
+
+**未验证的部分**：离线那条路的 `RegLoadKey` 需要管理员，宿主没提权，所以「真挂一份
+映像的 SYSTEM hive 写进去再卸载」没有实跑过；`storageTargetFor` 的判定（本机 / 离线 /
+无法判断）与「挂不上就失败、不回退写本机」的代码路径由单测与假映像覆盖，
+真机上只在 §11.19 那条 `--stage-check --execute` 的在线路径上有过记录。

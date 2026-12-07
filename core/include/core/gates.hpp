@@ -51,10 +51,29 @@ struct CddEntry
     std::string classGuid;
 };
 
-// 要补的兜底条目：AHCI 与 NVMe 各一条。
-// 只补这两条的理由：它们是 Vista+ 唯一的两个「微软标准」存储控制器，
-// 也是映像从厂商 RAID 机器搬到普通机器时唯一会缺的两条。
-std::vector<CddEntry> standardStorageEntries();
+// 目标映像里**实际存在**的微软标准存储驱动（看 <root>\System32\drivers\*.sys）。
+//
+// 为什么必须按驱动文件挑，而不是把名字写死：同一条 CDD 条目在 Win7 与 Win10 上
+// 指向的服务名不一样（AHCI 在 Win7 是 msahci，Win8+ 才是 storahci），而 stornvme
+// 在没装 NVMe 热修的 Win7 上根本不存在。写一条指向不存在服务的 CDD，
+// 引导期照样 0x7B —— 比不写更糟，因为它把「为什么不行」藏起来了。
+struct StorageDrivers
+{
+    // 目标目录里连 System32\drivers 都没有 = 这压根不是一个系统目录（临时目录、
+    // 没挂载的映像根）。这种情形只能报「无法判断」，不能报「没有标准驱动」。
+    bool driversDirPresent = false;
+    std::string ahci; // storahci（Win8+）或 msahci（Win7）；空 = 两个都没有
+    std::string nvme; // stornvme；空 = 没有
+    std::string ide;  // pciide；空 = 没有
+};
+
+StorageDrivers detectStorageDrivers(const std::string& systemRoot);
+
+// 要补的兜底条目。只生成「对应的驱动文件真的在映像里」的那几条。
+// 类代码取自 PCI 基类寄存器（0x0B）= 01xx：0101 IDE、0104 RAID、0106 AHCI、0108 NVMe。
+// 0107（SAS）与 0180（其它）不补：微软 in-box 没有通用的 SAS 功能驱动，
+// 猜一个服务名只会让目标机带着一条假兜底，依据不足就不写。
+std::vector<CddEntry> standardStorageEntries(const std::string& systemRoot = std::string());
 
 // 纯函数：算「该新建哪些、哪些已经对、哪些有冲突不许动」。
 // existing(id) 返回该条目当前的 Service，空串 = 条目不存在。
@@ -83,14 +102,31 @@ struct CddStore
 
 // 真注册表（HKLM\SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase，64 位视图）
 CddStore systemCddStore();
+// 同一个临界设备库，但根路径由调用方给：离线映像里是
+// HKLM\<临时挂载名>\ControlSet00N\Control\CriticalDeviceDatabase。
+CddStore machineCddStore(const std::string& rootKey);
 // 内存表：写进 values，不碰注册表。单测用。
 CddStore memoryCddStore(std::map<std::string, std::string>* values);
 
 // 只补缺失 + 每个写入读回。工序 1/3 共用这一条。
 Result applyCdd(const CddStore& store, const std::vector<CddEntry>& wanted, const std::string& what);
 
-// 工序 1 的正体：现场取证 → 算计划 → 只补缺失 → 每个写入读回。
-Result applyStorageStandard(const std::string& systemRoot, const CddStore& store = systemCddStore());
+// 工序 1 的目标：写本机的 SYSTEM，还是离线映像里的那份 SYSTEM hive。
+// 以前这个判断被忽略了 —— 传进来一个离线映像根，照样写跑命令这台机器的 HKLM，
+// 于是「对离线映像做工序 1」实际什么都没落到映像里，却报告成功。
+struct StorageTarget
+{
+    bool offline = false;
+    std::string hivePath; // 离线时 = <root>\System32\config\SYSTEM
+    std::string describe; // 给人看的一句话
+};
+
+StorageTarget storageTargetFor(const std::string& systemRoot);
+
+// 工序 1 的正体：现场取证 → 选目标（本机/离线）→ 算计划 → 只补缺失 → 每个写入读回。
+Result applyStorageStandard(const std::string& systemRoot);
+// 注入 store 的版本（单测用）。
+Result applyStorageStandard(const std::string& systemRoot, const CddStore& store);
 
 // ---------------------------------------------------------------- 工序 3
 

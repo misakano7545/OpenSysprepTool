@@ -146,12 +146,29 @@ StoreSummary summariseStore(const std::string& root)
 
 } // namespace
 
-CddStore systemCddStore()
+CddStore machineCddStore(const std::string& rootKey)
 {
     CddStore store;
-    store.existing = existingService;
-    store.write = [](const CddEntry& entry, std::string& error) {
-        const std::string subKey = cddRoot() + kSlash + entry.id;
+    // 离线 hive 与在线 SYSTEM 用同一套读写，只有根路径不同 ——
+    // 这样「只增不覆盖 + 写一个读回一个」的规矩只有一份实现。
+    store.existing = [rootKey](const std::string& id) -> std::string {
+        const std::string subKey = rootKey + kSlash + id;
+        std::string error;
+        regio::Key key = regio::open(regio::Hive::LocalMachine, subKey, false, error);
+        if (!key.valid())
+        {
+            return std::string();
+        }
+        regio::Value value;
+        bool exists = false;
+        if (!regio::readValue(key, "Service", value, exists, error) || !exists)
+        {
+            return std::string();
+        }
+        return value.text;
+    };
+    store.write = [rootKey](const CddEntry& entry, std::string& error) {
+        const std::string subKey = rootKey + kSlash + entry.id;
         regio::Key key = regio::create(regio::Hive::LocalMachine, subKey, error);
         if (!key.valid())
         {
@@ -192,6 +209,11 @@ CddStore systemCddStore()
         return true;
     };
     return store;
+}
+
+CddStore systemCddStore()
+{
+    return machineCddStore(cddRoot());
 }
 
 CddStore memoryCddStore(std::map<std::string, std::string>* values)
@@ -272,16 +294,6 @@ Result applyCdd(const CddStore& store, const std::vector<CddEntry>& wanted, cons
 
 // ---------------------------------------------------------------- 工序 1
 
-std::vector<CddEntry> standardStorageEntries()
-{
-    // 两条微软标准存储控制器：AHCI（storahci）与 NVMe（stornvme）。
-    // 类 GUID 取自 devguid.h：HDC = {4D36E96A-…}、SCSIAdapter = {4D36E97B-…}。
-    return {
-        {"pci#cc_0106", "storahci", "HDC", "{4d36e96a-e325-11ce-bfc1-08002be10318}"},
-        {"pci#cc_0108", "stornvme", "SCSIAdapter", "{4d36e97b-e325-11ce-bfc1-08002be10318}"},
-    };
-}
-
 CddPlan
 planCdd(const std::vector<CddEntry>& wanted, const std::function<std::string(const std::string&)>& existing)
 {
@@ -312,6 +324,208 @@ std::string existingService(const std::string& cddId)
     return value;
 }
 
+StorageDrivers detectStorageDrivers(const std::string& systemRoot)
+{
+    StorageDrivers drivers;
+    const std::string root = systemRootOf(systemRoot);
+    if (root.empty())
+    {
+        return drivers;
+    }
+    const fs::path driversDir = fs::path(osp::win7::pathFromUtf8(root)) / L"System32" / L"drivers";
+    std::error_code dirEc;
+    drivers.driversDirPresent = fs::is_directory(driversDir, dirEc);
+    if (!drivers.driversDirPresent)
+    {
+        return drivers;
+    }
+    const auto has = [&driversDir](const wchar_t* name) {
+        std::error_code ec;
+        return fs::is_regular_file(driversDir / name, ec);
+    };
+    // AHCI：Win8+ 是 storahci，Win7 是 msahci。两个都在时取 storahci（更新的那个）。
+    if (has(L"storahci.sys"))
+    {
+        drivers.ahci = "storahci";
+    }
+    else if (has(L"msahci.sys"))
+    {
+        drivers.ahci = "msahci";
+    }
+    if (has(L"stornvme.sys"))
+    {
+        drivers.nvme = "stornvme";
+    }
+    if (has(L"pciide.sys"))
+    {
+        drivers.ide = "pciide";
+    }
+    return drivers;
+}
+
+std::vector<CddEntry> standardStorageEntries(const std::string& systemRoot)
+{
+    const StorageDrivers drivers = detectStorageDrivers(systemRoot);
+
+    // 类 GUID 取自 devguid.h：HDC = {4D36E96A-…}、SCSIAdapter = {4D36E97B-…}。
+    // 0101/0104/0106 都归 HDC（pciide 与 storahci 都是 HDC 类），0108 是 SCSIAdapter（stornvme）。
+    std::vector<CddEntry> entries;
+    if (!drivers.ide.empty())
+    {
+        entries.push_back({"pci#cc_0101", drivers.ide, "HDC", "{4d36e96a-e325-11ce-bfc1-08002be10318}"});
+    }
+    if (!drivers.ahci.empty())
+    {
+        // 0104（RAID 模式）与 0106（AHCI 模式）在 Win8+ 都是 storahci 接管；
+        // Win7 上则都是 msahci。这正是「厂商 RAID 机器封出来的映像搬到普通机器」
+        // 最常踩的那一下 0x7B。
+        entries.push_back({"pci#cc_0104", drivers.ahci, "HDC", "{4d36e96a-e325-11ce-bfc1-08002be10318}"});
+        entries.push_back({"pci#cc_0106", drivers.ahci, "HDC", "{4d36e96a-e325-11ce-bfc1-08002be10318}"});
+    }
+    if (!drivers.nvme.empty())
+    {
+        entries.push_back(
+            {"pci#cc_0108", drivers.nvme, "SCSIAdapter", "{4d36e97b-e325-11ce-bfc1-08002be10318}"}
+        );
+    }
+    return entries;
+}
+
+StorageTarget storageTargetFor(const std::string& systemRoot)
+{
+    StorageTarget target;
+    const std::string root = systemRootOf(systemRoot);
+    if (root.empty())
+    {
+        target.describe = "推不出系统目录，只能写本机";
+        return target;
+    }
+    const fs::path hive = fs::path(osp::win7::pathFromUtf8(root)) / L"System32" / L"config" / L"SYSTEM";
+    std::error_code ec;
+    if (!fs::is_regular_file(hive, ec))
+    {
+        target.describe = "写本机 HKLM\\SYSTEM（目标目录里没有 System32\\config\\SYSTEM）";
+        return target;
+    }
+
+    // 目标目录里有 SYSTEM hive，但那个 hive 是不是「本机正在用的那份」？
+    // 是本机就把路径比一下 —— 比得上就写本机（直接写更省事，也不需要管理员之外的权限）。
+    const std::string localRoot = systemRootOf(std::string());
+    if (!localRoot.empty())
+    {
+        std::error_code localEc;
+        const fs::path localHive =
+            fs::path(osp::win7::pathFromUtf8(localRoot)) / L"System32" / L"config" / L"SYSTEM";
+        if (fs::exists(localHive, localEc) && fs::equivalent(hive, localHive, localEc) && !localEc)
+        {
+            target.describe = "写本机 HKLM\\SYSTEM";
+            return target;
+        }
+    }
+
+    target.offline = true;
+    target.hivePath = osp::win7::toUtf8Path(hive);
+    target.describe = "写离线映像的 SYSTEM hive：" + target.hivePath;
+    return target;
+}
+
+namespace {
+
+// 离线 SYSTEM hive 里 CurrentControlSet 是个 REG_LINK，挂载后不解析。
+// 必须先读 Select\Current 拿到真正的 ControlSet00N —— 写 CurrentControlSet
+// 只会在 hive 里多出一个没人读的字面键。
+std::string offlineControlSet(const std::string& mountName, std::string& error)
+{
+    std::string selectError;
+    regio::Key select =
+        regio::open(regio::Hive::LocalMachine, mountName + kSlash + "Select", false, selectError);
+    if (!select.valid())
+    {
+        error = "读不到离线 hive 的 Select：" + selectError;
+        return std::string();
+    }
+    regio::Value value;
+    bool exists = false;
+    if (!regio::readValue(select, "Current", value, exists, selectError) || !exists)
+    {
+        error = "离线 hive 的 Select\\Current 缺失";
+        return std::string();
+    }
+    const unsigned long index = value.dword;
+    char name[32] = {};
+    std::snprintf(name, sizeof(name), "ControlSet%03lu", index);
+    return std::string(name);
+}
+
+} // namespace
+
+Result applyStorageStandard(const std::string& systemRoot)
+{
+    const StorageTarget target = storageTargetFor(systemRoot);
+    if (!target.offline)
+    {
+        Result result = applyStorageStandard(systemRoot, systemCddStore());
+        result.log.push_back(target.describe);
+        return result;
+    }
+
+    // 离线：挂 SYSTEM hive → 定位真正的 ControlSet → 写 CDD → 卸载。
+    // 挂不上（没提权 / hive 被占用）时**不回退去写本机** —— 那等于把别人的
+    // 机器配置写到这台机器上，比失败更糟。
+    Result result;
+    const stepprobe::StorageProbe probe = stepprobe::storage();
+    result.log = probe.evidence;
+    result.log.push_back(target.describe);
+
+    regio::LoadedHive hive;
+    std::string error;
+    if (!hive.loadAt(static_cast<void*>(HKEY_LOCAL_MACHINE), target.hivePath, "OSP_CDD_SYSTEM", error))
+    {
+        result.ok = false;
+        result.verdict = "存储控制器兜底：挂不上离线 SYSTEM hive，什么都没写";
+        result.warnings.push_back(error);
+        result.warnings.push_back(
+            "离线写 hive 需要管理员权限（SeBackup/SeRestore）且该 hive 没有被别的进程占用"
+        );
+        return result;
+    }
+
+    std::string controlSetError;
+    const std::string controlSet = offlineControlSet(hive.name(), controlSetError);
+    if (controlSet.empty())
+    {
+        result.ok = false;
+        result.verdict = "存储控制器兜底：离线 hive 里定位不到控制集，什么都没写";
+        result.warnings.push_back(controlSetError);
+        return result;
+    }
+
+    const std::string rootKey =
+        hive.name() + kSlash + controlSet + kSlash + "Control" + kSlash + "CriticalDeviceDatabase";
+    result.log.push_back("离线控制集：" + controlSet);
+
+    const Result inner = applyStorageStandard(systemRoot, machineCddStore(rootKey));
+    result.ok = inner.ok;
+    result.changed = inner.changed;
+    result.verdict = inner.verdict;
+    for (const std::string& line : inner.log)
+    {
+        result.log.push_back(line);
+    }
+    for (const std::string& warning : inner.warnings)
+    {
+        result.warnings.push_back(warning);
+    }
+
+    // 显式卸载并核对：卸载失败说明还有键句柄没放，那份 hive 在下次引导前是脏的
+    std::string unloadError;
+    if (!hive.unload(unloadError))
+    {
+        result.warnings.push_back(unloadError);
+    }
+    return result;
+}
+
 Result applyStorageStandard(const std::string& systemRoot, const CddStore& store)
 {
     Result result;
@@ -328,7 +542,44 @@ Result applyStorageStandard(const std::string& systemRoot, const CddStore& store
         (standardNow ? "（已是微软标准驱动）" : "（不是微软标准驱动）")
     );
 
-    Result inner = applyCdd(store, standardStorageEntries(), "存储控制器兜底");
+    // 驱动文件不在映像里就不写那条 —— 写一条指向不存在服务的 CDD 照样 0x7B，
+    // 而且把「为什么不行」藏了起来。
+    const StorageDrivers drivers = detectStorageDrivers(root);
+    const std::vector<CddEntry> wanted = standardStorageEntries(root);
+    for (const char* skipped : {"pci#cc_0107", "pci#cc_0180"})
+    {
+        result.log.push_back(
+            std::string("不补 ") + skipped + "：微软 in-box 没有对应的通用功能驱动，依据不足就不猜"
+        );
+    }
+    const auto covered = [&wanted](const char* id) {
+        for (const CddEntry& entry : wanted)
+        {
+            if (entry.id == id)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!covered("pci#cc_0101"))
+    {
+        result.warnings.push_back("映像里没有 pciide.sys，IDE（0101）条目跳过");
+    }
+    if (!covered("pci#cc_0106"))
+    {
+        result.warnings.push_back("映像里既没有 storahci.sys 也没有 msahci.sys，AHCI/RAID 条目跳过");
+    }
+    if (!covered("pci#cc_0108"))
+    {
+        result.warnings.push_back("映像里没有 stornvme.sys（Win7 未装 NVMe 热修时就是这样），NVMe 条目跳过");
+    }
+    result.log.push_back(
+        "目标映像的标准存储驱动：" + std::string(drivers.ide.empty() ? "-" : drivers.ide) + " / " +
+        (drivers.ahci.empty() ? "-" : drivers.ahci) + " / " + (drivers.nvme.empty() ? "-" : drivers.nvme)
+    );
+
+    Result inner = applyCdd(store, wanted, "存储控制器兜底");
     result.ok = inner.ok;
     result.changed = inner.changed;
     result.verdict = inner.verdict;
@@ -340,9 +591,20 @@ Result applyStorageStandard(const std::string& systemRoot, const CddStore& store
     {
         result.warnings.push_back(std::move(warning));
     }
-    if (root.empty())
+    if (!drivers.driversDirPresent)
     {
-        result.warnings.push_back("推不出系统目录，存储控制器兜底只做了取证");
+        // 目标目录根本不是系统目录（临时目录 / 没挂载的映像根）：只报「无法判断」。
+        // 硬报失败会让「计划阶段指向一个空目录」这件事变成阻塞项。
+        result.ok = true;
+        result.verdict = "存储控制器兜底：目标目录里没有 System32\\drivers，无法判断，未写任何条目";
+        return result;
+    }
+    if (wanted.empty())
+    {
+        // 是真系统目录却一个标准存储驱动都没有 —— 那这台机器本来就起不来，
+        // 别报「成功」，那会让人以为兜底做过了。
+        result.ok = false;
+        result.verdict = "存储控制器兜底：映像里一个标准存储驱动都没有，没写任何条目";
     }
     return result;
 }
@@ -444,7 +706,7 @@ DllCacheOutcome clearDllCache(const std::string& systemRoot, bool allowDestroy)
     {
         // 没有 dllcache 不是「没事可做」就完了 —— 要说明它的职责现在由谁承担，
         // 否则用户会以为这一步被我们糊弄过去了。
-        outcome.verdict = "本机没有 dllcache 目录（Vista 起由组件存储承担）；WinSxS\\Backup " +
+        outcome.verdict = "目标目录没有 dllcache（Vista 起由组件存储承担）；WinSxS\\Backup " +
             std::to_string(store.winSxSBackupFiles) + " 个文件、servicing\\Packages " +
             std::to_string(store.servicingPackages) + " 个包、DriverStore " +
             std::to_string(store.driverStoreRepos) + " 个仓库，未改动";

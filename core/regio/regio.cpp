@@ -672,10 +672,12 @@ LoadedHive::~LoadedHive()
     unload(ignored);
 }
 
-LoadedHive::LoadedHive(LoadedHive&& other) noexcept : loaded_(other.loaded_), name_(std::move(other.name_))
+LoadedHive::LoadedHive(LoadedHive&& other) noexcept
+    : loaded_(other.loaded_), name_(std::move(other.name_)), hiveRoot_(other.hiveRoot_)
 {
     other.loaded_ = false;
     other.name_.clear();
+    other.hiveRoot_ = nullptr;
 }
 
 LoadedHive& LoadedHive::operator=(LoadedHive&& other) noexcept
@@ -686,7 +688,9 @@ LoadedHive& LoadedHive::operator=(LoadedHive&& other) noexcept
         unload(ignored);
         loaded_ = other.loaded_;
         name_ = std::move(other.name_);
+        hiveRoot_ = other.hiveRoot_;
         other.loaded_ = false;
+        other.hiveRoot_ = nullptr;
         other.name_.clear();
     }
     return *this;
@@ -741,6 +745,14 @@ bool enablePrivilege(const wchar_t* name, std::string& error)
 
 bool LoadedHive::load(const std::string& utf8File, const std::string& hiveName, std::string& error)
 {
+    return loadAt(nullptr, utf8File, hiveName, error);
+}
+
+bool LoadedHive::loadAt(
+    void* hiveRoot, const std::string& utf8File, const std::string& hiveName, std::string& error
+)
+{
+    const HKEY root = hiveRoot == nullptr ? HKEY_USERS : static_cast<HKEY>(hiveRoot);
     if (loaded_)
     {
         error = "已经加载了 " + name_ + "，不能重复加载";
@@ -755,10 +767,11 @@ bool LoadedHive::load(const std::string& utf8File, const std::string& hiveName, 
     // 同名已挂载：直接沿用。这既是幂等（同一次 --prepare 里多条动作写同一个 hive），
     // 也避免 RegLoadKey 报 ERROR_ALREADY_EXISTS 让人以为失败。
     HKEY existing = nullptr;
-    if (RegOpenKeyExW(HKEY_USERS, toWide(hiveName).c_str(), 0, KEY_READ, &existing) == ERROR_SUCCESS)
+    if (RegOpenKeyExW(root, toWide(hiveName).c_str(), 0, KEY_READ, &existing) == ERROR_SUCCESS)
     {
         RegCloseKey(existing);
         name_ = hiveName;
+        hiveRoot_ = hiveRoot;
         loaded_ = true;
         return true;
     }
@@ -773,13 +786,14 @@ bool LoadedHive::load(const std::string& utf8File, const std::string& hiveName, 
 
     const std::wstring file = toWide(utf8File);
     const std::wstring name = toWide(hiveName);
-    const LSTATUS status = RegLoadKeyW(HKEY_USERS, name.c_str(), file.c_str());
+    const LSTATUS status = RegLoadKeyW(root, name.c_str(), file.c_str());
     if (status != ERROR_SUCCESS)
     {
-        error = "RegLoadKey 失败（" + utf8File + " -> HKU\\" + hiveName + "）：" + describeWin32(status);
+        error = "RegLoadKey 失败（" + utf8File + "）：" + describeWin32(status);
         return false;
     }
     name_ = hiveName;
+    hiveRoot_ = hiveRoot;
     loaded_ = true;
     return true;
 }
@@ -791,11 +805,13 @@ bool LoadedHive::unload(std::string& error)
         return true;
     }
     // 卸载前必须确认没有遗留的键句柄，否则 RegUnloadKey 会返回 ERROR_ACCESS_DENIED
-    const LSTATUS status = RegUnLoadKeyW(HKEY_USERS, toWide(name_).c_str());
+    const HKEY root = hiveRoot_ == nullptr ? HKEY_USERS : static_cast<HKEY>(hiveRoot_);
+    const LSTATUS status = RegUnLoadKeyW(root, toWide(name_).c_str());
     loaded_ = false;
+    hiveRoot_ = nullptr;
     if (status != ERROR_SUCCESS)
     {
-        error = "RegUnloadKey 失败（HKU\\" + name_ + "）：" + describeWin32(status);
+        error = "RegUnloadKey 失败（" + name_ + "）：" + describeWin32(status);
         return false;
     }
     return true;

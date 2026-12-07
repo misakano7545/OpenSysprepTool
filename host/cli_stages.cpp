@@ -42,6 +42,9 @@ int runStageCheck(int argc, char** argv)
     // 与 SC 的图纸默认值一致。这里给两个开关是为了能在客机上分别验两条分支。
     bool licensePerServer = true;
     int licenseMaxConnections = 5;
+    // 目标映像根（<映像>\Windows）。空 = 本机。工序 1/3/5/6/9 都按它决定写哪儿：
+    // 以前全部写死本机，指向离线映像时实际什么都没落到映像里，却报告成功。
+    std::string root;
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -57,6 +60,16 @@ int runStageCheck(int argc, char** argv)
         if (arg == "--allow-risky-steps")
         {
             allowRisky = true;
+            continue;
+        }
+        if (arg == "--root")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--root 需要一个目录（映像里的 Windows 目录）\n");
+                return 2;
+            }
+            root = argv[++i];
             continue;
         }
         if (arg == "--license-per-seat")
@@ -102,7 +115,8 @@ int runStageCheck(int argc, char** argv)
     std::printf("[%d] 工序 1 改 IDE 控制器 → 标准存储控制器兜底\n", ++index);
     if (execute)
     {
-        const osp::gates::Result result = osp::gates::applyStorageStandard(std::string());
+        // 写本机还是写离线映像由 root 决定（--root 指向映像时写那份 SYSTEM hive）
+        const osp::gates::Result result = osp::gates::applyStorageStandard(root);
         std::printf("  %s\n", result.verdict.c_str());
         printLines(result.log);
         for (const std::string& warning : result.warnings)
@@ -113,7 +127,25 @@ int runStageCheck(int argc, char** argv)
     }
     else
     {
-        const auto entries = osp::gates::standardStorageEntries();
+        const auto entries = osp::gates::standardStorageEntries(root);
+        const osp::gates::StorageDrivers drivers = osp::gates::detectStorageDrivers(root);
+        const osp::gates::StorageTarget target = osp::gates::storageTargetFor(root);
+        // 「写哪儿」必须打出来：以前同一句「需新建 2 条」既可能是写本机也可能是写离线映像，
+        // 而代码其实永远写本机 —— 用户没法从输出里看出这一点。
+        std::printf("  目标：%s\n", target.describe.c_str());
+        if (!drivers.driversDirPresent)
+        {
+            std::printf("  目标目录里没有 System32\\drivers：无法判断该补哪几条\n");
+        }
+        else
+        {
+            std::printf(
+                "  目标映像的标准存储驱动：IDE=%s AHCI=%s NVMe=%s\n",
+                drivers.ide.empty() ? "-" : drivers.ide.c_str(),
+                drivers.ahci.empty() ? "-" : drivers.ahci.c_str(),
+                drivers.nvme.empty() ? "-" : drivers.nvme.c_str()
+            );
+        }
         const osp::gates::CddPlan plan = osp::gates::planCdd(entries, osp::gates::existingService);
         std::printf(
             "  需新建 %zu 条 / 已就位 %zu 条 / 冲突 %zu 条\n",
@@ -129,6 +161,7 @@ int runStageCheck(int argc, char** argv)
         {
             std::printf("  冲突 %s（服务不同，不覆盖）\n", id.c_str());
         }
+        std::printf("  不补 pci#cc_0107 / pci#cc_0180：微软 in-box 没有通用 SAS 功能驱动，依据不足不猜\n");
     }
     std::printf("\n");
 
@@ -136,7 +169,7 @@ int runStageCheck(int argc, char** argv)
     std::printf("[%d] 工序 3 改电源模式 → ACPI 引导期兜底\n", ++index);
     if (execute)
     {
-        const osp::gates::Result result = osp::gates::applyAcpiStandard(std::string());
+        const osp::gates::Result result = osp::gates::applyAcpiStandard(root);
         std::printf("  %s\n", result.verdict.c_str());
         printLines(result.log);
         for (const std::string& warning : result.warnings)
@@ -165,6 +198,7 @@ int runStageCheck(int argc, char** argv)
     std::printf("[%d] 工序 5 写封装文件 → 组件核对 + 应答文件随映像\n", ++index);
     {
         osp::sysprep_files::Options options;
+        options.systemRoot = root;
         const osp::win7::OsVersion version = osp::win7::osVersion();
         options.nt5 = version.queriedFromNt && version.major == 5;
         if (!unattendFile.empty())
@@ -233,8 +267,7 @@ int runStageCheck(int argc, char** argv)
     // ---- 工序 6：dllcache
     std::printf("[%d] 工序 6 清 DllCache → 存在才清，否则报组件存储的账\n", ++index);
     {
-        const osp::gates::DllCacheOutcome outcome =
-            osp::gates::clearDllCache(std::string(), execute && allowRisky);
+        const osp::gates::DllCacheOutcome outcome = osp::gates::clearDllCache(root, execute && allowRisky);
         std::printf("  %s\n", outcome.verdict.c_str());
         printLines(outcome.log);
         for (const std::string& warning : outcome.warnings)
@@ -248,7 +281,7 @@ int runStageCheck(int argc, char** argv)
     // ---- 工序 9：封装后的 HAL 核对
     std::printf("[%d] 工序 9 处理硬件抽象层 → 只核对，不删键\n", ++index);
     {
-        const osp::gates::HalAudit audit = osp::gates::auditHal(std::string());
+        const osp::gates::HalAudit audit = osp::gates::auditHal(root);
         std::printf("  %s\n", audit.verdict.c_str());
         printLines(audit.log);
         for (const std::string& sample : audit.problemSample)

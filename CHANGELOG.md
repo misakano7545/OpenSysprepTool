@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **工序 1「改 IDE 控制器」两处硬伤**（表格里标 ⬜，实际上 §11.19 已写成 ✅ 的等价物有安静失效的路径）：
+
+  - **服务名写死成 Win8+ 那一套**：旧代码只有 `0106→storahci`、`0108→stornvme` 两条。
+    但 Win7 的 AHCI 是 `msahci`，没装 NVMe 热修的 Win7 压根没有 `stornvme.sys` ——
+    写一条指向不存在服务的 CDD，引导期照样 0x7B，还把原因藏了起来。而最常踩的
+    **厂商 RAID（0104）** 旧代码根本没补。现在按映像里真实存在的 `.sys` 生成：
+    `0101→pciide`、`0104/0106→storahci|msahci`、`0108→stornvme`；
+    `0107/0180` 明确不补并说明依据不足。三种「目标不成立」分开报（无法判断 / 真没有 / 缺一类）
+  - **`applyStorageStandard(root)` 的 root 参数被忽略**：算了 `root` 却只用写死本机的
+    `cddRoot()`，于是「对离线映像做工序 1」实际写的是跑命令这台机器，映像里一个字没动，
+    还报告成功。现在先判目标（本机 / 离线），离线时 `RegLoadKey` 挂 SYSTEM hive，
+    按 `Select\Current` 定位真正的 `ControlSet00N`（离线 hive 里 `CurrentControlSet`
+    是 REG_LINK，挂载后不解析），写完卸载；**挂不上就失败，绝不回退写本机**
+  - `regio::LoadedHive` 加 `loadAt()`：SYSTEM hive 必须挂到 HKLM，原来只会挂 HKU
+  - `ospt --stage-check` 新增 `--root <映像 Windows 目录>`，工序 1/3/5/6/9 现在都按它走
+    （以前全部被忽略）；工序 1 输出加「目标：写本机 / 写离线映像」一行
+  - 新增 `tools/verify_stage1_storage.py`（已进 CI）25 项：Win8+ / Win7 / 只有 NVMe /
+    不是系统目录 / 本机五种情形；单测 +3 例
+
+- **OEM 页三个按钮
 ### Added
 
 - **OEM 页三个按钮：预设品牌标识 / 清除 OEM / 预览**（SC 的 `Lab_OemManufacturerlist` /

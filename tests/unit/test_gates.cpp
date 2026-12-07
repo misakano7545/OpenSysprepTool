@@ -104,10 +104,26 @@ TEST_CASE("gates: CDD 计划对空注册表要求两条都建")
     CHECK(plan.conflicts.empty());
 }
 
-TEST_CASE("gates: 标准存储条目必须是 AHCI 与 NVMe 两条，字段一个都不许空")
+TEST_CASE("gates: 标准存储条目按映像里真实存在的驱动生成，字段一个都不许空")
 {
-    const std::vector<gates::CddEntry> entries = gates::standardStorageEntries();
-    REQUIRE(entries.size() == 2);
+    // 造一个只有 storahci.sys 与 pciide.sys 的「映像」：Win8+ 的 AHCI 机器。
+    // 这条用例以前断言「必须是两条（storahci + stornvme）」，那是把 Win8+ 的
+    // 驱动名写死了 —— Win7 的 AHCI 是 msahci，没装 NVMe 热修时压根没有 stornvme。
+    const fs::path root = makeTempDir("osp-gates-storage-win8");
+    const fs::path drivers = root / L"System32" / L"drivers";
+    std::error_code ec;
+    fs::create_directories(drivers, ec);
+    writeFile(drivers / L"storahci.sys", "stub");
+    writeFile(drivers / L"pciide.sys", "stub");
+
+    const gates::StorageDrivers probed = gates::detectStorageDrivers(toUtf8Path(root));
+    CHECK(probed.driversDirPresent);
+    CHECK(probed.ahci == "storahci");
+    CHECK(probed.ide == "pciide");
+    CHECK(probed.nvme.empty());
+
+    const std::vector<gates::CddEntry> entries = gates::standardStorageEntries(toUtf8Path(root));
+    REQUIRE(entries.size() == 3); // 0101 IDE + 0104 RAID + 0106 AHCI；没有 NVMe
 
     const auto has = [&entries](const std::string& service) {
         for (const gates::CddEntry& entry : entries)
@@ -119,8 +135,9 @@ TEST_CASE("gates: 标准存储条目必须是 AHCI 与 NVMe 两条，字段一�
         }
         return false;
     };
-    CHECK(has("storahci")); // AHCI
-    CHECK(has("stornvme")); // NVMe
+    CHECK(has("storahci"));       // AHCI（0106）与 RAID（0104）都用它
+    CHECK(has("pciide"));         // IDE（0101）
+    CHECK_FALSE(has("stornvme")); // 映像里没有 stornvme.sys 就不许写，否则 0x7B 照旧
 
     for (const gates::CddEntry& entry : entries)
     {
@@ -131,6 +148,79 @@ TEST_CASE("gates: 标准存储条目必须是 AHCI 与 NVMe 两条，字段一�
         CHECK(entry.classGuid.front() == '{');
         CHECK(entry.classGuid.back() == '}');
     }
+}
+
+TEST_CASE("gates: Win7 的 AHCI 是 msahci，没有 NVMe 就一条都不补")
+{
+    const fs::path root = makeTempDir("osp-gates-storage-win7");
+    const fs::path drivers = root / L"System32" / L"drivers";
+    std::error_code ec;
+    fs::create_directories(drivers, ec);
+    writeFile(drivers / L"msahci.sys", "stub");
+
+    const gates::StorageDrivers probed = gates::detectStorageDrivers(toUtf8Path(root));
+    CHECK(probed.ahci == "msahci");
+    CHECK(probed.nvme.empty());
+    CHECK(probed.ide.empty());
+
+    const std::vector<gates::CddEntry> entries = gates::standardStorageEntries(toUtf8Path(root));
+    // 只剩 0104 与 0106，两条都指向 msahci —— 写 storahci 才是错的
+    REQUIRE(entries.size() == 2);
+    for (const gates::CddEntry& entry : entries)
+    {
+        CHECK(entry.service == "msahci");
+    }
+
+    // 两个驱动都有的机器（升级过的 Win8+）：取更新的 storahci
+    writeFile(drivers / L"storahci.sys", "stub");
+    CHECK(gates::detectStorageDrivers(toUtf8Path(root)).ahci == "storahci");
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("gates: 目标目录不是系统目录时只报「无法判断」，不硬失败也不写本机")
+{
+    const fs::path root = makeTempDir("osp-gates-storage-empty");
+    const gates::StorageDrivers probed = gates::detectStorageDrivers(toUtf8Path(root));
+    CHECK_FALSE(probed.driversDirPresent);
+    CHECK(gates::standardStorageEntries(toUtf8Path(root)).empty());
+
+    std::map<std::string, std::string> values;
+    const gates::Result result =
+        gates::applyStorageStandard(toUtf8Path(root), gates::memoryCddStore(&values));
+    CHECK(result.ok);            // 「无法判断」不是失败
+    CHECK_FALSE(result.changed); // 但也不能假装写了东西
+    CHECK(values.empty());
+    CHECK(result.verdict.find("无法判断") != std::string::npos);
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("gates: 工序 1 的目标是本机还是离线映像，按 SYSTEM hive 是否就是本机那份判定")
+{
+    // 本机：传空，写本机 HKLM
+    CHECK_FALSE(gates::storageTargetFor(std::string()).offline);
+
+    // 临时目录（没有 System32\\config\\SYSTEM）：当本机处理，并说明理由
+    const fs::path tempRoot = makeTempDir("osp-gates-target-temp");
+    const gates::StorageTarget temp = gates::storageTargetFor(toUtf8Path(tempRoot));
+    CHECK_FALSE(temp.offline);
+    CHECK(temp.describe.find("本机") != std::string::npos);
+
+    // 有 SYSTEM hive、但不是本机那份：判离线，并写出 hive 路径
+    const fs::path imageRoot = makeTempDir("osp-gates-target-offline");
+    const fs::path config = imageRoot / L"System32" / L"config";
+    std::error_code ec;
+    fs::create_directories(config, ec);
+    writeFile(config / L"SYSTEM", "not a real hive");
+    const gates::StorageTarget offline = gates::storageTargetFor(toUtf8Path(imageRoot));
+    CHECK(offline.offline);
+    CHECK(offline.hivePath.find("SYSTEM") != std::string::npos);
+    CHECK(offline.describe.find("离线") != std::string::npos);
+
+    fs::remove_all(tempRoot, ec);
+    fs::remove_all(imageRoot, ec);
 }
 
 TEST_CASE("gates: ACPI 兜底条目指向 acpi，ID 是 pnp0a03")
