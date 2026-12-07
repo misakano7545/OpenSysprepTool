@@ -902,6 +902,11 @@ Report run(const Options& options, const ProgressFn& onStage)
             {
                 files.infHalLines = gates::sysprepInfHalLines();
             }
+            // 服务器授权模式：[LicenseFilePrintData] 只对服务器系统的 sysprep 有意义
+            // （SC 用 ProductName 里有没有 2003/Server 来判断）。
+            files.license.applicable = sysprep_files::isServerProductName(version.productName);
+            files.license.perServer = options.cfg.sysprep.perServerLicensing;
+            files.license.maxConnections = options.cfg.sysprep.maxConnections;
 
             const sysprep_files::Result staged = sysprep_files::stage(files);
             report.sysprepFiles = staged;

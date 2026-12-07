@@ -113,7 +113,25 @@ std::vector<std::string> optionalComponents(bool nt5)
     return {"setuppcl.exe"};
 }
 
+bool isServerProductName(const std::string& productName)
+{
+    // SC 的两条 Pos 判断（0x8ae7d8 "2003" / 0x8ae7f4 "Server"），
+    // 大小写不敏感：ProductName 在不同语言/版本里写法不完全一样。
+    std::string lower;
+    lower.reserve(productName.size());
+    for (char ch : productName)
+    {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return lower.find("2003") != std::string::npos || lower.find("server") != std::string::npos;
+}
+
 std::string buildSysprepInf(const std::vector<std::string>& halLines)
+{
+    return buildSysprepInf(halLines, LicenseInfo{});
+}
+
+std::string buildSysprepInf(const std::vector<std::string>& halLines, const LicenseInfo& license)
 {
     std::string inf;
     inf += "; OpenSysprepTool 生成的 Sysprep.inf（NT5 分支）\r\n";
@@ -133,6 +151,22 @@ std::string buildSysprepInf(const std::vector<std::string>& halLines)
     inf += "OemSkipWelcome=1\r\n";
     inf += "AutoLogon=No\r\n";
     inf += "\r\n";
+    // [LicenseFilePrintData]：只有服务器系统的 sysprep 认这一节（SC 也只在
+    // OS 名含 2003/Server 时写）。位置跟 SC 一样，排在 [Sysprep] 之前。
+    if (license.applicable)
+    {
+        inf += "[LicenseFilePrintData]\r\n";
+        if (license.perServer)
+        {
+            inf += "AutoMode=PerServer\r\n";
+            inf += "AutoUsers=" + std::to_string(license.maxConnections) + "\r\n";
+        }
+        else
+        {
+            inf += "AutoMode=PerSeat\r\n";
+        }
+        inf += "\r\n";
+    }
     inf += "[Sysprep]\r\n";
     // BuildMassStorageSection 让 sysprep 自己去枚举存储控制器，
     // 这正是不需要再手改 IDE 模式的原因；[SysprepMassStorage] 由 sysprep 填。
@@ -219,11 +253,28 @@ Result stage(const Options& options)
     {
         const std::string path = join(dir, "Sysprep.inf");
         std::string error;
-        const std::string inf = buildSysprepInf(options.infHalLines);
+        const std::string inf = buildSysprepInf(options.infHalLines, options.license);
         if (writeAndVerify(path, inf, error))
         {
             result.written.push_back(path);
             result.log.push_back("写入 " + path + "（" + std::to_string(inf.size()) + " 字节）");
+            // 授权模式这一节写没写、写成什么，必须出现在日志里：
+            // 「配了没生效」最典型的形态就是这一行被静默跳过。
+            if (options.license.applicable)
+            {
+                result.log.push_back(
+                    options.license.perServer
+                        ? "  [LicenseFilePrintData] 每服务器，同时连接数 " +
+                            std::to_string(options.license.maxConnections)
+                        : std::string("  [LicenseFilePrintData] 每设备或每用户（PerSeat）")
+                );
+            }
+            else
+            {
+                result.log.push_back(
+                    "  [LicenseFilePrintData] 不写：目标不是服务器系统（SC 同样只在 2003/Server 上写这一节）"
+                );
+            }
         }
         else
         {

@@ -329,6 +329,10 @@ TEST_CASE("sysprep_files: NT5 组件齐了就写 Sysprep.inf，且带工序 3 �
     options.unattendXml = "<unattend/>";
     options.nt5 = true;
     options.infHalLines = gates::sysprepInfHalLines();
+    // 服务器授权模式：真写进文件，不是只在内存里拼字符串
+    options.license.applicable = true;
+    options.license.perServer = true;
+    options.license.maxConnections = 8;
     const sysprep_files::Result result = sysprep_files::stage(options);
 
     CHECK(result.ok);
@@ -338,8 +342,67 @@ TEST_CASE("sysprep_files: NT5 组件齐了就写 Sysprep.inf，且带工序 3 �
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(text.find("UpdateHAL=*") != std::string::npos);
     CHECK(text.find("[SysprepMassStorage]") != std::string::npos);
+    CHECK(text.find("[LicenseFilePrintData]") != std::string::npos);
+    CHECK(text.find("AutoMode=PerServer") != std::string::npos);
+    CHECK(text.find("AutoUsers=8") != std::string::npos);
+    // 日志里要说清写了什么 —— 「配了没生效」最常见的形态就是这一行被静默跳过
+    bool logged = false;
+    for (const std::string& line : result.log)
+    {
+        if (line.find("每服务器，同时连接数 8") != std::string::npos)
+        {
+            logged = true;
+        }
+    }
+    CHECK(logged);
 
     fs::remove_all(root, ec);
+}
+
+TEST_CASE("sysprep_files: 服务器授权模式写进 Sysprep.inf 的 [LicenseFilePrintData]")
+{
+    // SC 的 Sysprep.inf 生成函数（Scpt 0x8ae806）：OS 名含 2003/Server 才写这一节，
+    // EverySer 配置值等于 "1" 走 PerServer + AutoUsers，否则 PerSeat。
+    const std::vector<std::string> hal = gates::sysprepInfHalLines();
+
+    sysprep_files::LicenseInfo perServer;
+    perServer.applicable = true;
+    perServer.perServer = true;
+    perServer.maxConnections = 12;
+    const std::string text = sysprep_files::buildSysprepInf(hal, perServer);
+    CHECK(text.find("[LicenseFilePrintData]") != std::string::npos);
+    CHECK(text.find("AutoMode=PerServer") != std::string::npos);
+    CHECK(text.find("AutoUsers=12") != std::string::npos);
+    CHECK(text.find("AutoMode=PerSeat") == std::string::npos);
+    // 这一节排在 [Sysprep] 之前，与 SC 的书写顺序一致
+    CHECK(text.find("[LicenseFilePrintData]") < text.find("[Sysprep]"));
+
+    sysprep_files::LicenseInfo perSeat = perServer;
+    perSeat.perServer = false;
+    const std::string seat = sysprep_files::buildSysprepInf(hal, perSeat);
+    CHECK(seat.find("AutoMode=PerSeat") != std::string::npos);
+    CHECK(seat.find("AutoUsers=") == std::string::npos); // 每设备没有「同时连接数」
+    CHECK(seat.find("AutoMode=PerServer") == std::string::npos);
+
+    // 客户端系统（applicable=false）一个字都不写，但不能因此丢别的节
+    const std::string none = sysprep_files::buildSysprepInf(hal, sysprep_files::LicenseInfo{});
+    CHECK(none.find("[LicenseFilePrintData]") == std::string::npos);
+    CHECK(none.find("[Unattended]") != std::string::npos);
+    CHECK(none.find("[SysprepMassStorage]") != std::string::npos);
+}
+
+TEST_CASE("sysprep_files: 服务器判据照 SC 的两条 Pos（2003 / Server，大小写不敏感）")
+{
+    CHECK(sysprep_files::isServerProductName("Microsoft Windows Server 2003"));
+    CHECK(sysprep_files::isServerProductName("Windows Server 2008 R2 Enterprise"));
+    CHECK(sysprep_files::isServerProductName("Microsoft Windows Server 2019 Standard"));
+    CHECK(sysprep_files::isServerProductName("Windows Storage Server 2012"));
+    CHECK(sysprep_files::isServerProductName("WINDOWS SERVER 2016"));
+    // 客户端系统一律不写这一节
+    CHECK_FALSE(sysprep_files::isServerProductName("Microsoft Windows XP Professional"));
+    CHECK_FALSE(sysprep_files::isServerProductName("Windows 7 Ultimate"));
+    CHECK_FALSE(sysprep_files::isServerProductName("Windows 10 Pro for Workstations"));
+    CHECK_FALSE(sysprep_files::isServerProductName(""));
 }
 
 // ---------------------------------------------------------------- 工序 9

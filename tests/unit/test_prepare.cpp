@@ -139,7 +139,9 @@ TEST_CASE("prepare: unimplemented fields are reported with reasons")
     // 卸载本机驱动已在 B9 落地（pnputil 动作），不再是推迟项
     CHECK_FALSE(hasDeferred(plan, "sysprep.uninstallDrivers"));
     CHECK(hasDeferred(plan, "sysprep.loadSrsDrivers"));
-    CHECK(hasDeferred(plan, "sysprep.perServerLicensing"));
+    // 服务器授权模式不再是推迟项：它落在 Sysprep.inf 的 [LicenseFilePrintData]，
+    // 由工序 5 写。这里只该给一句「本机是不是服务器系统」的说明。
+    CHECK_FALSE(hasDeferred(plan, "sysprep.perServerLicensing"));
 
     // 收藏夹同步是实现了的，不应该出现在 deferred 里
     CHECK_FALSE(hasDeferred(plan, "firstLogon.syncIeFavorites"));

@@ -7,6 +7,27 @@
 
 ### Added
 
+- **服务器授权模式（每设备或每用户 / 每服务器 + 同时连接数，SC 的 `Rb_EveryOne` /
+  `Rb_EverySer` / `Se_Serconut`）**：之前标 ⬜ 是因为 `prepare.cpp` 里写着「unattend 生成器
+  尚未写 Licensing 组件」——方向本身是错的，授权模式从来不在 unattend.xml 里。反汇编
+  Scpt 的 Sysprep.inf 生成函数（`0x8ae7ca`–`0x8ae8dd`）确认了真实落点：
+
+  - 它写的是 **Sysprep.inf 的 `[LicenseFilePrintData]`**：`AutoMode=PerServer` +
+    `AutoUsers=<同时连接数>`，或 `AutoMode=PerSeat`
+  - 只有 **ProductName 含 `2003` 或 `Server`** 时才写这一节（SC 的两条 `Pos`）；XP/7/10 上
+    没有「每服务器授权」这回事，SC 也不写
+  - `EverySer` 配置值等于 `"1"` 走每服务器，否则每设备或每用户；同时连接数只进 `AutoUsers`
+  - 所以它是 **NT5 分支**的事：`[LicenseFilePrintData]` 只有 XP/2003 的 sysprep 认，
+    Server 2008+ 要在装好后用 `liccpa.cpl` 改，封装替不了
+  - 实现：`sysprep_files::LicenseInfo` + `isServerProductName()` + `buildSysprepInf(hal, license)`；
+    工序 5 从配置与 ProductName 取值；写没写、写成什么都会进日志（不许静默跳过）
+  - `prepare.cpp` 不再把它列成推迟项，改成一句「由工序 5 写进 Sysprep.inf」或
+    「本机不是服务器系统，SC 也不写」
+  - 界面：选「每设备或每用户」时「同时连接数」置灰。SC 只给 `Rb_EverySer` 挂了 OnClick，
+    点「每设备」时框还亮着；我们两个单选都挂
+  - `--stage-check` 新增 `--license-per-seat` / `--license-count N`，并打印本机会不会写这一节
+  - 新增单测 3 例（含真写文件再读回）、冒烟 3 项（置灰/可用/再置灰）
+
 - **模块附加开关：安装计时 / 已用时间 / 系统时间 / 快捷键启动（SC 的 `Cb_DM1_Timer` /
   `Cb_DM2usetime` / `Cb_DM2systime` / `Cb_Openhotkey`）**：上一轮标 ⬜ 的理由是「部署页还没画时钟」，
   那句在模块拆开之后就过期了。反汇编 `ScProcessBar`（`FUNP.exe`）与 `Scpicm`（`PUBCF.exe`）后确认：

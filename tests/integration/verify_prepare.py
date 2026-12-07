@@ -254,6 +254,18 @@ def main() -> int:
 
     check("推迟项都有非空原因", all(item.get("reason") for item in plan.get("deferred", [])))
 
+    # 服务器授权模式：不是推迟项，也不该是封装前的注册表动作 —— 它是 Sysprep.inf 的
+    # [LicenseFilePrintData]，由工序 5 落盘。这里只要求计划里有一句说明，
+    # 说清「本机会不会写」（runner 是客户端系统，所以必然是「不是服务器系统」那句）。
+    licensing_notes = [item for item in plan.get("warnings", []) if "服务器授权模式" in item]
+    check("服务器授权模式不再是推迟项", "sysprep.perServerLicensing" not in deferred)
+    check("服务器授权模式在计划里有说明", len(licensing_notes) == 1, str(licensing_notes))
+    check(
+        "说明里点出 Sysprep.inf 或「不是服务器系统」",
+        len(licensing_notes) == 1 and ("Sysprep.inf" in licensing_notes[0] or "不是服务器系统" in licensing_notes[0]),
+        str(licensing_notes),
+    )
+
     # ------------------------------------------------------------ OEM 壁纸与部署图片（B11）
     section("OEM 壁纸与部署图片")
     wallpaper = os.path.join(work, "品牌壁纸.bmp")

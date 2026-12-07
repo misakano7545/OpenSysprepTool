@@ -1633,6 +1633,10 @@ Page sysprepPage(const config::Config& cfg)
     server.fields.push_back(makeNumber(
         "Se_Serconut", "同时连接数", cfg.sysprep.maxConnections, "sysprep.maxConnections", "图纸默认值 5"
     ));
+    // 只有选「每服务器」时这个数才有意义；选「每设备或每用户」时置灰。
+    // SC 是在 Rb_EverySerClick 里 Enable := Checked 做的，我们跟着配置算，省得
+    // 出现「点了每设备但框还是能填」的中间态（SC 只挂了 EverySer 的 OnClick，会这样）。
+    server.fields.back().enabled = cfg.sysprep.perServerLicensing;
     page.groups.push_back(std::move(server));
 
     Group after;

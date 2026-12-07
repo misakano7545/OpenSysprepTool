@@ -1093,6 +1093,25 @@ public:
                     }
                 }
 
+                // 「每服务器」才需要同时连接数：切到「每设备或每用户」时把那个框置灰。
+                // 两个单选都挂，而不是像 SC 那样只挂 Rb_EverySer 的 OnClick ——
+                // 只挂一边的话，点「每设备」时框还亮着（SC 的实测行为就是这样）。
+                if (field->id == "Rb_EveryOne" || field->id == "Rb_EverySer")
+                {
+                    const bool perServer = field->id == "Rb_EverySer";
+                    for (ControlRef& ref : controls)
+                    {
+                        if (Field* target = fieldAt(ref.fieldIndex))
+                        {
+                            if (target->id == "Se_Serconut" && ref.handle != nullptr)
+                            {
+                                target->enabled = perServer;
+                                ::EnableWindow(ref.handle, perServer ? TRUE : FALSE);
+                            }
+                        }
+                    }
+                }
+
                 // 选中「工作组」就把域输入清掉：所见即所存，不能让保存时静默丢弃用户输入
                 if (field->id == "Rb_WorkGroup")
                 {
@@ -1638,6 +1657,11 @@ public:
                 if (handle != nullptr && (!field.visible || !group.visible))
                 {
                     ::ShowWindow(handle, SW_HIDE);
+                }
+                // 有意义的输入才可编辑：模型说不可用就置灰，别让用户填了发现不生效
+                if (handle != nullptr && !field.enabled)
+                {
+                    ::EnableWindow(handle, FALSE);
                 }
 
                 applyUiFont(handle);
@@ -5191,6 +5215,96 @@ SmokeResult runSmokeTest(bool visible)
                     " countdown=" + std::to_string(context.frame.doneCountdown)
             );
             context.frame.cfg.sysprep.afterAction.clear();
+        }
+    }
+
+    // ---------------------------------------------------------------- 服务器授权模式（Gb_Sysprep_Ser）
+    // 这一组的行为分两半：界面上「同时连接数」跟着「每服务器」走（选每设备就置灰），
+    // 落盘上它进 Sysprep.inf 的 [LicenseFilePrintData]。这里验界面那一半；
+    // 落盘那一半由单测与工序 5 的日志覆盖。
+    {
+        const Page* found = findPage(context.frame.pages, "sysprep");
+        const int sysprepIndex = found == nullptr ? -1 : static_cast<int>(found - context.frame.pages.data());
+        if (sysprepIndex >= 0)
+        {
+            context.frame.showPage("sysprep");
+            pumpMessages(3);
+            const Page page = context.frame.pages[static_cast<std::size_t>(sysprepIndex)];
+            HWND everyone = nullptr;
+            HWND perServer = nullptr;
+            HWND count = nullptr;
+            for (int i = 0; i < static_cast<int>(page.groups.size()); ++i)
+            {
+                for (int j = 0; j < static_cast<int>(page.groups[static_cast<std::size_t>(i)].fields.size());
+                     ++j)
+                {
+                    const Field& field =
+                        page.groups[static_cast<std::size_t>(i)].fields[static_cast<std::size_t>(j)];
+                    if (field.id != "Rb_EveryOne" && field.id != "Rb_EverySer" && field.id != "Se_Serconut")
+                    {
+                        continue;
+                    }
+                    HWND control = context.frame.panel->controlAt(indexOfField(page, field.id));
+                    if (field.id == "Rb_EveryOne")
+                    {
+                        everyone = control;
+                    }
+                    else if (field.id == "Rb_EverySer")
+                    {
+                        perServer = control;
+                    }
+                    else
+                    {
+                        count = control;
+                    }
+                }
+            }
+            if (everyone != nullptr && perServer != nullptr && count != nullptr)
+            {
+                // 默认是「每设备或每用户」：同时连接数应该是灰的
+                ::SendMessageW(everyone, BM_CLICK, 0, 0);
+                pumpMessages(2);
+                context.record(
+                    ::IsWindowEnabled(count) == FALSE,
+                    "选「每设备或每用户」时同时连接数置灰",
+                    std::string("enabled=") + (::IsWindowEnabled(count) ? "1" : "0")
+                );
+                // 切到「每服务器」：框要能用，单选状态也要落到页面模型上。
+                // 配置（cfg）不在这里核：它由 applyTo() 在「开始封装/部署」那一刻才写，
+                // 点一下单选就要求 cfg 变，等于要求界面每一下都回写配置文件。
+                ::SendMessageW(perServer, BM_CLICK, 0, 0);
+                pumpMessages(2);
+                const Field* everyoneField =
+                    findField(context.frame.pages[static_cast<std::size_t>(sysprepIndex)], "Rb_EveryOne");
+                const Field* perServerField =
+                    findField(context.frame.pages[static_cast<std::size_t>(sysprepIndex)], "Rb_EverySer");
+                context.record(
+                    ::IsWindowEnabled(count) != FALSE && perServerField != nullptr &&
+                        perServerField->checked && everyoneField != nullptr && !everyoneField->checked,
+                    "选「每服务器」时同时连接数可用",
+                    std::string("enabled=") + (::IsWindowEnabled(count) ? "1" : "0") +
+                        " perServer=" + (perServerField != nullptr && perServerField->checked ? "1" : "0")
+                );
+                // 再切回「每设备」：框重新置灰，配置也回到 false
+                ::SendMessageW(everyone, BM_CLICK, 0, 0);
+                pumpMessages(2);
+                const Field* backField =
+                    findField(context.frame.pages[static_cast<std::size_t>(sysprepIndex)], "Rb_EveryOne");
+                context.record(
+                    ::IsWindowEnabled(count) == FALSE && backField != nullptr && backField->checked,
+                    "切回「每设备或每用户」时同时连接数重新置灰",
+                    std::string("enabled=") + (::IsWindowEnabled(count) ? "1" : "0") +
+                        " everyone=" + (backField != nullptr && backField->checked ? "1" : "0")
+                );
+            }
+            else
+            {
+                context.record(false, "服务器授权模式三个控件都在", "有控件没找到");
+            }
+        }
+        else
+        {
+            context.record(false, "找到封装过程页", "indexOfPage 返回 -1");
         }
     }
 

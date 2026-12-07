@@ -38,6 +38,10 @@ int runStageCheck(int argc, char** argv)
     bool execute = false;
     bool allowRisky = false;
     std::string unattendFile;
+    // 服务器授权模式（与主界面 Gb_Sysprep_Ser 同义）：默认每服务器、5 个连接，
+    // 与 SC 的图纸默认值一致。这里给两个开关是为了能在客机上分别验两条分支。
+    bool licensePerServer = true;
+    int licenseMaxConnections = 5;
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -53,6 +57,26 @@ int runStageCheck(int argc, char** argv)
         if (arg == "--allow-risky-steps")
         {
             allowRisky = true;
+            continue;
+        }
+        if (arg == "--license-per-seat")
+        {
+            licensePerServer = false;
+            continue;
+        }
+        if (arg == "--license-count")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--license-count 需要一个数字\n");
+                return 2;
+            }
+            licenseMaxConnections = std::atoi(argv[++i]);
+            if (licenseMaxConnections < 1)
+            {
+                std::printf("--license-count 至少为 1\n");
+                return 2;
+            }
             continue;
         }
         if (arg == "--unattend")
@@ -168,6 +192,9 @@ int runStageCheck(int argc, char** argv)
             {
                 options.infHalLines = osp::gates::sysprepInfHalLines();
             }
+            options.license.applicable = osp::sysprep_files::isServerProductName(version.productName);
+            options.license.perServer = licensePerServer;
+            options.license.maxConnections = licenseMaxConnections;
             const osp::sysprep_files::Result result = osp::sysprep_files::stage(options);
             std::printf("  %s\n", result.verdict.c_str());
             printLines(result.log);
@@ -186,6 +213,18 @@ int runStageCheck(int argc, char** argv)
             for (const std::string& name : osp::sysprep_files::optionalComponents(options.nt5))
             {
                 std::printf("  可选组件：%s\n", name.c_str());
+            }
+            // 服务器授权模式会落到 NT5 的 Sysprep.inf；这里先把它会写成什么讲清楚
+            const bool serverOs = osp::sysprep_files::isServerProductName(version.productName);
+            std::printf(
+                "  服务器授权模式：%s（ProductName=%s）\n",
+                serverOs ? (licensePerServer ? "每服务器" : "每设备或每用户")
+                         : "不适用（本机不是服务器系统，[LicenseFilePrintData] 只有 2003/Server 认）",
+                version.productName.empty() ? "未知" : version.productName.c_str()
+            );
+            if (serverOs && licensePerServer)
+            {
+                std::printf("    同时连接数：%d\n", licenseMaxConnections);
             }
         }
     }

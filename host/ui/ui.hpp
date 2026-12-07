@@ -57,6 +57,9 @@ struct Field
     std::string value;
     // 勾选状态（Check / Radio）
     bool checked = false;
+    // 控件是否可编辑。默认可用；「同时连接数」这种只在另一个单选选中时才有意义的
+    // 输入框会设成 false —— 灰着比「能填但填了不生效」诚实（SC 的 Rb_EverySerClick 同理）。
+    bool enabled = true;
     // 数字值：Progress 的百分比
     int progress = 0;
 

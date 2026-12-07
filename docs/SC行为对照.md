@@ -2764,3 +2764,84 @@ RESULT: ALL PASSED（25 项检查）
 冒烟   400 项（模块2页 39 个控件按 DFM 建出来；勾选框能开关整组、三格各存各的）
 x64 + x86 两架构 0 warning（/WX）
 ```
+
+### 11.29 服务器授权模式：不是注册表动作，是 Sysprep.inf 的 [LicenseFilePrintData]
+
+清单里这一行是「每设备或每用户 / 每服务器（同时连接数）」，控件 `Rb_EveryOne` /
+`Rb_EverySer` / `Se_Serconut`，在**主窗体**「封装过程」页的 `Gb_Sysprep_Ser`（服务器类）
+里，不是 TMFFUN。之前一直标 ⬜，理由是 `prepare.cpp` 里那句「unattend 生成器尚未写
+Licensing 组件」—— 那个方向本身就是错的：**授权模式从来不在 unattend.xml 里**。
+
+#### 控件（TSCMF 的 DFM 逐字）
+
+| 控件 | 坐标（相对 Gb_Sysprep_Ser） | Caption |
+|---|---|---|
+| `Rb_EveryOne` | 3,12 118×17 | 每设备或每用户 |
+| `Rb_EverySer` | 138,12 150×17 | 每服务器,同时连接数： |
+| `Se_Serconut` | 294,3 83×26 | （SpinEdit，Value=10，Text=5） |
+
+分组框 `Gb_Sysprep_Ser` 在 40,256 725×53；它上面依次是「封装方式 / 设备类 / 系统类 /
+网络类」四个 53 高的分组框（20 / 79 / 138 / 197），间距 59 —— 也就是说这一组是
+「封装过程」页的最后一行。
+
+#### 真实落点：Sysprep.inf 的 [LicenseFilePrintData]
+
+`Scpt_unpacked.exe` 的 Sysprep.inf 生成函数（`0x8ae148` 起，授权那段在 `0x8ae7ca`–
+`0x8ae8dd`）是这么写的：
+
+```
+0x8ae7d8  mov eax, "2003"        ; Pos(OSName, 2003)
+0x8ae7f4  mov eax, "Server"      ; Pos(OSName, Server)
+0x8ae806  ...                    ; 命中任意一条才继续
+          WriteLn("[LicenseFilePrintData]")
+0x8ae825  IniReadString("Sysprep","EverySer", ...)
+0x8ae863  cmp 读到的值, "1"
+0x8ae868  jne → PerSeat 分支
+0x8ae86a  WriteLn("AutoMode=PerServer")
+0x8ae889  IniReadString("Sysprep","Serconut", ...)
+0x8ae8a4  WriteLn("AutoUsers=" + 值)
+0x8ae8c7  PerSeat: WriteLn("AutoMode=PerSeat")
+```
+
+三条结论：
+
+1. **只有服务器系统才写这一节** —— 判据是 ProductName 里含 `2003` 或 `Server`（大小写不敏感）。
+   XP / Win7 / Win10 上根本没有「每服务器授权」这回事，SC 也不写。
+2. **`EverySer` 配置值等于 `"1"` 走每服务器**，其余一律每设备或每用户。
+3. **同时连接数只进 `AutoUsers`**，每设备分支一个字都不写。
+
+这也是为什么它属于 **NT5 分支**：`[LicenseFilePrintData]` 是 XP/2003 的 sysprep.inf 认的节，
+NT6 的 sysprep 读的是 unattend.xml，里面没有对应组件。Server 2008 之后要改授权模式，
+只能在装好系统后用 `liccpa.cpl` 改 —— 那不是封装能替用户做的事。
+
+#### 我们怎么落地
+
+| 层 | 内容 |
+|---|---|
+| 配置 | `sysprep.perServerLicensing` / `sysprep.maxConnections`（已有，之前只是被 defer 掉） |
+| 判据 | `sysprep_files::isServerProductName(ProductName)`，照 SC 的两条 Pos |
+| 落盘 | `buildSysprepInf(halLines, license)`：`AutoMode=PerServer` + `AutoUsers=N`，或 `AutoMode=PerSeat` |
+| 日志 | 写了哪一条要打出来；不写时说明「目标不是服务器系统」——不许静默跳过 |
+| 界面 | 选「每设备或每用户」时「同时连接数」置灰（SC 的 `Rb_EverySerClick` 就是 `Enabled := Checked`） |
+
+两处刻意不照抄：
+
+1. **两个单选都挂**。SC 只给 `Rb_EverySer` 挂了 `OnClick`，所以点「每设备」时
+   `Se_Serconut` 还亮着（能填、填了不生效）。我们两个都挂，置灰跟着实际选择走。
+2. **封装前不再列成「推迟项」**。`prepare.cpp` 现在给一句明确说明：服务器系统上
+   「由工序 5 写进 Sysprep.inf」，客户端系统上「本机不是服务器系统，SC 也不写」。
+
+#### 验收
+
+```
+单测  sysprep_files: 服务器授权模式写进 Sysprep.inf 的 [LicenseFilePrintData]
+      （PerServer+AutoUsers=12 / PerSeat 无 AutoUsers / applicable=false 一节不写且别的节不丢）
+      sysprep_files: 服务器判据照 SC 的两条 Pos（Server 2003/2008 R2/2019/Storage Server 命中；
+      XP/7/10 空串不命中）
+      sysprep_files: NT5 组件齐了就写 Sysprep.inf —— 真写文件再读回，含 AutoUsers=8 与日志
+冒烟  选「每设备或每用户」时同时连接数置灰 / 选「每服务器」时可用 / 切回来又置灰
+CLI   ospt --stage-check → 「服务器授权模式：不适用（本机不是服务器系统…）（ProductName=Windows 10 Pro for Workstations）」
+```
+
+**未验证的部分**：手头没有 2003/Server 的虚拟机，所以「真在 2003 上跑 sysprep 并确认
+授权模式生效」这一步没做 —— 与「NT5 分支未实机验证」是同一个缺口，不假装做了。

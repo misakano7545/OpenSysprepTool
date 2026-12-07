@@ -1,6 +1,8 @@
 #include "core/prepare.hpp"
 
 #include "core/ini.hpp"
+#include "core/sysprep_files.hpp"
+#include "core/win7.hpp"
 #include "core/netcfg.hpp"
 #include "core/pppoe.hpp"
 #include "core/tweaks.hpp"
@@ -3093,9 +3095,30 @@ Plan build(const config::Config& cfg, const Options& options)
     {
         defer("sysprep.loadSrsDrivers", "由 --inject-drivers --srs 处理（M6 已实现），不在封装前设置里重复");
     }
-    if (cfg.sysprep.perServerLicensing)
+    // 服务器授权模式不是封装前的注册表动作：它是 Sysprep.inf 的 [LicenseFilePrintData] 节，
+    // 由工序 5 在写 Sysprep.inf 时落地（SC 也是这么做的，见 core/sysprep_files）。
+    // 这里只把「会不会生效」讲清楚 —— 客户端系统没有「每服务器授权」这回事。
+    if (cfg.sysprep.perServerLicensing || cfg.sysprep.maxConnections != 5)
     {
-        defer("sysprep.perServerLicensing", "unattend 生成器尚未写 Licensing 组件，M9 不落地");
+        const win7::OsVersion version = win7::osVersion();
+        if (sysprep_files::isServerProductName(version.productName))
+        {
+            plan.warnings.push_back(
+                std::string("服务器授权模式：") +
+                (cfg.sysprep.perServerLicensing
+                     ? "每服务器，同时连接数 " + std::to_string(cfg.sysprep.maxConnections)
+                     : std::string("每设备或每用户")) +
+                " —— 由工序 5 写进 Sysprep.inf 的 [LicenseFilePrintData]，封装前不做注册表动作"
+            );
+        }
+        else
+        {
+            plan.warnings.push_back(
+                "服务器授权模式已配置，但本机不是服务器系统（ProductName=" +
+                (version.productName.empty() ? std::string("未知") : version.productName) +
+                "）—— 这一节只有 2003/Server 的 sysprep 认，SC 同样不会写"
+            );
+        }
     }
 
     if (plan.actions.empty() && plan.deferred.empty())
