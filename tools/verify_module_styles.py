@@ -18,6 +18,14 @@ import subprocess
 import sys
 import tempfile
 
+# CI 的 runner 默认是 cp1252，直接 print 中文会 UnicodeEncodeError（实测踩过）。
+# 这里强制 UTF-8，输出重定向到文件/管道时也一样。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 _FAILS = []
 _CHECKS = 0
 

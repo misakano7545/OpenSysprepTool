@@ -353,7 +353,8 @@ Presentation Presentation::fromPlan(const Plan& plan)
         presentation.hasModuleStages = true;
         break;
     }
-    presentation.barStyle = plan.presentationProgressBarStyle.empty() ? "straight" : plan.presentationProgressBarStyle;
+    presentation.barStyle =
+        plan.presentationProgressBarStyle.empty() ? "straight" : plan.presentationProgressBarStyle;
     presentation.barBackgroundImage = plan.presentationProgressBarBgImage;
     presentation.barFillImage = plan.presentationProgressBarFillImage;
     presentation.stages = plan.presentationStages;
