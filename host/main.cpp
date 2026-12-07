@@ -43,6 +43,7 @@ int runDeviceInventory(int argc, char** argv);
 // 定义在 cli_stages.cpp（工序 1/3/5/6/9 等价实现的独立入口）
 int runStageCheck(int argc, char** argv);
 int runOemLogo(int argc, char** argv);
+int runOemPreview(int argc, char** argv);
 int runPrepareSelfTest();
 
 } // namespace osp::host
@@ -1638,6 +1639,12 @@ int main(int argc, char** argv)
         // 闸门工序（1/3/6/9）的现场取证：SC 那几个 XP 时代动作在现代系统上还成不成立
         std::fputs(osp::stepprobe::gateReport().c_str(), stdout);
         return 0;
+    }
+
+    if (std::strcmp(arg, "--oem-preview") == 0)
+    {
+        // OEM 页「预览」的正文：弹窗点不动，命令行里看同一份文本
+        return osp::host::runOemPreview(argc - 1, argv + 1);
     }
 
     if (std::strcmp(arg, "--oem-logo") == 0)

@@ -222,6 +222,8 @@ json encode(const Config& cfg)
         {"autoBrandInfo", om.autoBrandInfo},
         {"wallpaper", om.wallpaper},
         {"deployImage", om.deployImage},
+        {"profileDir", om.profileDir},
+        {"presetBrand", om.presetBrand},
         {"source", om.source},
     };
 
@@ -511,6 +513,8 @@ ParseResult fromJson(const std::string& text)
             cfg.oem.autoBrandInfo = om.value("autoBrandInfo", false);
             cfg.oem.wallpaper = om.value("wallpaper", std::string{});
             cfg.oem.deployImage = om.value("deployImage", std::string{});
+            cfg.oem.profileDir = om.value("profileDir", std::string{});
+            cfg.oem.presetBrand = om.value("presetBrand", std::string{});
             cfg.oem.source = om.value("source", std::string{});
         }
     }

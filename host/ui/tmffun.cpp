@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <map>
 #include <string>
@@ -1239,143 +1240,118 @@ HWND findBoundEdit(DialogState& state, const std::string& binding)
 
 // OEM 预览：把会写进 oeminfo 的内容按字段逐条列出来。
 // 不假装「预览即将写入的效果图」—— 那需要真实的 oeminfo 渲染，这里给的是数据。
-// oeminfo.ini 的 [Support Information] 会写这几行，界面上原样展示。
-std::string buildSupportInfoText(const config::Config& cfg)
+// 「预设品牌标识」下拉用的档案目录：配置里给了就用它，否则用程序目录下的 Scoem。
+// SC 把品牌档案放在 exe 旁边的 Scoem\ 里；本仓库不打包任何素材（宪章 §5），
+// 用户把自己那份放进去即可。两个位置都没有时返回空串 → 下拉里只剩「（不预设）」。
+void loadTabInto(DialogState& state, int tab);
+void refreshOemSupportMemo(DialogState& state, int tab);
+
+// 把窗口消息泵一遍。冒烟里发完 WM_COMMAND 要等控件重画，否则读到的是旧文字。
+void pumpUiMessages(int rounds)
 {
-    const config::OemSettings& oem = cfg.oem;
-    std::string text;
-    const auto add = [&text](const char* label, const std::string& value) {
-        if (value.empty())
-        {
-            return;
-        }
-        if (!text.empty())
-        {
-            text += "\r\n";
-        }
-        text += label;
-        text += value;
-    };
-    add("技术支持：", oem.supportProvider);
-    add("服务电话：", oem.supportPhone);
-    add("服务时间：", oem.supportHours);
-    add("网站：", oem.supportUrl);
-    if (text.empty())
+    MSG message = {};
+    for (int i = 0; i < rounds; ++i)
     {
-        return "（厂商名称/服务电话/服务时间/网址 都没填，oeminfo.ini 里不会生成 [Support Information]）";
+        while (::PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0)
+        {
+            ::TranslateMessage(&message);
+            ::DispatchMessageW(&message);
+        }
+        ::Sleep(1);
     }
-    text += "\r\n\r\n（以上几行会被写进 %SystemRoot%\\system32\\oeminfo.ini 的 [Support Information]）";
-    return text;
 }
 
-std::string buildOemPreview(const config::OemSettings& oem, const config::SystemInfo& sys)
+std::string brandProfileDir(const config::Config& cfg)
 {
-    std::string text;
-    auto line = [&text](const char* label, const std::string& value) {
-        if (value.empty())
-        {
-            return;
-        }
-        text += label;
-        text += value;
-        text += "\n";
-    };
-    if (oem.manufacturer.empty() && oem.model.empty() && oem.supportPhone.empty() && oem.supportUrl.empty() &&
-        oem.supportHours.empty() && oem.logo.empty() && oem.ieTitle.empty())
+    if (!cfg.oem.profileDir.empty())
     {
-        return "OEM 信息全为空：不会生成 OEM 段（unattend.xml 里不带 OEM 相关节点）。";
+        return cfg.oem.profileDir;
     }
-    text += "将写入 oeminfo / unattend 的内容：\n\n";
-    line("厂商名称：", oem.manufacturer);
-    line("系统型号：", oem.model);
-    line("厂商网址：", oem.supportUrl);
-    line("服务时间：", oem.supportHours);
-    line("服务电话：", oem.supportPhone);
-    // 厂商图片：光写路径没用，用户真正要知道的是「它会落到哪、那一代系统认不认」。
-    if (!oem.logo.empty())
+    wchar_t exePath[MAX_PATH * 4] = {};
+    const DWORD length = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH * 4);
+    if (length == 0 || length >= MAX_PATH * 4)
     {
-        line("厂商图片：", oem.logo);
-        const oem::LogoPlan plan = oem::planLogo(std::string(), win7::osVersion());
-        if (plan.applicable)
-        {
-            text += "  落到：";
-            text += plan.imagePath;
-            text += plan.nt5 ? "（并写 oeminfo.ini）" : "（并写 OEMInformation\\Logo）";
-            text += "\n";
-        }
-        else
-        {
-            text += "  注意：";
-            text += plan.reason;
-            text += "\n";
-        }
-        int width = 0;
-        int height = 0;
-        int bits = 0;
-        std::string bmpError;
-        if (oem::readBmpInfo(oem.logo, width, height, bits, bmpError))
-        {
-            text += "  尺寸：";
-            text +=
-                std::to_string(width) + "x" + std::to_string(height) + "，" + std::to_string(bits) + " 位\n";
-        }
-        else
-        {
-            text += "  注意：";
-            text += bmpError;
-            text += "\n";
-        }
+        return std::string();
     }
-    line("IE 标题栏：", oem.ieTitle);
-    if (!oem.ieTitle.empty())
+    std::wstring exe(exePath, length);
+    const std::size_t slash = exe.find_last_of(L"\\/");
+    if (slash == std::wstring::npos)
     {
-        text += "  落到：默认用户配置单元的 Software\\Microsoft\\Internet Explorer\\Main 的 Window Title\n";
+        return std::string();
     }
-    line("IE 底部：", oem.ieBottom);
-    if (!oem.ieBottom.empty())
-    {
-        text += "  落到：Internet Settings\\Zones\\3 的 DisplayName（IE 状态栏右下角那个区域名）\n";
-    }
+    const std::wstring dir = exe.substr(0, slash) + L"\\Scoem";
+    return narrow(dir.c_str());
+}
 
-    // 开始菜单信息：五项各自落到哪，逐条写出来 —— 这一组最容易「填了但没生效」
-    const bool anyMenu = !oem.menuName.empty() || !oem.menuTip.empty() || !oem.menuRightClick.empty() ||
-        !oem.menuAction.empty() || !oem.menuIcon.empty();
-    if (anyMenu)
+// 把「预设品牌标识」下拉灌满：第 0 项是（不预设），后面按目录顺序列品牌。
+void fillBrandCombo(DialogState& state, HWND combo)
+{
+    if (state.cfg == nullptr || combo == nullptr)
     {
-        text += "\n开始菜单信息（XP 的开始菜单右侧 OEM 链接）：\n";
-        line("  名称：", oem.menuName);
-        if (!oem.menuName.empty())
+        return;
+    }
+    ::SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"（不预设）"));
+
+    const std::string dir = brandProfileDir(*state.cfg);
+    std::string error;
+    const std::vector<oem::BrandProfile> brands = oem::listBrandProfiles(dir, error);
+    int select = 0;
+    for (std::size_t i = 0; i < brands.size(); ++i)
+    {
+        // 有 Manufacturer 时带上它，和 SC 下拉里的「ACER（宏碁）」一个观感
+        std::string label = brands[i].brand;
+        if (!brands[i].manufacturer.empty() && brands[i].manufacturer != brands[i].brand)
         {
-            text += "    → CLSID {2559a1f6-…} 的默认值\n";
+            label += "（" + brands[i].manufacturer + "）";
         }
-        line("  链接说明：", oem.menuTip);
-        if (!oem.menuTip.empty())
+        ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(label.c_str()).c_str()));
+        if (!state.cfg->oem.presetBrand.empty() && brands[i].brand == state.cfg->oem.presetBrand)
         {
-            text += "    → 同一个键的 InfoTip（悬停提示）\n";
-        }
-        line("  右键说明：", oem.menuRightClick);
-        if (!oem.menuRightClick.empty())
-        {
-            text += "    → Instance\\InitPropertyBag 的 Param1\n";
-        }
-        line("  链接动作：", oem.menuAction);
-        if (!oem.menuAction.empty())
-        {
-            text += "    → Instance\\InitPropertyBag 的 Command\n";
-        }
-        line("  菜单图标：", oem.menuIcon);
-        if (!oem.menuIcon.empty())
-        {
-            text += "    → %SystemRoot%\\system32\\OemLink.ico（并写 DefaultIcon）\n";
-        }
-        if (oem.menuName.empty() || oem.menuAction.empty())
-        {
-            text += "  注意：菜单名称与链接动作缺一个，目标机上这一项不会出现\n";
+            select = static_cast<int>(i) + 1;
         }
     }
-    line("注册姓名：", sys.registeredName);
-    line("使用单位：", sys.registeredOrg);
-    return text;
+    ::SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(select), 0);
+    if (brands.empty() && !error.empty())
+    {
+        // 没有目录不是错误，但要让用户知道为什么下拉是空的
+        ::SendMessageW(combo, CB_SETITEMDATA, 0, reinterpret_cast<LPARAM>(wide(error.c_str()).c_str()));
+    }
+}
+
+// 选中某个品牌后，把它那份档案套进配置并重装本页控件。
+// 返回给人看的一句话（进状态行）。
+std::string applyBrandSelection(DialogState& state, int tab, HWND combo)
+{
+    if (state.cfg == nullptr || combo == nullptr)
+    {
+        return std::string();
+    }
+    const LRESULT selected = ::SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (selected <= 0)
+    {
+        // 选「不预设」：只清掉记住的品牌键，各格内容保持用户已经填的样子
+        state.cfg->oem.presetBrand.clear();
+        return "不预设品牌（各格内容保持不变）";
+    }
+    const std::string dir = brandProfileDir(*state.cfg);
+    std::string error;
+    const std::vector<oem::BrandProfile> brands = oem::listBrandProfiles(dir, error);
+    const std::size_t index = static_cast<std::size_t>(selected) - 1;
+    if (index >= brands.size())
+    {
+        return "下拉与档案目录不一致，请重新打开本页";
+    }
+    const oem::LoadResult loaded = oem::loadIni(brands[index].iniPath, "CHS");
+    if (!loaded.ok)
+    {
+        return "读不出档案：" + loaded.error;
+    }
+    oem::applyProfileToOem(loaded.profile, state.cfg->oem);
+    state.cfg->oem.presetBrand = brands[index].brand;
+    // 把新值铺回编辑框（这里不能用 saveTab：控件里还是旧文字，会把刚套用的值写回去）
+    loadTabInto(state, tab);
+    return "已套用品牌档案 " + brands[index].brand + "（来源：" + loaded.profile.source + "）";
 }
 
 // 按控件 id 找本页的窗口句柄
@@ -1479,6 +1455,80 @@ void refreshPagefileStatus(DialogState& state)
 // 「开启快捷键启动程序功能」勾选框控制 Gb_Hotkeyinfo 那一组能否编辑。
 // SC 的 Cb_OpenhotkeyClick 就是干这个的：不勾的时候三格是灰的。
 // 用名字前缀判断，避免再维护一份控件清单。
+// 按「页签 + 控件名」找句柄。findControl 用的是 state.current，
+// 而重装控件时当前页可能还没切过来，所以这里单独一份按 tab 查的。
+HWND controlOnPage(DialogState& state, int tab, const char* id)
+{
+    if (tab < 0 || tab >= kTabCount || kTabs[tab] == nullptr || kTabs[tab]->controls == nullptr)
+    {
+        return nullptr;
+    }
+    const TabSpec* tabSpec = kTabs[tab];
+    for (int i = 0; i < tabSpec->controlCount; ++i)
+    {
+        if (std::string(tabSpec->controls[i].id) == id)
+        {
+            return state.pages[static_cast<std::size_t>(tab)].controls[static_cast<std::size_t>(i)];
+        }
+    }
+    return nullptr;
+}
+
+// [Support Information] 那几行的正文。界面上是只读展示，写进 oeminfo.ini 的是同一份，
+// 所以这里一处拼、两处用。
+std::string supportInfoText(
+    const std::string& provider, const std::string& phone, const std::string& hours, const std::string& url
+)
+{
+    std::string text;
+    const auto add = [&text](const char* label, const std::string& value) {
+        if (value.empty())
+        {
+            return;
+        }
+        if (!text.empty())
+        {
+            text += "\r\n";
+        }
+        text += label;
+        text += value;
+    };
+    add("技术支持：", provider);
+    add("服务电话：", phone);
+    add("服务时间：", hours);
+    add("网站：", url);
+    if (text.empty())
+    {
+        return "（厂商名称/服务电话/服务时间/网址 都没填，oeminfo.ini 里不会生成 [Support Information]）";
+    }
+    text += "\r\n\r\n（以上几行会被写进 %SystemRoot%\\system32\\oeminfo.ini 的 [Support Information]）";
+    return text;
+}
+
+// 只读框跟着编辑框走：用户改了电话/时间/网址还没保存时，这里也该显示新值。
+void refreshOemSupportMemo(DialogState& state, int tab)
+{
+    HWND memo = controlOnPage(state, tab, "MM_Supportinfo");
+    if (memo == nullptr)
+    {
+        return;
+    }
+    const auto textOf = [&state, tab](const char* id) -> std::string {
+        HWND handle = controlOnPage(state, tab, id);
+        if (handle == nullptr)
+        {
+            return std::string();
+        }
+        wchar_t buffer[1024] = {};
+        ::GetWindowTextW(handle, buffer, 1024);
+        return narrow(buffer);
+    };
+    const std::string provider = state.cfg == nullptr ? std::string() : state.cfg->oem.supportProvider;
+    const std::string text =
+        supportInfoText(provider, textOf("Ed_OemTel"), textOf("Ed_Oemservicetime"), textOf("Ed_OemUrl"));
+    ::SetWindowTextW(memo, wide(text.c_str()).c_str());
+}
+
 bool isHotkeyGroupControl(const std::string& id)
 {
     static const char* const kPrefixes[] = {
@@ -1561,10 +1611,9 @@ void loadTabInto(DialogState& state, int tab)
         if (kind == "memo")
         {
             // 「技术支持信息」把要写进 oeminfo.ini [Support Information] 的几行原样列出来。
-            // 内容由上面几个字段算出来 —— 这样它永远是「真的会被写进去的」那一份，
-            // 不会和配置不一致。
-            const std::string supportText = buildSupportInfoText(*state.cfg);
-            ::SetWindowTextW(handle, wide(supportText.c_str()).c_str());
+            // 内容按控件当前文字算（本页编辑框在它前面装载），所以它永远是「真的会被写进去的」
+            // 那一份，不会和配置不一致。
+            refreshOemSupportMemo(state, tab);
         }
         else if (kind == "list")
         {
@@ -1611,6 +1660,12 @@ void loadTabInto(DialogState& state, int tab)
         }
         else if (kind == "combo")
         {
+            // 「预设品牌标识」的条目来自档案目录，不是图纸里的静态 Items.Strings
+            if (std::string(spec.id) == "Cb_OemManufacturerlist")
+            {
+                fillBrandCombo(state, handle);
+                continue;
+            }
             std::string value;
             bool flag = false;
             if (spec.binding != nullptr && *spec.binding != '\0' &&
@@ -2017,7 +2072,43 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
             return 0;
         }
         const int id = LOWORD(wParam);
-        if (HIWORD(wParam) != BN_CLICKED)
+        const int notify = HIWORD(wParam);
+        // 品牌下拉选一项就立刻套用档案（SC 的 Cb_OemManufacturerlist OnChange 就是这个）。
+        // 其它控件仍只认 BN_CLICKED：超时类通知不该触发「保存」这类动作。
+        if (notify == CBN_SELCHANGE)
+        {
+            const int comboIndex = id - kIdcFirstControl;
+            const ControlSpec* comboSpec = specAt(state->current, comboIndex);
+            if (comboSpec != nullptr && std::string(comboSpec->id) == "Cb_OemManufacturerlist")
+            {
+                TabPageState& comboPage = state->pages[static_cast<std::size_t>(state->current)];
+                const std::string brandMessage = applyBrandSelection(
+                    *state, state->current, comboPage.controls[static_cast<std::size_t>(comboIndex)]
+                );
+                if (!brandMessage.empty())
+                {
+                    setStatus(*state, brandMessage);
+                }
+                refreshOemSupportMemo(*state, state->current);
+                return 0;
+            }
+            return 0;
+        }
+        if (notify == EN_CHANGE)
+        {
+            const int editIndex = id - kIdcFirstControl;
+            const ControlSpec* editSpec = specAt(state->current, editIndex);
+            if (editSpec != nullptr)
+            {
+                const std::string editId = editSpec->id;
+                if (editId == "Ed_OemTel" || editId == "Ed_Oemservicetime" || editId == "Ed_OemUrl")
+                {
+                    refreshOemSupportMemo(*state, state->current);
+                }
+            }
+            return 0;
+        }
+        if (notify != BN_CLICKED)
         {
             return 0;
         }
@@ -2230,22 +2321,31 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
                 setStatus(*state, "预览前先修正：" + error);
                 return 0;
             }
-            const std::string preview = buildOemPreview(state->cfg->oem, state->cfg->systemInfo);
+            const std::string preview = osp::oem::buildPreviewText(
+                state->cfg->oem, state->cfg->systemInfo.registeredName, state->cfg->systemInfo.registeredOrg
+            );
             osp::ui::showMessageDialog(wnd, preview, osp::ui::MessageKind::Info);
             return 0;
         }
         if (action == "oemClear")
         {
-            // 清除OEM：只清 OEM 段与 IE 标题，不动注册姓名/单位（那两项属于系统信息页）
+            // 清除 OEM：清掉 oem 段里所有「会被写进映像」的内容，
+            // 但保留档案目录（那是工具设置，不是 OEM 内容），也不动注册姓名/单位
+            // （它们与「系统信息」页共用，清这里等于清别的页）。
+            //
+            // 这里**不能**调 saveTab：saveTab 会照着还留着旧文字的编辑框把值写回去，
+            // 清洗动作等于没做（上一版就是这么错的）。正确顺序是
+            // 「清配置 → 按配置重装控件」。
+            const std::string profileDir = state->cfg->oem.profileDir;
             state->cfg->oem = osp::config::OemSettings{};
-            std::string clearError;
-            if (!saveTab(*state, state->current, clearError))
-            {
-                setStatus(*state, "清除后回写失败：" + clearError);
-                return 0;
-            }
+            state->cfg->oem.profileDir = profileDir;
             loadTabInto(*state, state->current);
-            setStatus(*state, "已清除 OEM 信息");
+            page.dirty = false;
+            setStatus(
+                *state,
+                "已清除 OEM 信息（厂商/型号/支持/图片/IE "
+                "标题与底部/开始菜单）；注册姓名与单位属于系统信息页，未动"
+            );
             return 0;
         }
         if (action == "tamperAdd")
@@ -2886,15 +2986,18 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
 
-    // 预览文本必须带上刚才填的内容，空配置时要说清「不会生成」
-    const std::string preview = buildOemPreview(cfg.oem, cfg.systemInfo);
+    // 预览文本必须带上刚才填的内容，空配置时要说清「不会生成」。
+    // 直接调界面按钮用的那个函数（弹窗是模态的，冒烟里点不了）。
+    const std::string preview =
+        osp::oem::buildPreviewText(cfg.oem, cfg.systemInfo.registeredName, cfg.systemInfo.registeredOrg);
     if (preview.find("TestBrand") == std::string::npos || preview.find("400-000-0000") == std::string::npos)
     {
         detail = "OEM 预览没带上已填内容";
         ::DestroyWindow(dialog);
         return false;
     }
-    const std::string emptyPreview = buildOemPreview(config::OemSettings{}, config::SystemInfo{});
+    const std::string emptyPreview =
+        osp::oem::buildPreviewText(config::OemSettings{}, std::string(), std::string());
     if (emptyPreview.find("不会生成") == std::string::npos)
     {
         detail = "OEM 全空时预览没有说明不生成";
@@ -2902,15 +3005,133 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
 
-    // 清除OEM 之后 oem 段应当全空，但注册姓名不动（那属于系统信息）
-    cfg.systemInfo.registeredName = "保留我";
-    cfg.oem = config::OemSettings{};
-    loadTabInto(state, oemTab);
-    if (!cfg.oem.manufacturer.empty() || cfg.systemInfo.registeredName != "保留我")
+    // 预设品牌标识：下拉的条目来自「档案目录」，选一项就把那份 ini 套进各格。
+    // 这里造两个品牌，验三件事：下拉真列出它们、选中真的套用、套用后能存回来。
     {
-        detail = "清除OEM 的行为不对";
-        ::DestroyWindow(dialog);
-        return false;
+        wchar_t tempPath[MAX_PATH] = {};
+        ::GetTempPathW(MAX_PATH, tempPath);
+        std::wstring root = std::wstring(tempPath) + L"ospt-brand-smoke";
+        const std::wstring brandA = root + L"\\BrandA";
+        const std::wstring brandB = root + L"\\BrandB";
+        ::SHCreateDirectoryExW(nullptr, root.c_str(), nullptr);
+        ::SHCreateDirectoryExW(nullptr, brandA.c_str(), nullptr);
+        ::SHCreateDirectoryExW(nullptr, brandB.c_str(), nullptr);
+        const auto writeIni = [](const std::wstring& path, const char* text) {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << text;
+        };
+        writeIni(
+            brandA + L"\\nt6.ini",
+            "[Support]\r\nUrl=http://brand-a.example\r\nTel=400-111-1111\r\nStime=9*5\r\n"
+            "[General_CHS]\r\nManufacturer=品牌甲\r\nModel=型号甲\r\n"
+        );
+        writeIni(brandB + L"\\nt5.ini", "[General]\r\nManufacturer=品牌乙\r\nModel=型号乙\r\n");
+
+        cfg.oem.profileDir = narrow(root.c_str());
+        cfg.oem.presetBrand.clear();
+        loadTabInto(state, oemTab);
+        HWND brandCombo = findControl(state, "Cb_OemManufacturerlist");
+        if (brandCombo == nullptr)
+        {
+            detail = "OEM 页没有「预设品牌标识」下拉";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        const LRESULT brandCount = ::SendMessageW(brandCombo, CB_GETCOUNT, 0, 0);
+        if (brandCount != 3)
+        {
+            detail = "预设品牌下拉应有 3 项（不预设 + 两个品牌），实际 " + std::to_string(brandCount);
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 选中第 1 项（第一个品牌 BrandA），按真实通知路径告诉父窗口
+        ::SendMessageW(brandCombo, CB_SETCURSEL, 1, 0);
+        ::SendMessageW(
+            dialog,
+            WM_COMMAND,
+            MAKEWPARAM(::GetDlgCtrlID(brandCombo), CBN_SELCHANGE),
+            reinterpret_cast<LPARAM>(brandCombo)
+        );
+        pumpUiMessages(2);
+        if (cfg.oem.manufacturer != "品牌甲" || cfg.oem.model != "型号甲")
+        {
+            detail = "选品牌没套用档案：manufacturer=" + cfg.oem.manufacturer + " model=" + cfg.oem.model;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (cfg.oem.supportPhone != "400-111-1111" || cfg.oem.presetBrand != "BrandA")
+        {
+            detail = "品牌档案没填全：tel=" + cfg.oem.supportPhone + " preset=" + cfg.oem.presetBrand;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 控件里也要真的换成新值（不是只改内存里的配置）
+        wchar_t brandText[256] = {};
+        if (HWND edit = findControl(state, "Ed_OemManufacturer"); edit != nullptr)
+        {
+            ::GetWindowTextW(edit, brandText, 256);
+            if (narrow(brandText) != "品牌甲")
+            {
+                detail = std::string("选品牌后编辑框没更新：") + narrow(brandText);
+                ::DestroyWindow(dialog);
+                return false;
+            }
+        }
+        // 选回「（不预设）」只清掉记住的品牌键，各格内容保持用户已经填的样子
+        ::SendMessageW(brandCombo, CB_SETCURSEL, 0, 0);
+        ::SendMessageW(
+            dialog,
+            WM_COMMAND,
+            MAKEWPARAM(::GetDlgCtrlID(brandCombo), CBN_SELCHANGE),
+            reinterpret_cast<LPARAM>(brandCombo)
+        );
+        pumpUiMessages(2);
+        if (!cfg.oem.presetBrand.empty() || cfg.oem.manufacturer != "品牌甲")
+        {
+            detail = "选「（不预设）」不该清掉已经套用的内容";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+    }
+
+    // 真点一次「清除OEM」：oem 段必须真的空、编辑框也要跟着空。
+    // 上一版是先清配置再 saveTab，而 saveTab 会照着还留着旧文字的编辑框写回去 ——
+    // 清除等于没做，这条断言就是为抓它写的。
+    cfg.systemInfo.registeredName = "保留我";
+    {
+        HWND clearButton = findControl(state, "Btn_OemClear");
+        if (clearButton == nullptr)
+        {
+            detail = "OEM 页没有「清除OEM」按钮";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        ::SendMessageW(clearButton, BM_CLICK, 0, 0);
+        pumpUiMessages(2);
+        if (!cfg.oem.manufacturer.empty() || !cfg.oem.model.empty() || !cfg.oem.supportPhone.empty() ||
+            !cfg.oem.logo.empty() || !cfg.oem.ieTitle.empty() || !cfg.oem.menuName.empty())
+        {
+            detail = "点「清除OEM」后配置里还留着：" + cfg.oem.manufacturer + "/" + cfg.oem.menuName;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (cfg.systemInfo.registeredName != "保留我")
+        {
+            detail = "清除OEM 把注册姓名也清了（那属于系统信息页）";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        wchar_t cleared[256] = {};
+        if (HWND manufacturer = findControl(state, "Ed_OemManufacturer"); manufacturer != nullptr)
+        {
+            ::GetWindowTextW(manufacturer, cleared, 256);
+            if (cleared[0] != L'\0')
+            {
+                detail = std::string("清除OEM 之后编辑框里还写着：") + narrow(cleared);
+                ::DestroyWindow(dialog);
+                return false;
+            }
+        }
     }
 
     // 封装高级设置页：自动登录开关与次数、劫持方式、提示开关、OEM 智能识别

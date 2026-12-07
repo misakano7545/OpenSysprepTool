@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <cwchar>
 
 #include <windows.h>
@@ -851,6 +852,238 @@ LogoDeployResult deployLogo(const LogoDeployOptions& options)
     }
     result.log.push_back("注册表 OEMInformation\\Logo = " + plan.registryValue);
     return result;
+}
+
+// ---------------------------------------------------------------- 预设品牌标识
+
+std::vector<BrandProfile>
+listBrandProfiles(const std::string& utf8Dir, std::string& error, const std::string& language)
+{
+    std::vector<BrandProfile> out;
+    error.clear();
+    if (utf8Dir.empty())
+    {
+        error = "没有指定 OEM 档案目录";
+        return out;
+    }
+    std::error_code ec;
+    const std::filesystem::path root = osp::win7::pathFromUtf8(utf8Dir);
+    if (!std::filesystem::is_directory(root, ec))
+    {
+        error = "OEM 档案目录不存在：";
+        error += utf8Dir;
+        return out;
+    }
+
+    // 目录枚举顺序不稳定，排一遍保证同样的目录出同样的下拉顺序
+    std::vector<std::filesystem::path> brands;
+    for (const auto& item : std::filesystem::directory_iterator(root, ec))
+    {
+        if (item.is_directory(ec))
+        {
+            brands.push_back(item.path());
+        }
+    }
+    std::sort(brands.begin(), brands.end());
+
+    for (const std::filesystem::path& brandDir : brands)
+    {
+        std::filesystem::path iniPath = brandDir / "nt6.ini";
+        if (!std::filesystem::is_regular_file(iniPath, ec))
+        {
+            iniPath = brandDir / "nt5.ini";
+            if (!std::filesystem::is_regular_file(iniPath, ec))
+            {
+                continue; // 没有 ini 的子目录不是品牌
+            }
+        }
+        BrandProfile item;
+        item.brand = osp::win7::toUtf8Path(brandDir.filename());
+        item.iniPath = osp::win7::toUtf8Path(iniPath);
+        // Manufacturer 只用于下拉里显示得更像 SC（「ACER（宏碁）」那种写法），
+        // 读不出来不影响列出这一项 —— 目录名本身就是品牌键。
+        const LoadResult loaded = loadIni(item.iniPath, language);
+        if (loaded.ok)
+        {
+            item.manufacturer = loaded.profile.manufacturer;
+        }
+        out.push_back(std::move(item));
+    }
+    if (out.empty())
+    {
+        error = "目录里没有可用的品牌档案（每个品牌要有一个 nt6.ini 或 nt5.ini）：";
+        error += utf8Dir;
+    }
+    return out;
+}
+
+void applyProfileToOem(const Profile& profile, config::OemSettings& oem)
+{
+    // 只动「档案里有的那几张表」：厂商、型号、支持信息。
+    // 厂商图片 / IE 标题 / IE 底部 / 开始菜单五项 / 壁纸 / 部署图 都不在档案里，
+    // 换一次预设品牌就把它们清掉是错的。
+    if (!profile.manufacturer.empty())
+    {
+        oem.manufacturer = profile.manufacturer;
+    }
+    if (!profile.model.empty())
+    {
+        oem.model = profile.model;
+    }
+    if (!profile.supportHours.empty())
+    {
+        oem.supportHours = profile.supportHours;
+    }
+    if (!profile.supportPhone.empty())
+    {
+        oem.supportPhone = profile.supportPhone;
+    }
+    if (!profile.supportProvider.empty())
+    {
+        oem.supportProvider = profile.supportProvider;
+    }
+    if (!profile.supportUrl.empty())
+    {
+        oem.supportUrl = profile.supportUrl;
+    }
+    oem.source = profile.source;
+}
+
+// ---------------------------------------------------------------- 预览正文
+
+std::string buildPreviewText(
+    const config::OemSettings& oem, const std::string& registeredName, const std::string& registeredOrg
+)
+{
+    std::string text;
+    const auto line = [&text](const char* label, const std::string& value) {
+        if (value.empty())
+        {
+            return;
+        }
+        text += label;
+        text += value;
+        text += "\n";
+    };
+
+    const bool anyMenu = !oem.menuName.empty() || !oem.menuTip.empty() || !oem.menuRightClick.empty() ||
+        !oem.menuAction.empty() || !oem.menuIcon.empty();
+    if (oem.manufacturer.empty() && oem.model.empty() && oem.supportPhone.empty() && oem.supportUrl.empty() &&
+        oem.supportHours.empty() && oem.logo.empty() && oem.ieTitle.empty() && oem.ieBottom.empty() &&
+        !anyMenu && registeredName.empty() && registeredOrg.empty())
+    {
+        return "OEM 信息全为空：不会生成 OEM 段（unattend.xml 里不带 OEM 相关节点），"
+               "也不会写系统属性的注册信息。";
+    }
+
+    text += "将写入 oeminfo / unattend / 系统属性的内容：\n\n";
+    line("厂商名称：", oem.manufacturer);
+    line("系统型号：", oem.model);
+    line("厂商网址：", oem.supportUrl);
+    line("服务时间：", oem.supportHours);
+    line("服务电话：", oem.supportPhone);
+    line("支持入口名：", oem.supportProvider);
+
+    // 厂商图片：光写路径没用，用户真正要知道的是「它会落到哪、那一代系统认不认」。
+    if (!oem.logo.empty())
+    {
+        line("厂商图片：", oem.logo);
+        const LogoPlan plan = planLogo(std::string(), win7::osVersion());
+        if (plan.applicable)
+        {
+            text += "  落到：";
+            text += plan.imagePath;
+            text += plan.nt5 ? "（并写 oeminfo.ini）" : "（并写 OEMInformation\\Logo）";
+            text += "\n";
+        }
+        else
+        {
+            text += "  注意：";
+            text += plan.reason;
+            text += "\n";
+        }
+        int width = 0;
+        int height = 0;
+        int bits = 0;
+        std::string bmpError;
+        if (readBmpInfo(oem.logo, width, height, bits, bmpError))
+        {
+            text += "  尺寸：";
+            text +=
+                std::to_string(width) + "x" + std::to_string(height) + "，" + std::to_string(bits) + " 位\n";
+            if (width > 512 || height > 512)
+            {
+                text += "  注意：图偏大，系统属性里会被缩到固定区域\n";
+            }
+        }
+        else
+        {
+            text += "  注意：";
+            text += bmpError;
+            text += "\n";
+        }
+    }
+
+    line("IE 标题栏：", oem.ieTitle);
+    if (!oem.ieTitle.empty())
+    {
+        text += "  落到：默认用户配置单元的 Software\\Microsoft\\Internet Explorer\\Main 的 Window Title\n";
+    }
+    line("IE 底部：", oem.ieBottom);
+    if (!oem.ieBottom.empty())
+    {
+        text += "  落到：Internet Settings\\Zones\\3 的 DisplayName（IE 状态栏右下角那个区域名）\n";
+    }
+
+    // 开始菜单信息：五项各自落到哪，逐条写出来 —— 这一组最容易「填了但没生效」
+    if (anyMenu)
+    {
+        text += "\n开始菜单信息（XP 的开始菜单右侧 OEM 链接）：\n";
+        line("  名称：", oem.menuName);
+        if (!oem.menuName.empty())
+        {
+            text += "    → CLSID {2559a1f6-…} 的默认值\n";
+        }
+        line("  链接说明：", oem.menuTip);
+        if (!oem.menuTip.empty())
+        {
+            text += "    → 同一个键的 InfoTip（悬停提示）\n";
+        }
+        line("  右键说明：", oem.menuRightClick);
+        if (!oem.menuRightClick.empty())
+        {
+            text += "    → Instance\\InitPropertyBag 的 Param1\n";
+        }
+        line("  链接动作：", oem.menuAction);
+        if (!oem.menuAction.empty())
+        {
+            text += "    → Instance\\InitPropertyBag 的 Command\n";
+        }
+        line("  菜单图标：", oem.menuIcon);
+        if (!oem.menuIcon.empty())
+        {
+            text += "    → %SystemRoot%\\system32\\OemLink.ico（并写 DefaultIcon）\n";
+        }
+        if (oem.menuName.empty() || oem.menuAction.empty())
+        {
+            text += "  注意：菜单名称与链接动作缺一个，目标机上这一项不会出现\n";
+        }
+    }
+
+    if (!registeredName.empty() || !registeredOrg.empty())
+    {
+        text += "\n系统属性「注册到」：\n";
+        line("  注册姓名：", registeredName);
+        line("  注册单位：", registeredOrg);
+        text += "    → HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion 的 "
+                "RegisteredOwner / RegisteredOrganization\n";
+    }
+    if (!oem.source.empty())
+    {
+        text += "\n";
+        line("来源：", oem.source);
+    }
+    return text;
 }
 
 } // namespace osp::oem

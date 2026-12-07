@@ -339,4 +339,87 @@ int runImportOem(int argc, char** argv)
     return 0;
 }
 
+// --oem-preview：把 OEM 页「预览」那段正文打出来。
+// 为什么要有命令行版本：预览是个模态弹窗，验收脚本点不动；而「预览里写了什么」
+// 恰恰是判断「配置会不会真的落地」的唯一入口。
+int runOemPreview(int argc, char** argv)
+{
+    std::string configPath;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--oem-preview")
+        {
+            continue;
+        }
+        if (arg == "--config")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--config 需要一个配置文件路径\n");
+                return 2;
+            }
+            configPath = argv[++i];
+            continue;
+        }
+        std::printf("unknown option: %s\n", arg.c_str());
+        return 2;
+    }
+    if (configPath.empty())
+    {
+        std::printf("用法: ospt --oem-preview --config <cfg.json>\n");
+        return 2;
+    }
+
+    std::string text;
+    {
+        std::ifstream in(osp::win7::pathFromUtf8(configPath), std::ios::binary);
+        if (!in)
+        {
+            std::printf("打不开配置文件：%s\n", configPath.c_str());
+            std::printf("RESULT: FAILED\n");
+            return 1;
+        }
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    const osp::config::ParseResult parsed = osp::config::fromJson(text);
+    if (!parsed.ok)
+    {
+        std::printf("配置解析失败：%s\n", parsed.error.c_str());
+        std::printf("RESULT: FAILED\n");
+        return 1;
+    }
+
+    const osp::config::Config& cfg = parsed.config;
+    const std::string preview =
+        osp::oem::buildPreviewText(cfg.oem, cfg.systemInfo.registeredName, cfg.systemInfo.registeredOrg);
+    std::printf("%s", preview.c_str());
+    if (!preview.empty() && preview.back() != '\n')
+    {
+        std::printf("\n");
+    }
+    // 品牌档案目录里有哪些品牌，一并打出来 —— 界面上那个下拉就是照这份表填的
+    if (!cfg.oem.profileDir.empty())
+    {
+        std::string error;
+        const std::vector<osp::oem::BrandProfile> brands =
+            osp::oem::listBrandProfiles(cfg.oem.profileDir, error);
+        std::printf("\n档案目录：%s\n", cfg.oem.profileDir.c_str());
+        if (brands.empty())
+        {
+            std::printf("  没有可用的品牌档案（%s）\n", error.c_str());
+        }
+        for (const osp::oem::BrandProfile& brand : brands)
+        {
+            std::printf(
+                "  %s%s%s\n",
+                brand.brand.c_str(),
+                brand.manufacturer.empty() ? "" : "（",
+                brand.manufacturer.c_str()
+            );
+        }
+    }
+    std::printf("RESULT: OK\n");
+    return 0;
+}
 } // namespace osp::host

@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "core/config.hpp"
+
 #include "core/win7.hpp"
 
 namespace osp::oem {
@@ -65,6 +67,33 @@ struct LoadResult
 };
 
 LoadResult loadIni(const std::string& utf8Path, const std::string& language = "CHS");
+
+// ---------------------------------------------------------------- 预设品牌标识
+//
+// SC 的「预设品牌标识」下拉（Cb_OemManufacturerlist）列的是它自带 Scoem\<品牌>\ 目录下的
+// 品牌，选中一个就把那份 nt6.ini 填进 OEM 各格。本仓库不分发任何品牌素材（宪章 §5），
+// 所以这里改成**读用户自己的档案目录**：目录下每个子目录算一个品牌，
+// 里面放 nt6.ini（或 nt5.ini）。没有目录就是空表，下拉里只剩「（不预设）」。
+struct BrandProfile
+{
+    std::string brand;        // 子目录名，即品牌键
+    std::string iniPath;      // 命中的 nt6.ini；没有就 nt5.ini
+    std::string manufacturer; // ini 里的 Manufacturer（可能为空）
+};
+
+// 列目录下的品牌。目录不存在 / 不是目录 / 一个品牌都没有时返回空表并写 error，不抛。
+std::vector<BrandProfile>
+listBrandProfiles(const std::string& utf8Dir, std::string& error, const std::string& language = "CHS");
+
+// 把档案写进配置的 oem 段。只覆盖厂商/型号/支持信息那几格 ——
+// 厂商图片、IE 标题、开始菜单是用户自己的东西，换品牌不该把它们冲掉。
+void applyProfileToOem(const Profile& profile, config::OemSettings& oem);
+
+// OEM 页「预览」的正文：把当前配置会落盘的内容逐条摆出来（含落点与尺寸校核）。
+// 抽到 core 是因为它要被三处共用：界面弹窗、命令行 --oem-preview、验收脚本。
+std::string buildPreviewText(
+    const config::OemSettings& oem, const std::string& registeredName, const std::string& registeredOrg
+);
 
 // 没有 ini 时的兜底：直接用 BIOS 的厂商与型号，只填 manufacturer/model。
 Profile fromBios(const BiosInfo& bios);

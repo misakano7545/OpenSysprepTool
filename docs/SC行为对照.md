@@ -3015,3 +3015,98 @@ SC 的内置品牌库里没有预置任何 URL（`sysdm.cpl` 只是 ntsd 兜底�
 **未验证的部分**：开始菜单这一项只在 XP 上才有意义，手头没有 XP 实机（Win7 起系统
 不再读这个 CLSID），所以「真在 XP 上看到那一项出现」没有做。落点有两重依据
 （Scpt 读 + ScTasks 写），但没跑过实机。
+
+### 11.32 OEM 页三个按钮：预设品牌标识 / 清除 / 预览
+
+这一行原来标「✅ 预设品牌、⬜ 清除与预览」。逐个查下来，三条都不成立：
+
+| 项 | 原状态 | 实际情况 |
+|---|---|---|
+| 预设品牌标识 | 标 ✅ | 下拉根本没建（`Cb_OemManufacturerlist` 在 `excludeControls` 里），只有 CLI `--oem-detect --skin` 能按 BIOS 匹配品牌 |
+| 清除 OEM | 标 ⬜ | 有按钮，但**清不掉** |
+| 预览 | 标 ⬜ | 有弹窗，但从来没验过；正文里也没有这一轮新加的 IE 底部 / 开始菜单五项 |
+
+#### 清除：为什么清了等于没清
+
+上一版是这么写的：
+
+```cpp
+state->cfg->oem = OemSettings{};      // 先清配置
+if (!saveTab(*state, state->current, clearError)) ...   // 再「保存」
+```
+
+`saveTab` 的做法是「遍历本页所有绑定控件，把控件里的文字写回配置」——
+编辑框里还留着旧文字，于是刚清掉的字段又被原样写回去了。**清除等于空操作**，
+而且状态行还写着「已清除 OEM 信息」。
+
+正确顺序是「清配置 → 按配置重装控件」，不经过 `saveTab`：
+
+```cpp
+const std::string profileDir = cfg->oem.profileDir;  // 档案目录是工具设置，保留
+cfg->oem = OemSettings{};
+cfg->oem.profileDir = profileDir;
+loadTabInto(*state, state->current);                  // 控件跟着清空
+```
+
+冒烟里改成**真点按钮**（`BM_CLICK` on `Btn_OemClear`）再断言两件事：
+配置里 `manufacturer/model/supportPhone/logo/ieTitle/menuName` 全空，**且**
+`Ed_OemManufacturer` 里也真的没字了。原来那条断言是直接 `cfg.oem = {}` 再 `loadTabInto`，
+根本没走按钮，所以从来没抓到这个问题。
+
+这条断言验证过它真的能抓到：把清除改回旧实现（`cfg->oem = {}` 后调 `saveTab`）重编，
+冒烟立刻报 `FAIL  点「清除OEM」后配置里还留着：品牌甲/`；换回新实现才 `SMOKE-OK`。
+
+#### 预设品牌标识：读用户自己的档案目录
+
+SC 的下拉列的是它自带 `Scoem\<品牌>\` 目录。本仓库不分发任何品牌素材（宪章 §5），
+所以改成**读用户自己的档案目录**，布局与 SC 一致：
+
+```
+<档案目录>\<品牌>\nt6.ini      ; 没有就看 nt5.ini
+    [Support]      Url= Tel= Stime= Provider=
+    [General_CHS]  Manufacturer= Model=
+```
+
+档案目录取 `oem.profileDir`（配置里可写），留空则用**程序目录下的 `Scoem`**
+（`GetModuleFileNameW` 取 exe 所在目录再拼 `Scoem`）—— 用户把自己那份放进去即可。
+
+- 下拉第 0 项固定是「（不预设）」；后面按目录名排序列品牌，有 Manufacturer 时显示成
+  `BrandA（品牌甲）`，和 SC 的观感一致
+- 选中即套用（`CBN_SELCHANGE` → `loadIni` → `applyProfileToOem` → `loadTabInto`），
+  不要求先点保存 —— SC 的 `Cb_OemManufacturerlist` 也是 OnChange 立刻生效
+- **只覆盖档案里有的那几张表**（厂商/型号/支持信息）。厂商图片、IE 标题与底部、
+  开始菜单五项是用户自己的东西，换品牌不冲掉；档案里没写的字段保持原值
+- 选回「（不预设）」只清掉记住的品牌键 `oem.presetBrand`，各格内容保持原样
+  （它只是个「我上次选了谁」的记忆，真正落地的是那几格文本）
+
+#### 预览：正文抽到 core，三处共用
+
+`buildPreviewText()` 从 `tmffun.cpp` 搬到 `core/oem`，界面弹窗、`--oem-preview`
+命令行、单测用的是同一份。这样「预览里写的落点」与「真跑时的落点」不可能走岔。
+新增的命令行入口：
+
+```
+ospt --oem-preview --config <cfg.json>
+```
+
+它除了打正文，还会列出档案目录里的品牌（界面下拉就是照这份表填的）——
+弹窗是模态的，验收脚本点不动，这条命令行就是它的可验证替身。
+
+正文里现在逐项写出落点：IE 标题栏 → `Main\Window Title`、IE 底部 → `Zones\3` 的
+`DisplayName`、开始菜单五项 → CLSID 四处 + `OemLink.ico`、注册姓名/单位 →
+`Windows NT\CurrentVersion` 的 `RegisteredOwner`/`RegisteredOrganization`；
+缺菜单名称或链接动作时提前写「目标机上这一项不会出现」。
+
+#### 验收
+
+```
+单测   373 例 / 30,278 断言（新增 3 例：列品牌目录含「没有 ini 的子目录不算」与空/缺失目录、
+       applyProfileToOem 不冲掉图片与开始菜单、预览正文逐项落点与全空提示）
+冒烟   403 项：造两个品牌目录 → 下拉 3 项 → 选中套用 → 编辑框真的换了 → 选回（不预设）不清内容
+       → 真点「清除OEM」→ 配置全空且编辑框也空、注册姓名保留
+验收   tools/verify_oem_panel.py 24 项（已进 CI）
+构建   x64 + x86 0 warning（/WX）
+```
+
+**未验证的部分**：没有把 SC 真正的 `Scoem` 品牌库放进目录试一遍（那是别人的素材，§5），
+只用自造的两份 ini 验了格式与流程。XP 实机上「开始菜单里真出现那一项」仍未验（见 §11.31）。

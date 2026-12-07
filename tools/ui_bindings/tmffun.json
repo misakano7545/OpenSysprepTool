@@ -588,6 +588,14 @@
           "text": "设置(&S)",
           "action": "save"
         },
+        "Lab_OemManufacturerlist": {
+          "kind": "label",
+          "text": "预设品牌标识:"
+        },
+        "Cb_OemManufacturerlist": {
+          "kind": "combo",
+          "text": ""
+        },
         "Btn_OemClear": {
           "kind": "button",
           "text": "清除OEM(&C)",
@@ -1067,8 +1075,6 @@
   "excludeControls": {
     "Pic_Logo": "图纸里的图片预览框；没有素材可显示，空着即可（不是控件缺失）",
     "Pic_logoicon": "同上",
-    "Cb_OemManufacturerlist": "「预设品牌标识」下拉：SC 自带一份合作品牌清单（品牌名与标识图），属宪章 §5 不搬运的范围；要预设只能由用户自己导入 OEM 档案",
-    "Lab_OemManufacturerlist": "标签随上面的下拉一起去掉",
     "Lab_Loadusesoem": "「加载上一次使用的OEM信息」：SC 把上次的值存在它自己的配置里；我们要做得先定义「上一次」存在哪，本轮不做",
     "SA_Swb_oembgpic": "「遇品牌电脑则设置相应品牌桌面壁纸」：按品牌换图要先有全套品牌素材，本仓库不含任何品牌素材（宪章 §5）；壁纸在 OEM 页直接给一张图即可，不需要这个开关",
     "SA_Lab_oembgpic": "随上面的开关一起去掉",

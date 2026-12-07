@@ -215,7 +215,7 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | | 厂商图片 | `Lab_OemLogo` | ✅ Win7/8/8.1 与 XP/2003（落点已实测：`%windir%\Web\Oemlogo.bmp` + `OEMInformation\Logo`；NT5 走 `system32\Oemlogo.bmp` + `oeminfo.ini`）。Win10+ 系统不再显示这块图，明确跳过并说明；见 §11.30 |
 | 开始菜单信息 | 注册姓名 / 注册单位 | `Lab_OemRegname` / `Lab_OemRegunit` | ✅（写 `HKLM\...\Windows NT\CurrentVersion` 的 `RegisteredOwner` / `RegisteredOrganization`；与应答文件的 `<RegisteredOwner>` 同源；见 §11.31） |
 | 技术支持信息 | IE 标题栏 / IE 底部 / 菜单名称 / 链接说明 / 右键说明 / 链接动作 / 菜单图标 | `Gb_Supportinfo` / `Lab_Oemietitle` … `Lab_Oemmenupic` | ✅（IE 标题与底部写默认用户 hive；菜单五项落 XP 的 OEM 链接 CLSID + `OemLink.ico`；`MM_Supportinfo` 只读列出要写进 `oeminfo.ini` 的几行；见 §11.31） |
-| 预设品牌标识 / 清除 OEM / 预览 | `Lab_OemManufacturerlist` / `Btn_OemClear` / `Btn_OemPreview` | ✅ 预设品牌、⬜ 清除与预览 |
+| 预设品牌标识 / 清除 OEM / 预览 | `Lab_OemManufacturerlist` / `Cb_OemManufacturerlist` / `Btn_OemClear` / `Btn_OemPreview` | ✅（下拉读用户自己的 OEM 档案目录，选中即套用；清除与预览都改成走真实路径并验过，见 §11.32） |
 
 ---
 

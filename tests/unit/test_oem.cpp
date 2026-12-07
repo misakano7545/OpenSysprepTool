@@ -455,3 +455,118 @@ TEST_CASE("oem 厂商图片：[Link] 段写菜单名称与说明（SC 读回来�
     const std::string bare = oem::buildOemInfoIni("厂商", "型号", {});
     CHECK(bare.find("[Link]") == std::string::npos);
 }
+
+// ---------------------------------------------------------------- 预设品牌标识 / 预览
+
+namespace {
+
+void writeTextFile(const std::filesystem::path& path, const std::string& text)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+} // namespace
+
+TEST_CASE("oem 预设品牌：列目录里的品牌，没有 ini 的子目录不算")
+{
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / "osp-oem-brands";
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / L"BrandB", ec);
+    std::filesystem::create_directories(root / L"BrandA", ec);
+    std::filesystem::create_directories(root / L"NoIni", ec); // 没有 ini，不该出现
+    writeTextFile(
+        root / L"BrandA" / L"nt6.ini",
+        "[Support]\r\nUrl=http://a.example\r\nTel=400-111-1111\r\n"
+        "[General_CHS]\r\nManufacturer=品牌甲\r\nModel=型号甲\r\n"
+    );
+    writeTextFile(root / L"BrandB" / L"nt5.ini", "[General]\r\nManufacturer=品牌乙\r\n");
+
+    std::string error;
+    const std::vector<oem::BrandProfile> brands = oem::listBrandProfiles(pathUtf8(root), error);
+    REQUIRE(brands.size() == 2);
+    CHECK(error.empty());
+    // 排序稳定：BrandA 在 BrandB 前
+    CHECK(brands[0].brand == "BrandA");
+    CHECK(brands[0].manufacturer == "品牌甲");
+    CHECK(brands[0].iniPath.find("nt6.ini") != std::string::npos);
+    CHECK(brands[1].brand == "BrandB");
+    CHECK(brands[1].iniPath.find("nt5.ini") != std::string::npos);
+
+    // 空目录：给 error，不抛
+    const std::filesystem::path empty = root / L"Empty";
+    std::filesystem::create_directories(empty, ec);
+    error.clear();
+    CHECK(oem::listBrandProfiles(pathUtf8(empty), error).empty());
+    CHECK(error.find("没有可用的品牌档案") != std::string::npos);
+
+    // 目录不存在：同样只是 error
+    error.clear();
+    CHECK(oem::listBrandProfiles(pathUtf8(root / L"nope"), error).empty());
+    CHECK(error.find("不存在") != std::string::npos);
+
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST_CASE("oem 预设品牌：套用档案只动那几张表，不冲掉图片与开始菜单")
+{
+    config::OemSettings oem;
+    oem.logo = "C:\\brand.bmp";
+    oem.ieTitle = "定制浏览器";
+    oem.menuName = "技术支持";
+    oem.menuIcon = "C:\\link.ico";
+
+    oem::Profile profile;
+    profile.manufacturer = "品牌甲";
+    profile.model = "型号甲";
+    profile.supportPhone = "400-111-1111";
+    profile.source = "X.ini（[General_CHS]）";
+    oem::applyProfileToOem(profile, oem);
+
+    CHECK(oem.manufacturer == "品牌甲");
+    CHECK(oem.model == "型号甲");
+    CHECK(oem.supportPhone == "400-111-1111");
+    CHECK(oem.source == "X.ini（[General_CHS]）");
+    // 用户自己的东西不该被换品牌冲掉
+    CHECK(oem.logo == "C:\\brand.bmp");
+    CHECK(oem.ieTitle == "定制浏览器");
+    CHECK(oem.menuName == "技术支持");
+    CHECK(oem.menuIcon == "C:\\link.ico");
+
+    // 档案里没写的字段保持原值（不能被空串覆盖）
+    config::OemSettings keep;
+    keep.supportUrl = "http://keep.example";
+    oem::Profile thin;
+    thin.manufacturer = "只有厂商";
+    oem::applyProfileToOem(thin, keep);
+    CHECK(keep.manufacturer == "只有厂商");
+    CHECK(keep.supportUrl == "http://keep.example");
+}
+
+TEST_CASE("oem 预览：逐项写出落点，全空时说清不生成")
+{
+    config::OemSettings empty;
+    const std::string emptyText = oem::buildPreviewText(empty, std::string(), std::string());
+    CHECK(emptyText.find("不会生成") != std::string::npos);
+
+    config::OemSettings oem;
+    oem.manufacturer = "品牌甲";
+    oem.model = "型号甲";
+    oem.ieTitle = "定制浏览器";
+    oem.ieBottom = "内网";
+    oem.menuName = "技术支持";
+    oem.menuTip = "点这里";
+    oem.menuAction = "https://example.invalid/help";
+    const std::string text = oem::buildPreviewText(oem, "注册姓名甲", "注册单位甲");
+    CHECK(text.find("品牌甲") != std::string::npos);
+    CHECK(text.find("Window Title") != std::string::npos);
+    CHECK(text.find("Zones\\3 的 DisplayName") != std::string::npos);
+    CHECK(text.find("InitPropertyBag 的 Command") != std::string::npos);
+    CHECK(text.find("RegisteredOwner") != std::string::npos);
+    CHECK(text.find("注册单位甲") != std::string::npos);
+    // 缺链接动作时要提前说「这一项不会出现」
+    oem.menuAction.clear();
+    const std::string missing = oem::buildPreviewText(oem, std::string(), std::string());
+    CHECK(missing.find("目标机上这一项不会出现") != std::string::npos);
+}

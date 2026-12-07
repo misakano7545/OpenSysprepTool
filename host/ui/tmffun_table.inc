@@ -279,6 +279,8 @@ const ControlSpec kControlsSheet10[] = {
     {"Btn_OemPreview", "button", "预览(&P)", 548, 313, 89, 27, "", "", "", "oemPreview", "", nullptr, 0, nullptr},
     {"Btn_OemSave", "button", "设置(&S)", 643, 313, 89, 27, "", "", "", "save", "", nullptr, 0, nullptr},
     {"Btn_OemClear", "button", "清除OEM(&C)", 8, 313, 89, 27, "", "", "", "oemClear", "", nullptr, 0, nullptr},
+    {"Cb_OemManufacturerlist", "combo", "", 221, 313, 134, 26, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Lab_OemManufacturerlist", "label", "预设品牌标识:", 103, 319, 112, 21, "", "", "", "", "", nullptr, 0, nullptr},
 };
 const int kControlCountSheet10 = static_cast<int>(sizeof(kControlsSheet10) / sizeof(kControlsSheet10[0]));
 

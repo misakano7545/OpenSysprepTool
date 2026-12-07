@@ -7,6 +7,25 @@
 
 ### Added
 
+- **OEM 页三个按钮：预设品牌标识 / 清除 OEM / 预览**（SC 的 `Lab_OemManufacturerlist` /
+  `Cb_OemManufacturerlist` / `Btn_OemClear` / `Btn_OemPreview`）。这一行原来标
+  「✅ 预设品牌、⬜ 清除与预览」，逐个查下来三条都不成立：
+
+  - **清除等于空操作**：上一版先 `cfg->oem = {}` 再调 `saveTab`，而 saveTab 会照着还留着
+    旧文字的编辑框把值写回去 —— 清完立刻被填回来。改成「清配置 → `loadTabInto` 重装控件」，
+    档案目录（工具设置）保留。冒烟改成**真点按钮**再断言配置与控件都空了
+  - **预设品牌标识下拉根本没建**（一直在 `excludeControls` 里）。现在读**用户自己的**档案目录
+    （`oem.profileDir`，留空则程序目录下的 `Scoem`，与 SC 布局一致）：每子目录一份 nt6.ini/nt5.ini，
+    下拉第 0 项「（不预设）」+ 按名排序列出品牌，选中即套用（`CBN_SELCHANGE`）。
+    只覆盖档案里有的那几张表，厂商图片/IE/开始菜单不被冲掉；选回「（不预设）」只清记忆键
+  - **预览**正文从 `tmffun.cpp` 搬到 `core/oem::buildPreviewText`，界面弹窗与命令行共用一份，
+    逐项写出落点（IE 标题→`Main\Window Title`、IE 底部→`Zones\3` 的 `DisplayName`、
+    开始菜单五项→CLSID 四处、注册姓名单位→`Windows NT\CurrentVersion`），
+    缺菜单名称或动作时提前提示「目标机上这一项不会出现」
+  - 新增 `ospt --oem-preview --config <cfg.json>`：弹窗是模态的、脚本点不动，这是它的可验证替身
+  - 新增 `tools/verify_oem_panel.py`（已进 CI）24 项；单测 3 例；冒烟加「真点清除」「品牌下拉套用」
+    两组断言
+
 - **OEM 页剩下两组：注册姓名/单位、IE 标题与底部、开始菜单五项**（SC 的 `Gb_Sysattribute`
   底部四格 + `Gb_Startmenuattribute` 五格 + `Gb_Supportinfo` 只读框）。三件原来标 ⬜ 的事
   这一轮都查实了：

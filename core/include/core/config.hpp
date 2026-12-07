@@ -314,6 +314,13 @@ struct OemSettings
     // SC 的 SA_Lab_oemDeploy「遇品牌电脑则改变相应品牌部署图片」：
     // 部署界面的图片。deploy.backgroundImage 为空时用它。
     std::string deployImage;
+    // 「预设品牌标识」下拉（SC 的 Cb_OemManufacturerlist）：
+    //   profileDir —— 用户自己的 OEM 档案目录（每个子目录一个品牌，内含 nt6.ini/nt5.ini）。
+    //                 空 = 程序目录下的 Scoem（SC 的布局）；都没有时下拉里只剩「（不预设）」。
+    //   presetBrand —— 当前选中的品牌目录名。只用来记住选择、回显下拉；真正写进映像的
+    //                 是上面那几格文本，改文本不会影响它（两者不一致时以文本为准）。
+    std::string profileDir;
+    std::string presetBrand;
     std::string source; // 来源说明，仅用于报告，不参与生成
 };
 
