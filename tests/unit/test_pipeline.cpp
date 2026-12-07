@@ -517,3 +517,82 @@ TEST_CASE("阻塞时给界面的摘要必须列出阻塞项，而不是一句「
     CHECK(summary.find("setup-state") != std::string::npos);
     CHECK(summary.find("开始封装") != std::string::npos);
 }
+
+TEST_CASE("厂商图片：计划里的 <Logo> 只会指向映像内路径，绝不写用户本机原路径")
+{
+    // 为什么这条重要：<Logo> 写的是「目标机上要读的文件」。写用户本机的路径，
+    // 到了目标机就是一条指向空处的路 —— 不报错，只是永远不显示。
+    const std::filesystem::path dir = makeTempDir("osp-pipeline-logo");
+    config::Config cfg;
+    cfg.oem.manufacturer = "TestBrand";
+    cfg.oem.logo = pathUtf8(dir / "user-logo.bmp");
+    // 造一张真 BMP，否则这一趟会在「不是 BMP」那一步停下，测不到落点
+    {
+        const int width = 120;
+        const int height = 120;
+        const int row = ((width * 3 + 3) / 4) * 4;
+        std::string data = "BM";
+        auto push32 = [&data](unsigned int value) {
+            for (int i = 0; i < 4; ++i)
+            {
+                data.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+            }
+        };
+        auto push16 = [&data](unsigned int value) {
+            for (int i = 0; i < 2; ++i)
+            {
+                data.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+            }
+        };
+        const int pixels = row * height;
+        push32(static_cast<unsigned int>(54 + pixels));
+        push16(0);
+        push16(0);
+        push32(54);
+        push32(40);
+        push32(static_cast<unsigned int>(width));
+        push32(static_cast<unsigned int>(height));
+        push16(1);
+        push16(24);
+        push32(0);
+        push32(static_cast<unsigned int>(pixels));
+        push32(2835);
+        push32(2835);
+        push32(0);
+        push32(0);
+        data.append(static_cast<std::size_t>(pixels), '\x40');
+        std::ofstream out(dir / "user-logo.bmp", std::ios::binary | std::ios::trunc);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+
+    pipeline::Options options;
+    options.cfg = cfg;
+    options.skipCheckup = true;
+    options.equivalentSystemRoot = pathUtf8(dir / "image");
+    const pipeline::Report report = pipeline::plan(options);
+
+    // 一定有一句关于厂商图片的说明（铺到哪 / 为什么不生效），不许静默
+    bool mentioned = false;
+    for (const std::string& warning : report.warnings)
+    {
+        if (warning.find("厂商图片") != std::string::npos)
+        {
+            mentioned = true;
+        }
+    }
+    CHECK(mentioned);
+
+    // 应答文件里如果出现 <Logo>，它只能指向映像内的 Web\Oemlogo.bmp
+    const std::size_t logo = report.unattendText.find("<Logo>");
+    if (logo != std::string::npos)
+    {
+        const std::size_t end = report.unattendText.find("</Logo>", logo);
+        REQUIRE(end != std::string::npos);
+        const std::string value = report.unattendText.substr(logo + 6, end - logo - 6);
+        CHECK(value.find("user-logo.bmp") == std::string::npos);
+        CHECK(value.find("Oemlogo.bmp") != std::string::npos);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}

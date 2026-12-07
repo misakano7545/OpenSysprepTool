@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "core/win7.hpp"
+
 namespace osp::oem {
 
 // 一台机器的 BIOS 标识，来自 HKLM\HARDWARE\DESCRIPTION\System\BIOS。
@@ -107,5 +109,71 @@ std::string classifyBrandText(const std::string& manufacturer);
 
 DetectResult
 detectFromSkinDir(const std::string& utf8SkinDir, const BiosInfo& bios, const std::string& language = "CHS");
+
+// ---------------------------------------------------------------- 厂商图片（Lab_OemLogo）
+//
+// SC 分两代铺这张图（Scpt_unpacked.exe 实测）：
+//   NT6（Vista/7/8/8.1）：CopyFile(用户图 → %windir%\Web\Oemlogo.bmp)，
+//     再把 HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation 的 Logo
+//     设成那个路径（0x8bcfa3–0x8bd078）。「系统属性」里那块图读的就是这个值。
+//   NT5（XP/2003）：%windir%\system32\Oemlogo.bmp + %windir%\system32\oeminfo.ini
+//     （[General] Manufacturer/Model + [Support Information]）。
+//
+// Win10 起「系统属性」被「设置 → 关于」取代，那块图不再显示 —— SC 写了也不显示。
+// 所以 Win10+ 明确跳过并说明，不假装做了。
+struct LogoPlan
+{
+    bool applicable = false;   // 目标系统会不会显示厂商图片
+    bool nt5 = false;          // true = XP/2003 的 oeminfo.ini 那条路
+    std::string imagePath;     // 映像内的目标路径（绝对，带盘符）
+    std::string registryValue; // NT6：写进 OEMInformation\Logo 的值；NT5 为空
+    std::string oemInfoPath;   // NT5：oeminfo.ini 的路径；NT6 为空
+    std::string reason;        // 不适用时给人看的原因
+};
+
+// 纯计算：给定映像根与目标系统版本，得出这张图该落到哪。不做任何写操作，
+// 所以 plan()/dry-run 也能调用，界面与真跑看到的落点一致。
+LogoPlan planLogo(const std::string& systemRoot, const win7::OsVersion& os);
+
+// 读 BMP 头（BITMAPFILEHEADER + BITMAPINFOHEADER）。不是 BMP 返回 false。
+bool readBmpInfo(const std::string& utf8Path, int& width, int& height, int& bitCount, std::string& error);
+
+struct LogoDeployOptions
+{
+    std::string sourcePath;                // 用户选的图（本机路径，UTF-8）；空 = 什么都不做
+    std::string systemRoot;                // 映像根；空 = 本机 %SystemRoot%
+    win7::OsVersion os;                    // 目标系统版本（决定落点）
+    std::string manufacturer;              // NT5 的 oeminfo.ini [General] Manufacturer
+    std::string model;                     // NT5 的 [General] Model
+    std::vector<std::string> supportLines; // NT5 的 [Support Information] Line1..N
+    // 是否真的写 HKLM。单测必须传 false：那会改到跑测试的这台机器。
+    bool applyRegistry = false;
+    // 写到哪个键。默认就是真键；留这个口子是给「自检」用的 ——
+    // 验注册表那条路不该顺手改掉跑测试这台机器的「系统属性」。
+    std::string registryKey;
+};
+
+struct LogoDeployResult
+{
+    bool ok = true;
+    bool skipped = false;
+    std::string reason;        // skipped 时给人看的原因
+    std::string deployedPath;  // 实际写进映像的路径；空 = 没铺
+    std::string registryValue; // 写进 OEMInformation\Logo 的值；空 = 不写
+    int width = 0;
+    int height = 0;
+    int bitCount = 0;
+    std::vector<std::string> log;
+    std::vector<std::string> warnings;
+};
+
+// 把图铺进映像（必要时写注册表 / oeminfo.ini）。每个落盘动作都读回核对 ——
+// 「复制过了」和「复制成功」是两件事。
+LogoDeployResult deployLogo(const LogoDeployOptions& options);
+
+// NT5 的 oeminfo.ini 正文。抽出来是为了让单测能逐节核对。
+std::string buildOemInfoIni(
+    const std::string& manufacturer, const std::string& model, const std::vector<std::string>& supportLines
+);
 
 } // namespace osp::oem

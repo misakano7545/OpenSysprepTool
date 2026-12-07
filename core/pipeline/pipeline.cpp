@@ -1,5 +1,7 @@
 #include "core/pipeline.hpp"
 
+#include "core/oem.hpp"
+
 #include "core/deploy_install.hpp"
 #include "core/drvpack.hpp"
 #include "core/gates.hpp"
@@ -32,6 +34,31 @@ namespace {
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+
+// NT5 的 oeminfo.ini 只认 [Support Information] 的 Line1..N 纯文本，
+// 没有 Win7 那套分字段的 SupportHours/SupportPhone。这里把已填的几项按顺序排成行，
+// 一项一行，标签沿用 SC 在「系统属性」里显示的样子。
+std::vector<std::string> oemSupportLines(const osp::config::OemSettings& oem)
+{
+    std::vector<std::string> lines;
+    if (!oem.supportProvider.empty())
+    {
+        lines.push_back("技术支持：" + oem.supportProvider);
+    }
+    if (!oem.supportPhone.empty())
+    {
+        lines.push_back("服务电话：" + oem.supportPhone);
+    }
+    if (!oem.supportHours.empty())
+    {
+        lines.push_back("服务时间：" + oem.supportHours);
+    }
+    if (!oem.supportUrl.empty())
+    {
+        lines.push_back("网站：" + oem.supportUrl);
+    }
+    return lines;
+}
 
 // ---------------------------------------------------------------- 字符串与路径
 
@@ -488,8 +515,36 @@ Report plan(const Options& options)
         report.warnings.push_back("封装前设置：" + warning);
     }
 
+    // ---- 厂商图片（SC 的 Lab_OemLogo）：先把「会铺到哪」算出来，再拿这个落点生成应答文件。
+    // 不这么做的话 <Logo> 会写着用户本机的原始路径 —— 那条路径在目标机上不存在，等于没设。
+    const win7::OsVersion targetOs = win7::osVersion();
+    const std::string logoRoot =
+        options.equivalentSystemRoot.empty() ? std::string() : options.equivalentSystemRoot;
+    const oem::LogoPlan logoPlan = oem::planLogo(logoRoot, targetOs);
+    config::Config unattendCfg = options.cfg;
+    if (!unattendCfg.oem.logo.empty())
+    {
+        if (logoPlan.applicable)
+        {
+            unattendCfg.oem.logo =
+                logoPlan.registryValue.empty() ? logoPlan.imagePath : logoPlan.registryValue;
+            report.warnings.push_back(
+                "厂商图片会铺到 " + logoPlan.imagePath +
+                (logoPlan.registryValue.empty() ? "（NT5：另写 oeminfo.ini）"
+                                                : "（并写 OEMInformation\\Logo）")
+            );
+        }
+        else
+        {
+            // 目标系统不显示这块图：应答文件里也不写，免得指一个不存在的文件。
+            unattendCfg.oem.logo.clear();
+            report.warnings.push_back("厂商图片不会生效：" + logoPlan.reason);
+        }
+    }
+
     // ---- 应答文件：先算文本。生成失败就是硬阻塞。
-    const unattend::GenResult generated = unattend::generate(options.cfg);
+    const unattend::GenResult generated = unattend::generate(unattendCfg);
+    report.unattendText = generated.xml;
     if (!generated.ok)
     {
         report.blockers.push_back("应答文件生成失败：" + generated.error);
@@ -802,7 +857,44 @@ Report run(const Options& options, const ProgressFn& onStage)
         return report;
     }
 
-    const unattend::GenResult generated = unattend::generate(options.cfg);
+    // 厂商图片先落盘，再生成应答文件 —— 顺序反过来的话 <Logo> 会指向一个还没写进去的路径。
+    // 落点由 oem::planLogo() 按目标系统版本算（与 plan() 里预览的是同一个函数）。
+    config::Config effective = options.cfg;
+    {
+        oem::LogoDeployOptions logoOptions;
+        logoOptions.sourcePath = options.cfg.oem.logo;
+        logoOptions.systemRoot = options.equivalentSystemRoot;
+        logoOptions.os = win7::osVersion();
+        logoOptions.manufacturer = options.cfg.oem.manufacturer;
+        logoOptions.model = options.cfg.oem.model;
+        logoOptions.applyRegistry = true;
+        for (const std::string& line : oemSupportLines(options.cfg.oem))
+        {
+            logoOptions.supportLines.push_back(line);
+        }
+        report.logoDeploy = oem::deployLogo(logoOptions);
+        for (const std::string& line : report.logoDeploy.log)
+        {
+            report.warnings.push_back("厂商图片：" + line);
+        }
+        for (const std::string& warning : report.logoDeploy.warnings)
+        {
+            report.warnings.push_back("厂商图片：" + warning);
+        }
+        if (report.logoDeploy.ok && !report.logoDeploy.deployedPath.empty())
+        {
+            effective.oem.logo = report.logoDeploy.registryValue.empty() ? report.logoDeploy.deployedPath
+                                                                         : report.logoDeploy.registryValue;
+        }
+        else
+        {
+            // 没铺成（或目标系统不显示）就别在应答文件里留一个指向空处的 <Logo>。
+            effective.oem.logo.clear();
+        }
+    }
+
+    const unattend::GenResult generated = unattend::generate(effective);
+    report.unattendText = generated.xml;
     if (!generated.ok)
     {
         report.error = "应答文件生成失败：" + generated.error;

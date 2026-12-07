@@ -24,6 +24,7 @@
 #include "core/deploy_install.hpp"
 #include "core/drvpack.hpp"
 #include "core/gates.hpp"
+#include "core/oem.hpp"
 #include "core/sysprep_files.hpp"
 #include "core/prepare.hpp"
 #include "core/sysinfo.hpp"
@@ -114,7 +115,10 @@ struct Report
     std::vector<std::string> warnings;
 
     std::string unattendPath; // 交给 /unattend: 的那份（%TEMP% 下）
-    std::string pantherPath;  // %SystemRoot%\Panther 下的副本
+    // 应答文件正文。留在报告里是为了「跑之前先看它到底写了什么」——
+    // 厂商图片的 <Logo> 指向哪、OEM 段有没有生成，都能在这里直接核对。
+    std::string unattendText;
+    std::string pantherPath; // %SystemRoot%\Panther 下的副本
     std::string commandLine;
 
     sysinfo::CheckupReport checkup;
@@ -137,6 +141,9 @@ struct Report
     sysprep_files::Result sysprepFiles; // 工序 5：封装文件就位
     gates::DllCacheOutcome dllCache;    // 工序 6：清 dllcache / 组件存储的账
     gates::HalAudit halAudit;           // 工序 9：封装后 HAL 与设备树核对
+    // 厂商图片（SC 的 Lab_OemLogo）：铺到哪、有没有铺成。工序 4 之前就落盘，
+    // 因为应答文件的 <Logo> 要指向映像内的那个路径。
+    oem::LogoDeployResult logoDeploy;
     std::string journalPath;
 };
 

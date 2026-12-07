@@ -14,6 +14,7 @@
 #include <shlobj.h>
 
 #include "core/md5.hpp"
+#include "core/oem.hpp"
 #include "popups.hpp"
 
 namespace osp::ui {
@@ -1193,7 +1194,41 @@ std::string buildOemPreview(const config::OemSettings& oem, const config::System
     line("厂商网址：", oem.supportUrl);
     line("服务时间：", oem.supportHours);
     line("服务电话：", oem.supportPhone);
-    line("厂商图片：", oem.logo);
+    // 厂商图片：光写路径没用，用户真正要知道的是「它会落到哪、那一代系统认不认」。
+    if (!oem.logo.empty())
+    {
+        line("厂商图片：", oem.logo);
+        const oem::LogoPlan plan = oem::planLogo(std::string(), win7::osVersion());
+        if (plan.applicable)
+        {
+            text += "  落到：";
+            text += plan.imagePath;
+            text += plan.nt5 ? "（并写 oeminfo.ini）" : "（并写 OEMInformation\\Logo）";
+            text += "\n";
+        }
+        else
+        {
+            text += "  注意：";
+            text += plan.reason;
+            text += "\n";
+        }
+        int width = 0;
+        int height = 0;
+        int bits = 0;
+        std::string bmpError;
+        if (oem::readBmpInfo(oem.logo, width, height, bits, bmpError))
+        {
+            text += "  尺寸：";
+            text +=
+                std::to_string(width) + "x" + std::to_string(height) + "，" + std::to_string(bits) + " 位\n";
+        }
+        else
+        {
+            text += "  注意：";
+            text += bmpError;
+            text += "\n";
+        }
+    }
     line("IE 标题：", oem.ieTitle);
     line("注册姓名：", sys.registeredName);
     line("使用单位：", sys.registeredOrg);
@@ -2001,7 +2036,9 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
                 ofn.hwndOwner = wnd;
                 ofn.lpstrFile = path;
                 ofn.nMaxFile = MAX_PATH * 4;
-                ofn.lpstrFilter = L"图片\0*.bmp;*.jpg;*.png\0所有文件\0*.*\0";
+                // 只认 BMP：系统属性读的就是 .bmp，选个 jpg 进来等于「存了不生效」
+                ofn.lpstrFilter = L"位图(*.bmp)\0*.bmp\0所有文件\0*.*\0";
+                ofn.lpstrDefExt = L"bmp";
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
                 if (::GetOpenFileNameW(&ofn) != FALSE)
                 {

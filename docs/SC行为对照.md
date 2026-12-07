@@ -2845,3 +2845,99 @@ CLI   ospt --stage-check → 「服务器授权模式：不适用（本机不是
 
 **未验证的部分**：手头没有 2003/Server 的虚拟机，所以「真在 2003 上跑 sysprep 并确认
 授权模式生效」这一步没做 —— 与「NT5 分支未实机验证」是同一个缺口，不假装做了。
+
+### 11.30 厂商图片：落点是 `%windir%\Web\Oemlogo.bmp` + `OEMInformation\Logo`
+
+清单里这一行一直标 ⬜，理由是「Win10+ 已弃用 Logo，需先确认落点」。落点确实要确认，
+但**不是 Win10 的事**：Win7/8/8.1 与 XP/2003 上这块图是真显示的，只有 Win10 起才没了。
+按你的要求，做 Win10 以下的支持，控件保留。
+
+#### SC 的两条路（Scpt_unpacked.exe 实测）
+
+**NT6（Vista / 7 / 8 / 8.1）** —— `0x8bcf40`–`0x8bd078`：
+
+```
+0x8bcf47  RegWriteStr(HKLM, "...\OEMInformation", "Manufacturer", ...)
+0x8bcf66  ... "SupportHours" / 0x8bcf85 "SupportPhone" / 0x8bcf47 "SupportURL"
+0x8bcfae  Dir := GetEnvironmentVariable("windir") + "\Web"
+0x8bcfc8  ForceDirectories(Dir)                      ; 先建目录
+0x8bcfe4  CopyFile(用户图, windir + "\Web\Oemlogo.bmp")
+0x8bd000  if 复制成功 then
+0x8bd02e      RegWriteStr(..., "Logo", windir + "\Web\Oemlogo.bmp")
+0x8bd069  else RegWriteStr(..., "Logo", ...)          ; 同样写，值不变
+```
+
+**NT5（XP / 2003）** —— 同一函数体前半段与 `0x4bd9xx` 的常量区：
+
+```
+windir + "\system32\oeminfo.ini"     ; [General] Manufacturer= / Model=
+windir + "\system32\Oemlogo.bmp"     ; 180x114 的图
+windir + "\system32\OemLinkIcon.ico" ; 「技术支持」链接图标
+windir + "\system32\OemLink.ico"
+```
+
+也就是说：**NT6 走「文件 + 注册表」，NT5 走「文件 + oeminfo.ini」**，两代完全不是一条路。
+之前把 `<Logo>` 直接写用户本机路径（`unattend.cpp` 早就这么干了），在目标机上是一条
+指向空处的路径 —— 不报错，只是永远不显示。
+
+#### 我们怎么落地
+
+| 层 | 内容 |
+|---|---|
+| 落点计算 | `oem::planLogo(root, os)`：6.x → `<root>\Web\Oemlogo.bmp` + `registryValue`；5.x → `<root>\system32\Oemlogo.bmp` + `oeminfo.ini`；10+ → 不适用 + 原因 |
+| 铺文件 | `oem::deployLogo()`：建目录（`%windir%\Web` 在精简映像里可能没有）→ `CopyFileW` → **读回核对大小** |
+| 注册表 | `RegCreateKeyExW(HKLM, ...\OEMInformation, KEY_WOW64_64KEY)` + `RegSetValueExW(Logo, REG_SZ)`。32 位进程在 64 位系统上默认会被重定向到 WOW6432Node，而系统属性读的是 64 位那份 |
+| 应答文件 | `pipeline` 在生成 unattend **之前**先铺图，`<Logo>` 用映像内路径；铺不成或系统不显示时把 `<Logo>` 去掉，绝不留悬空路径 |
+| 界面 | 浏览框只列 `*.bmp`（系统属性只认 BMP）；预览里多三行：落到哪、尺寸、这一代认不认 |
+| 自检 | `ospt --oem-logo <图> [--root <目录>] [--os-major N] [--os-minor N]` 直接看落点 |
+
+三处刻意不照抄：
+
+1. **不是 BMP 就拒绝**。SC 直接 `CopyFile`，拷个 jpg 进去「看起来做了」但系统不认。
+   我们读 BMP 头校验，并说清「系统属性只认 .bmp」。
+2. **Win10+ 明确跳过**。SC 照样写（写进 `%windir%\Web` 与注册表），但 Win10 的
+   「设置 → 关于」不显示这块图 —— 写了等于没写。我们跳过并说明原因。
+3. **注册表写失败算硬失败**。文件铺好了、`Logo` 值没写上，图就是不显示。
+   SC 那边两条分支都写同一个值，没区分；我们把它当失败报出来。
+
+#### 验收
+
+```
+ospt --oem-logo logo120.bmp --root <tmp> --os-major 6 --os-minor 1
+  厂商图片：logo120.bmp（120x120，24 位）
+  写入 <tmp>\Web\Oemlogo.bmp（读回大小一致）
+  （未写注册表：调用方要求只铺文件）
+RESULT: OK
+
+ospt --oem-logo logo120.bmp --root <tmp> --os-major 5 --os-minor 1
+  写入 <tmp>\system32\Oemlogo.bmp（读回大小一致）
+  写入 <tmp>\system32\oeminfo.ini（263 字节）
+RESULT: OK
+
+ospt --oem-logo logo120.bmp --root <tmp> --os-major 10 --os-minor 0
+  落点：不适用 —— Win10 起系统属性不再显示厂商图片（设置→关于 里没有这块图），SC 写了也不显示
+RESULT: SKIPPED
+```
+
+注册表那条路在**无提权的宿主**上只能验到「拒绝访问（需要管理员权限）」这一半，
+所以另加了一个 `--registry-key` 自检口，用 `HKCU\Software\OsptSelfTest\OEMInformation`
+跑通 `RegCreateKeyExW` + `RegSetValueExW` 并读回：
+
+```
+  注册表 OEMInformation\Logo = ...\Web\Oemlogo.bmp
+HKEY_CURRENT_USER\Software\OsptSelfTest\OEMInformation
+    Logo    REG_SZ    ...\Web\Oemlogo.bmp
+```
+
+```
+单测   366 例 / 30,195 断言（新增：落点三路、真 BMP 铺到位并读回、非 BMP 拒绝、
+       NT5 的 oeminfo.ini 逐节、Win10 一个字节不写、计划里的 <Logo> 不会是本机路径）
+验收   tools/verify_oem_logo.py 32 项（6.1/6.2/6.3、5.1、10.0、非 BMP、超大图）
+冒烟   403 项；x64 + x86 0 warning
+```
+
+**未验证的部分**：没有在真 Win7 上打开「系统属性」看那块图真的显示出来。
+Win7 虚拟机在，但 VMware Tools 的 guest 操作在这台机器上返回空输出（`listDirectoryInGuest`
+/ `copyFileFromGuestToHost` 都拿不到结果），没能在客机里跑完「铺图 → 开系统属性 → 截图」
+这一串。落点本身有两重依据（SC 的反汇编 + 微软对 `<Logo>` 的说明），但没有像素级证据，
+这里如实记下。

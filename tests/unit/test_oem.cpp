@@ -229,3 +229,218 @@ TEST_CASE("OEM：没有 ini 时用 BIOS 字段兜底，且 supportProvider 跟�
     failed.ok = false;
     CHECK_FALSE(oem::hasContent(oem::fromBios(failed)));
 }
+
+// ---------------------------------------------------------------- 厂商图片（Lab_OemLogo）
+
+namespace {
+
+// 造一个真 BMP：24 位、不压缩。落点验证必须用真文件 —— 用假字节的话
+// readBmpInfo 那一步就是在测自己编的头。
+std::string pathUtf8(const std::filesystem::path& path)
+{
+    const std::u8string u8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.c_str()), u8.size());
+}
+
+void writeBmp(const std::filesystem::path& path, int width, int height)
+{
+    const int rowBytes = ((width * 3 + 3) / 4) * 4;
+    const int pixelBytes = rowBytes * height;
+    std::string data;
+    data.reserve(static_cast<std::size_t>(54 + pixelBytes));
+    auto push32 = [&data](unsigned int value) {
+        for (int i = 0; i < 4; ++i)
+        {
+            data.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+        }
+    };
+    auto push16 = [&data](unsigned int value) {
+        for (int i = 0; i < 2; ++i)
+        {
+            data.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+        }
+    };
+    data += "BM";
+    push32(static_cast<unsigned int>(54 + pixelBytes));
+    push16(0);
+    push16(0);
+    push32(54);
+    push32(40);
+    push32(static_cast<unsigned int>(width));
+    push32(static_cast<unsigned int>(height));
+    push16(1);
+    push16(24);
+    push32(0);
+    push32(static_cast<unsigned int>(pixelBytes));
+    push32(2835);
+    push32(2835);
+    push32(0);
+    push32(0);
+    data.append(static_cast<std::size_t>(pixelBytes), '\x40');
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+std::filesystem::path makeLogoDir(const std::string& name)
+{
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / name;
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+win7::OsVersion osVersionOf(unsigned int major, unsigned int minor)
+{
+    win7::OsVersion version;
+    version.major = major;
+    version.minor = minor;
+    version.queriedFromNt = true;
+    return version;
+}
+
+} // namespace
+
+TEST_CASE("oem 厂商图片：落点按目标系统代次分三路")
+{
+    const std::string root = "C:\\Image";
+    // Win7 / 8 / 8.1：%windir%\\Web\\Oemlogo.bmp + OEMInformation\\Logo
+    for (const auto& pair : {std::pair<unsigned, unsigned>{6, 1}, {6, 2}, {6, 3}})
+    {
+        const oem::LogoPlan plan = oem::planLogo(root, osVersionOf(pair.first, pair.second));
+        CHECK(plan.applicable);
+        CHECK_FALSE(plan.nt5);
+        CHECK(plan.imagePath == "C:\\Image\\Web\\Oemlogo.bmp");
+        CHECK(plan.registryValue == plan.imagePath);
+        CHECK(plan.oemInfoPath.empty());
+    }
+    // XP / 2003：system32\\Oemlogo.bmp + oeminfo.ini，没有注册表值
+    {
+        const oem::LogoPlan plan = oem::planLogo(root, osVersionOf(5, 1));
+        CHECK(plan.applicable);
+        CHECK(plan.nt5);
+        CHECK(plan.imagePath == "C:\\Image\\system32\\Oemlogo.bmp");
+        CHECK(plan.oemInfoPath == "C:\\Image\\system32\\oeminfo.ini");
+        CHECK(plan.registryValue.empty());
+    }
+    // Win10 起不显示：明确不适用，并说明原因（不许静默）
+    {
+        const oem::LogoPlan plan = oem::planLogo(root, osVersionOf(10, 0));
+        CHECK_FALSE(plan.applicable);
+        CHECK(plan.reason.find("系统属性") != std::string::npos);
+    }
+    // 正斜杠的根也要拼成反斜杠（命令行里很常见）
+    {
+        const oem::LogoPlan plan = oem::planLogo("D:/Mount", osVersionOf(6, 1));
+        CHECK(plan.imagePath == "D:\\Mount\\Web\\Oemlogo.bmp");
+    }
+}
+
+TEST_CASE("oem 厂商图片：真文件铺到落点，不是 BMP 要拒绝")
+{
+    const std::filesystem::path dir = makeLogoDir("osp-oem-logo");
+    const std::filesystem::path source = dir / L"logo.bmp";
+    writeBmp(source, 120, 120);
+    const std::filesystem::path root = dir / L"image";
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+
+    int width = 0;
+    int height = 0;
+    int bits = 0;
+    std::string error;
+    REQUIRE(oem::readBmpInfo(pathUtf8(source), width, height, bits, error));
+    CHECK(width == 120);
+    CHECK(height == 120);
+    CHECK(bits == 24);
+
+    oem::LogoDeployOptions options;
+    options.sourcePath = pathUtf8(source);
+    options.systemRoot = pathUtf8(root);
+    options.os = osVersionOf(6, 1);
+    options.applyRegistry = false; // 单测绝不碰这台机器的 HKLM
+    const oem::LogoDeployResult result = oem::deployLogo(options);
+    REQUIRE(result.ok);
+    CHECK_FALSE(result.skipped);
+    CHECK(result.deployedPath == pathUtf8(root / L"Web" / L"Oemlogo.bmp"));
+    CHECK(std::filesystem::exists(root / L"Web" / L"Oemlogo.bmp"));
+    // 复制必须读回核对过大小，日志里要有这一句
+    bool verified = false;
+    for (const std::string& line : result.log)
+    {
+        if (line.find("读回大小一致") != std::string::npos)
+        {
+            verified = true;
+        }
+    }
+    CHECK(verified);
+
+    // 不是 BMP：拒绝，并说清系统属性只认 .bmp
+    const std::filesystem::path textFile = dir / L"notabmp.txt";
+    {
+        std::ofstream out(textFile, std::ios::binary);
+        out << "this is not a bitmap";
+    }
+    oem::LogoDeployOptions bad = options;
+    bad.sourcePath = pathUtf8(textFile);
+    const oem::LogoDeployResult rejected = oem::deployLogo(bad);
+    CHECK_FALSE(rejected.ok);
+    CHECK(rejected.reason.find("BMP") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root / L"Web" / L"Oemlogo.bmp.bak"));
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("oem 厂商图片：NT5 走 oeminfo.ini，Win10 一个字节都不写")
+{
+    const std::filesystem::path dir = makeLogoDir("osp-oem-logo-nt5");
+    const std::filesystem::path source = dir / L"logo.bmp";
+    writeBmp(source, 180, 114);
+    const std::filesystem::path root = dir / L"image";
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+
+    oem::LogoDeployOptions options;
+    options.sourcePath = pathUtf8(source);
+    options.systemRoot = pathUtf8(root);
+    options.os = osVersionOf(5, 1);
+    options.manufacturer = "示例厂商";
+    options.model = "示例型号";
+    options.supportLines = {"服务电话：400-000-0000", "服务时间：7*24"};
+    const oem::LogoDeployResult result = oem::deployLogo(options);
+    REQUIRE(result.ok);
+    CHECK(std::filesystem::exists(root / L"system32" / L"Oemlogo.bmp"));
+    REQUIRE(std::filesystem::exists(root / L"system32" / L"oeminfo.ini"));
+    std::ifstream in(root / L"system32" / L"oeminfo.ini", std::ios::binary);
+    const std::string ini((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(ini.find("[General]") != std::string::npos);
+    CHECK(ini.find("Manufacturer=示例厂商") != std::string::npos);
+    CHECK(ini.find("Model=示例型号") != std::string::npos);
+    CHECK(ini.find("[Support Information]") != std::string::npos);
+    CHECK(ini.find("Line1=服务电话：400-000-0000") != std::string::npos);
+    CHECK(ini.find("Line2=服务时间：7*24") != std::string::npos);
+
+    // Win10：跳过，且一个文件都不留
+    const std::filesystem::path root10 = dir / L"image10";
+    std::filesystem::create_directories(root10, ec);
+    oem::LogoDeployOptions modern = options;
+    modern.systemRoot = pathUtf8(root10);
+    modern.os = osVersionOf(10, 0);
+    const oem::LogoDeployResult skipped = oem::deployLogo(modern);
+    CHECK(skipped.ok);
+    CHECK(skipped.skipped);
+    CHECK(skipped.reason.find("系统属性") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root10 / L"Web"));
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("oem 厂商图片：没配图就是 skipped，不报错")
+{
+    oem::LogoDeployOptions options;
+    options.os = osVersionOf(6, 1);
+    const oem::LogoDeployResult result = oem::deployLogo(options);
+    CHECK(result.ok);
+    CHECK(result.skipped);
+    CHECK(result.deployedPath.empty());
+}

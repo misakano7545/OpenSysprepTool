@@ -7,6 +7,28 @@
 
 ### Added
 
+- **厂商图片（SC 的 `Lab_OemLogo` / `Ed_OemLogo`）：做 Win10 以下的支持，控件保留**。
+  这一行原来标 ⬜「Win10+ 已弃用 Logo，需先确认落点」—— 落点确实要确认，但不是 Win10 的事：
+  Win7/8/8.1 与 XP/2003 上这块图是真显示的。反汇编 Scpt（`0x8bcf40`–`0x8bd078`）确认：
+
+  - **NT6（Vista/7/8/8.1）**：`ForceDirectories(%windir%\Web)` → `CopyFile(用户图 →
+    %windir%\Web\Oemlogo.bmp)` → 写 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+    OEMInformation` 的 `Logo`（REG_SZ）。「系统属性」读的就是这个值
+  - **NT5（XP/2003）**：`%windir%\system32\Oemlogo.bmp` + `%windir%\system32\oeminfo.ini`
+    （`[General]` Manufacturer/Model + `[Support Information]` Line1..N）
+  - **Win10+**：「设置 → 关于」不显示这块图，SC 写了也不显示 → 明确跳过并说明
+  - 之前 `<Logo>` 写的是用户本机路径，到了目标机就是一条指向空处的路 —— 不报错、永远不显示
+  - 新增 `oem::planLogo()`（纯计算落点）/ `oem::deployLogo()`（建目录 + 复制 + 读回核对大小 +
+    写注册表或 oeminfo.ini）；`pipeline` 在生成应答文件**之前**先铺图，`<Logo>` 用映像内路径，
+    铺不成就不写，绝不留悬空路径
+  - 注册表显式走 `KEY_WOW64_64KEY`：32 位进程在 64 位系统上会被重定向到 WOW6432Node，
+    而系统属性读的是 64 位那份
+  - 界面：浏览框只列 `*.bmp`；预览里多三行（落到哪 / 尺寸 / 这一代认不认）
+  - 新增 `ospt --oem-logo <图> [--root <目录>] [--os-major N] [--os-minor N] [--write-registry]
+    [--registry-key <键>]`：直接看落点，不必整台机器跑一遍封装
+  - 新增 `tools/verify_oem_logo.py`（已进 CI）32 项：6.1/6.2/6.3、5.1、10.0、非 BMP、超大图
+  - 单测新增 5 例（含真 BMP 铺到位并读回、`oeminfo.ini` 逐节、计划里的 `<Logo>` 不会是本机路径）
+
 - **服务器授权模式（每设备或每用户 / 每服务器 + 同时连接数，SC 的 `Rb_EveryOne` /
   `Rb_EverySer` / `Se_Serconut`）**：之前标 ⬜ 是因为 `prepare.cpp` 里写着「unattend 生成器
   尚未写 Licensing 组件」——方向本身是错的，授权模式从来不在 unattend.xml 里。反汇编

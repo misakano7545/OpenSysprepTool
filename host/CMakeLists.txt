@@ -24,6 +24,7 @@ add_executable(ospt
   cli_stages.cpp
   # M7a：主界面框架与配置页（原生控件 + WTL 薄封装）
   ui/ui_frame.cpp
+  cli_oem_logo.cpp
   ui/ui_pages.cpp
   # 自绘皮肤层：分组框/按钮/勾选/单选/导航全部自绘（几何仍按 DFM）
   ui/skin.cpp

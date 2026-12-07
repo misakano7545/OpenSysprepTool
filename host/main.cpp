@@ -42,6 +42,7 @@ int runAdjustDriversCommandLine(int argc, char** argv);
 int runDeviceInventory(int argc, char** argv);
 // 定义在 cli_stages.cpp（工序 1/3/5/6/9 等价实现的独立入口）
 int runStageCheck(int argc, char** argv);
+int runOemLogo(int argc, char** argv);
 int runPrepareSelfTest();
 
 } // namespace osp::host
@@ -246,6 +247,10 @@ void printUsage()
         "                                                    真的执行封装并核对 Sysprep_succeeded.tag\n"
     );
     std::printf("  ospt --sysprep --sequence                          打印对标 SC 的 13 步工序与缺口\n");
+    std::printf(
+        "  ospt --oem-logo <图.bmp> [--root <目录>] [--os-major N] [--os-minor N]\n"
+        "                                                    厂商图片落到哪（默认只铺文件，不写注册表）\n"
+    );
     std::printf(
         "  ospt --stage-check [--execute] [--allow-risky-steps]  工序 1/3/5/6/9 的等价实现（默认只读）\n"
     );
@@ -1633,6 +1638,12 @@ int main(int argc, char** argv)
         // 闸门工序（1/3/6/9）的现场取证：SC 那几个 XP 时代动作在现代系统上还成不成立
         std::fputs(osp::stepprobe::gateReport().c_str(), stdout);
         return 0;
+    }
+
+    if (std::strcmp(arg, "--oem-logo") == 0)
+    {
+        // 厂商图片落到哪：按目标系统代次算，直接跑就能看到结果（默认不写注册表）
+        return osp::host::runOemLogo(argc, argv);
     }
 
     if (std::strcmp(arg, "--stage-check") == 0)
