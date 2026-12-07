@@ -449,3 +449,54 @@ TEST_CASE("presentation: 进度条三种样式画出的像素互不相同")
     INFO("different pixels: " << differing);
     CHECK(differing > 0);
 }
+
+TEST_CASE("presentation: 时间栏三个开关各自独立，计时与已用时间不重复印同一个数字")
+{
+    // 都不开 = 一行都没有
+    CHECK(osp::deploy::composeTimeLine(false, false, false, "01:05", "12:34:56").empty());
+
+    // 只开安装计时（SC 的模块1页）：裸 mm:ss，没有前缀
+    CHECK(osp::deploy::composeTimeLine(true, false, false, "01:05", "12:34:56") == "01:05");
+
+    // 只开已用时间（SC 的模块2页）
+    CHECK(osp::deploy::composeTimeLine(false, true, false, "01:05", "12:34:56") == "已用时间 01:05");
+
+    // 只开系统时间
+    CHECK(osp::deploy::composeTimeLine(false, false, true, "01:05", "12:34:56") == "系统时间 12:34:56");
+
+    // 三个都开：计时和已用时间是同一个计数器，只留带标签的那条
+    CHECK(
+        osp::deploy::composeTimeLine(true, true, true, "01:05", "12:34:56") ==
+        "已用时间 01:05    系统时间 12:34:56"
+    );
+
+    // 文本还没算出来（空串）时不能凭空冒出一个标签
+    CHECK(osp::deploy::composeTimeLine(false, true, true, "", "") == "");
+    CHECK(osp::deploy::composeTimeLine(true, true, false, "01:05", "") == "已用时间 01:05");
+}
+
+TEST_CASE("presentation: 快捷键提示行按 SC 的 Lab_HotKeyinfo 样子拼")
+{
+    const std::vector<std::string> keys = {"F1", "F2", "F3"};
+    const std::vector<std::string> tips = {"任务管理器", "设备管理器", "命令提示符"};
+    // SC 的 DFM 设计期 Caption 就是 "F1:任务管理器 F2:设备管理器 F3:命令提示符"
+    CHECK(osp::deploy::composeHotkeyHint(keys, tips) == "F1:任务管理器  F2:设备管理器  F3:命令提示符");
+
+    // 空槽跳过；填了键没填说明时给个占位，不能拼出 "F2:" 这种半截
+    CHECK(osp::deploy::composeHotkeyHint({"F1", "F2"}, {"任务管理器", ""}) == "F1:任务管理器  F2:未命名程序");
+    CHECK(osp::deploy::composeHotkeyHint({}, {}).empty());
+    CHECK(osp::deploy::composeHotkeyHint({"", ""}, {"甲", "乙"}).empty());
+}
+
+TEST_CASE("presentation: 快捷键名只认 F1..F12，认不出不注册")
+{
+    CHECK(osp::deploy::vkFromKeyName("F1") == VK_F1);
+    CHECK(osp::deploy::vkFromKeyName("f1") == VK_F1);
+    CHECK(osp::deploy::vkFromKeyName("F12") == VK_F12);
+    // 越界与乱写一律 0：0 是「不注册」，不能当成 VK_LBUTTON 之类
+    CHECK(osp::deploy::vkFromKeyName("F0") == 0);
+    CHECK(osp::deploy::vkFromKeyName("F13") == 0);
+    CHECK(osp::deploy::vkFromKeyName("") == 0);
+    CHECK(osp::deploy::vkFromKeyName("Ctrl+F1") == 0);
+    CHECK(osp::deploy::vkFromKeyName("A") == 0);
+}

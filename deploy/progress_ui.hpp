@@ -58,6 +58,17 @@ struct Presentation
     // stageFor() 是 const 但要把「模块四段」当 StageText 返回，所以这里放一个可写缓存
     mutable StageText moduleStage_;
     bool showElapsed = true;
+    bool showInstallTimer = false; // Cb_DM1_Timer
+    bool showSystemTime = false;   // Cb_DM2systime
+    // 快捷键启动（Cb_Openhotkey + Gb_Hotkeyinfo 三格）
+    struct HotkeySpec
+    {
+        std::string tip;
+        std::string key;
+        std::string tool;
+    };
+    bool enableHotkeys = false;
+    std::array<HotkeySpec, 3> hotkeys;
 
     static Presentation fromPlan(const Plan& plan);
     // 取该阶段的标题/正文；没有配置返回空串，调用方回退到阶段 label
@@ -105,6 +116,17 @@ public:
     {
         return backgroundBrand_;
     }
+
+    // 验收专用：直接触发第 n 个快捷键槽的动作（0..2）。
+    // RegisterHotKey 的按键投递没法在无桌面会话里模拟，但「按下之后会发生什么」
+    // 必须验到 —— 否则「注册上了」也可能只是拉不起程序。
+    void fireHotkey(int index);
+
+    // 预览模式下打给人看的两行（验收脚本据此判断「时间栏/快捷键真的生效了」）。
+    // 时间栏：按三个开关拼出来的那一行（SC 的 Lab_Time_Text）。
+    std::string timeLineText() const;
+    // 快捷键：每个槽的键与程序，以及「注册上了没有」。
+    std::string hotkeySummary() const;
 
     // 把当前画面存成 24 位 BMP。
     // 验收需要它：CI 与锁屏会话里看不见窗口，只能靠「自己画出像素再存盘」证明
@@ -166,6 +188,17 @@ private:
     DEVMODEW savedMode_ = {};
     bool hasSavedMode_ = false;
     bool hotkeyRegistered_ = false;
+    // 三个「快捷键启动程序」槽（SC 的 Hotkey1..3）：注册成功才记，析构时逐个注销。
+    // id 从 0x0F21 起，避开上面 Ctrl+F11 急救用的 0x0F11。
+    struct RegisteredHotkey
+    {
+        int id = 0;
+        std::string tool;
+    };
+    std::array<RegisteredHotkey, 3> userHotkeys_;
+    void registerUserHotkeys();
+    void unregisterUserHotkeys();
+    void launchHotkeyTool(const std::string& tool);
 };
 
 } // namespace osp::deploy

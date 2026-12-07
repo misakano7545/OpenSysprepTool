@@ -351,6 +351,23 @@ Plan load(const std::string& utf8Directory)
         plan.presentationProgressBarBgImage = presentation.value("progressBarBgImage", std::string());
         plan.presentationProgressBarFillImage = presentation.value("progressBarFillImage", std::string());
         plan.presentationShowElapsed = presentation.value("showElapsed", true);
+        plan.presentationShowInstallTimer = presentation.value("showInstallTimer", false);
+        plan.presentationShowSystemTime = presentation.value("showSystemTime", false);
+        plan.presentationEnableHotkeys = presentation.value("enableHotkeys", false);
+        if (presentation.contains("hotkeys") && presentation["hotkeys"].is_array())
+        {
+            const auto& arr = presentation["hotkeys"];
+            for (std::size_t i = 0; i < plan.presentationHotkeys.size() && i < arr.size(); ++i)
+            {
+                if (!arr[i].is_object())
+                {
+                    continue;
+                }
+                plan.presentationHotkeys[i].tip = arr[i].value("tip", std::string());
+                plan.presentationHotkeys[i].key = arr[i].value("key", std::string());
+                plan.presentationHotkeys[i].tool = arr[i].value("tool", std::string());
+            }
+        }
         plan.rebootAfterDeploy = presentation.value("rebootAfterDeploy", false);
         plan.rebootSilent = presentation.value("rebootSilent", true);
         plan.rebootSeconds = presentation.value("rebootSeconds", 10);
@@ -653,6 +670,33 @@ std::string dryRunReport(const Plan& plan)
         out += "  部署分辨率：不改（系统默认）\n";
     }
     out += std::string("  已用时间显示：") + (plan.presentationShowElapsed ? "开\n" : "关\n");
+    out += std::string("  安装计时显示：") + (plan.presentationShowInstallTimer ? "开\n" : "关\n");
+    out += std::string("  系统时间显示：") + (plan.presentationShowSystemTime ? "开\n" : "关\n");
+    out += std::string("  快捷键启动：") + (plan.presentationEnableHotkeys ? "开" : "关");
+    if (plan.presentationEnableHotkeys)
+    {
+        out += "（";
+        bool first = true;
+        for (const auto& hk : plan.presentationHotkeys)
+        {
+            if (hk.tool.empty() || hk.key.empty())
+            {
+                continue;
+            }
+            if (!first)
+            {
+                out += "、";
+            }
+            out += hk.key + "→" + (hk.tip.empty() ? hk.tool : hk.tip);
+            first = false;
+        }
+        if (first)
+        {
+            out += "三格都没填，不注册";
+        }
+        out += "）";
+    }
+    out += "\n";
     out += "  部署完成后重启：";
     if (!plan.rebootAfterDeploy)
     {

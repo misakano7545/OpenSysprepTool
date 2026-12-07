@@ -2657,3 +2657,110 @@ RESULT: ALL PASSED（10 项检查）
 冒烟   400 项（模块1页 38 个控件、模块2页 12 个控件按 DFM 建出来）
 x64 + x86 两架构 0 warning（/WX）
 ```
+
+### 11.28 模块附加开关：三个时间各自独立，快捷键三格是「裸 F 键 + ShellExecute」
+
+清单里这一行是「模块附加开关（安装计时 / 已用时间 / 系统时间 / 快捷键启动）」，
+控件是 `Cb_DM1_Timer` / `Cb_DM2usetime` / `Cb_DM2systime` / `Cb_Openhotkey`。
+上一轮把它标 ⬜ 的理由是「部署页还没画时钟」——那个理由在模块拆开之后就过期了。
+
+#### 控件树（DFM 逐字）
+
+| 页 | 控件 | 坐标 | 说明 |
+|---|---|---|---|
+| 模块1设置 | `Cb_DM1_Timer` | 10,311 163×17 | 开启安装计时 |
+| 模块2设置 / `Gb_DM3_Basic` | `Cb_Openhotkey` | 3,43 163×17 | 开启快捷键启动程序功能 |
+| 同上 | `Gb_Hotkeyinfo` | 3,60 726×117 | 三格：文字说明 / 快捷键 / 程序 |
+| 同上 | `Cb_DM2usetime` | 211,43 | 开启安装已用时间 |
+| 同上 | `Cb_DM2systime` | 363,43 | 显示系统当前时间 |
+
+`Gb_Hotkeyinfo` 里每格三个控件：`Ed_HotkeyNtip`（72,3/37/71，198×26）、
+`Cb_HotkeyNkey`（325,3/37/71，52×26）、`Ed_HotkeyNTool` + `Btn_HotkeyNTool`（浏览）。
+
+`Cb_HotkeyNkey` 的 `Items.Strings` 就是 **F1..F12 十二项**，`Style=csDropDownList`——
+**没有 Ctrl/Alt/Shift 修饰键**。
+
+#### 三个开关落在部署组件上是谁的键
+
+| 开关 | 部署组件 | ini 键 |
+|---|---|---|
+| 安装计时 | `ScProcessBar`（`FUNP.exe`，模块1） | `InstallTimer` |
+| 已用时间 | `Scpicm`（`PUBCF.exe`，模块2） | `OpenUseTime` |
+| 系统时间 | 同上 | `OpenSysTime` |
+| 快捷键 | 同上 | `Openhotkey` + `Hotkey1..3tip/key/Tool` |
+
+`FUNP.exe` 的键表在 `0x35a5xx`（`FontColor`/`FontHotColor`/`Procedure1..4Tilte/Text`/
+`ProBarBackgroundColor`/`ProBarPositionColor`/**`InstallTimer`**/`Lab_line1..4`），
+`PUBCF.exe` 的在 `0x33a6xx`（`OpenUseTime`/`OpenSysTime`/`Openhotkey`/`Hotkey1..3tip`…）。
+
+#### 时间栏怎么算（两处 `Timer_Timing` 的实测）
+
+两个组件都有 `Lab_Time_Text`（设计期 Caption 就是 `00:00`）和一个 `TTimer`
+（`FUNP` 的 `Timer_TimingTimer` 在 `0x75ca84`，`PUBCF` 的在 `0x73b7f8`）。
+两边是同一套写法：
+
+```
+inc 秒计数;  if 秒计数 > 0x3B(59) then begin inc 分计数; 秒计数 := 0 end
+秒字符串 := IntToStr(秒);  if Length = 1 then 前补 '0'
+```
+
+`PUBCF` 那份多两个开关判断（`[0x783420]` = OpenUseTime、`[0x783421]` = OpenSysTime）：
+
+- 只有 `OpenUseTime` → 拼 `分:秒` + `已用时间`（本地化表里 CN 是 `已用时间:`、
+  TCN `已用時間:`、EN `UseTime:`）
+- 只有 `OpenSysTime` → `系统时间` + `TimeToStr(Now)`
+- 两个都开 → 一次 `Format` 把 `分:秒`、两个前缀与时钟全拼进同一行
+- `FUNP` 那份**没有开关判断**：计时一直在跑，是否显示由标签的 `Visible` 决定
+
+`Lab_HotKeyinfo` 的设计期 Caption 是 `F1:任务管理器 F2:设备管理器 F3:命令提示符`，
+刷新它的是另一个 100ms 的 `TTimer`（`Time_HotKey`）。
+
+#### 我们怎么落地
+
+| 层 | 内容 |
+|---|---|
+| 配置 | `deploy.showInstallTimer` / `showElapsed` / `showSystemTime` / `enableHotkeys` + `hotkeys[3]{tip,key,tool}` |
+| 链路 | config → `runplan.json` 的 `presentation.*` → deploy `Plan` → `Presentation` → `Scene.timeLine` / `Scene.hotkeyHint` |
+| 文本 | `composeTimeLine()` 一处拼，四个模块只负责画（各拼一遍迟早拼出四种样子） |
+| 快捷键 | `RegisterHotKey(hwnd, 0x0F21+i, 0, VK_F1..F12)`；`WM_HOTKEY` → `ShellExecuteW` |
+
+三处刻意不照抄：
+
+1. **计时与已用时间不重复印同一个数字**。SC 把它俩分在模块1和模块2 两页，各画各的；
+   我们只有一页，两个都勾时只留带标签的那条（`已用时间 01:05    系统时间 12:34:56`），
+   而不是 `01:05    已用时间 01:05`。
+2. **快捷键提示走 stats 行**。SC 是页顶一个独立 `Lab_HotKeyinfo` 标签；我们的四个模块
+   版面各不相同，塞一个绝对定位标签会在窄模块里压到进度条上，所以并进底部状态行。
+3. **注册失败要说话**。裸 F 键是全系统独占的，被浏览器之类占着时 `RegisterHotKey` 直接失败。
+   SC 的做法是静默不生效；我们在状态行写一句「F1 未注册（已被其他程序占用）」，
+   `--preview-presentation` 也会把每格的结论打出来。
+
+#### 验收（`tools/verify_time_and_hotkeys.py`，已进 CI）
+
+```
+== 三个时间开关各自独立
+  PASS  三个都关时时间栏为空 / 安装计时是裸 mm:ss / 已用时间带前缀 / 系统时间 hh:mm:ss
+  PASS  开安装计时后像素不同 / 已用时间与安装计时的画面不同 / 开系统时间后像素不同
+== 三个都开：同一个计数器不重复印两遍
+  PASS  已用时间只出现一次且带系统时间
+== 快捷键启动程序（Cb_Openhotkey + 三格）
+  PASS  三格都给出了明确结论 / 至少一格注册成功 / 摘要里写清键与程序
+  PASS  快捷键提示行真的画上去了
+== 按下快捷键真的把程序拉起来（不是只注册个空壳）
+  PASS  被拉起的程序真的跑起来了（标记文件出现）
+== 键名不认时不注册，也不假装注册上
+  PASS  非法键名报「未注册：键名不认」
+== 关掉开关时三格一律不注册
+  PASS  关掉后摘要就是「关」
+RESULT: ALL PASSED（25 项检查）
+```
+
+「至少一格注册成功」而不是「三格全成功」：裸 F1/F3 在开发机上被别的程序占着，
+这不是代码问题；真正不能接受的是**悄悄不生效**，所以断言改成「每格都有明确结论」。
+
+```
+单测   359 例 / 30,119 断言（新增：composeTimeLine 六种组合、composeHotkeyHint 四例、
+       vkFromKeyName 边界、配置→runplan→deploy 三跳往返、dry-run 报告三行）
+冒烟   400 项（模块2页 39 个控件按 DFM 建出来；勾选框能开关整组、三格各存各的）
+x64 + x86 两架构 0 warning（/WX）
+```

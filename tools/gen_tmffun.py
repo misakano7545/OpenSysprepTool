@@ -50,7 +50,9 @@ def tab_controls(controls, sheet):
             continue
         if len(parts) == 4:
             top.append(row)
-        elif len(parts) == 5:
+        elif len(parts) >= 5:
+            # >= 5：组框里的控件（5 段），以及组框里再套组框的控件（6 段）。
+            # 后者按「最外层组框」归堆，生成时再摊平第三级坐标。
             children.setdefault(parts[3], []).append(row)
     return top, children
 
@@ -151,7 +153,24 @@ def main():
                 child_bound = spec["controls"].get(child["name"])
                 if child_bound is None:
                     continue
-                rows.append((child, child_bound, name))
+                parts = child["path"].split("/")
+                if len(parts) >= 6:
+                    # 组框里再套组框（SC 的 Gb_DM3_Basic → Gb_Hotkeyinfo）。
+                    # createControl 只叠两级坐标，所以这里把第三级摊平：
+                    # 绝对坐标 = 外组框 + 内组框 + 控件，挂到页签上（parent=None）。
+                    inner = None
+                    for candidate in controls:
+                        if candidate["name"] == parts[4] and candidate["path"].endswith("/" + parts[4]):
+                            inner = candidate
+                            break
+                    dx = (row.get("left") or 0) + ((inner or {}).get("left") or 0)
+                    dy = (row.get("top") or 0) + ((inner or {}).get("top") or 0)
+                    shifted = dict(child)
+                    shifted["left"] = (child.get("left") or 0) + dx
+                    shifted["top"] = (child.get("top") or 0) + dy
+                    rows.append((shifted, child_bound, None))
+                else:
+                    rows.append((child, child_bound, name))
         # 先把条目数组输出（ControlSpec 要引用它们）
         for row, bound, parent in rows:
             items = bound.get("items")

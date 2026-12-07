@@ -387,6 +387,13 @@ jobs:
             exit $LASTEXITCODE
           }
           Get-Content 'm10-module-styles.log' | Select-String -Pattern 'RESULT:'
+          python tools\verify_time_and_hotkeys.py '.\build\bin\Release\osptd.exe' *>&1 |
+            Tee-Object -FilePath 'm10-time-hotkeys.log'
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content 'm10-time-hotkeys.log' | Select-String -Pattern 'FAIL |Traceback' | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            exit $LASTEXITCODE
+          }
+          Get-Content 'm10-time-hotkeys.log' | Select-String -Pattern 'RESULT:'
           python tests\integration\verify_presentation.py '.\build\bin\Release\osptd.exe' *>&1 |
             Tee-Object -FilePath $log
           $code = $LASTEXITCODE

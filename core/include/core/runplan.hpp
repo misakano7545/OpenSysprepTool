@@ -222,7 +222,18 @@ struct Presentation
     std::string progressBarStyle;
     std::string progressBarBgImage;
     std::string progressBarFillImage;
-    bool showElapsed = true;        // 是否显示已用时间（Cb_DM1_Timer 等）
+    bool showElapsed = true;       // Cb_DM2usetime：显示已用时间
+    bool showInstallTimer = false; // Cb_DM1_Timer：显示安装计时（裸 mm:ss）
+    bool showSystemTime = false;   // Cb_DM2systime：显示系统当前时间
+    // 快捷键启动（Cb_Openhotkey）：三个槽，每槽 {tip, key, tool}
+    struct HotkeySpec
+    {
+        std::string tip;
+        std::string key;
+        std::string tool;
+    };
+    bool enableHotkeys = false;
+    std::array<HotkeySpec, 3> hotkeys;
     bool rebootAfterDeploy = false; // 部署完成后是否重启（Cb_Reboot）
     bool rebootSilent = true;       // 静默重启 / 倒计时重启
     int rebootSeconds = 10;         // 倒计时秒数

@@ -6,14 +6,17 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <shellapi.h>
 #include "core/oem.hpp"
+#include "core/presentation.hpp"
 #include "core/win7.hpp"
 
 namespace osp::deploy {
 namespace {
 
 constexpr const wchar_t* kWindowClass = L"OSPTDeployProgress";
-constexpr int kHotkeyId = 0x0F11; // Ctrl+F11 黑屏急救
+constexpr int kHotkeyId = 0x0F11;         // Ctrl+F11 黑屏急救
+constexpr int kUserHotkeyIdBase = 0x0F21; // 用户三格快捷键（Cb_Openhotkey）
 
 std::wstring toWide(const std::string& text)
 {
@@ -88,6 +91,17 @@ std::string formatDuration(std::uint64_t milliseconds)
         static_cast<unsigned long long>(totalSeconds / 60),
         static_cast<unsigned long long>(totalSeconds % 60)
     );
+    return std::string(buffer);
+}
+
+// 系统当前时间 "hh:mm:ss"（SC 的 Cb_DM2systime 那一格）。
+// 用 GetLocalTime 而不是 time()：部署页跑在别人机器上，要的是本地墙钟。
+std::string formatClock()
+{
+    SYSTEMTIME now = {};
+    ::GetLocalTime(&now);
+    char buffer[16] = {};
+    std::snprintf(buffer, sizeof(buffer), "%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
     return std::string(buffer);
 }
 
@@ -359,6 +373,15 @@ Presentation Presentation::fromPlan(const Plan& plan)
     presentation.barFillImage = plan.presentationProgressBarFillImage;
     presentation.stages = plan.presentationStages;
     presentation.showElapsed = plan.presentationShowElapsed;
+    presentation.showInstallTimer = plan.presentationShowInstallTimer;
+    presentation.showSystemTime = plan.presentationShowSystemTime;
+    presentation.enableHotkeys = plan.presentationEnableHotkeys;
+    for (std::size_t i = 0; i < presentation.hotkeys.size(); ++i)
+    {
+        presentation.hotkeys[i].tip = plan.presentationHotkeys[i].tip;
+        presentation.hotkeys[i].key = plan.presentationHotkeys[i].key;
+        presentation.hotkeys[i].tool = plan.presentationHotkeys[i].tool;
+    }
     return presentation;
 }
 
@@ -461,6 +484,7 @@ GraphProgressPage::~GraphProgressPage()
     {
         UnregisterHotKey(hwnd_, kHotkeyId);
     }
+    unregisterUserHotkeys();
     restoreResolution();
 
     const GdiplusApi& api = gdiplus();
@@ -553,6 +577,7 @@ bool GraphProgressPage::createWindow()
 
     // Ctrl+F11 黑屏急救：分辨率改坏了能一键恢复
     hotkeyRegistered_ = RegisterHotKey(hwnd_, kHotkeyId, MOD_CONTROL, VK_F11) != 0;
+    registerUserHotkeys();
     return true;
 }
 
@@ -717,6 +742,14 @@ LRESULT GraphProgressPage::handleMessage(UINT message, WPARAM wparam, LPARAM lpa
     case WM_ERASEBKGND:
         return 1; // 全部在 WM_PAINT 里双缓冲绘制，不擦背景避免闪烁
     case WM_HOTKEY:
+        for (const RegisteredHotkey& hotkey : userHotkeys_)
+        {
+            if (hotkey.id != 0 && static_cast<int>(wparam) == hotkey.id)
+            {
+                launchHotkeyTool(hotkey.tool);
+                return 0;
+            }
+        }
         if (wparam == kHotkeyId)
         {
             // 黑屏急救：回到驱动默认显示模式
@@ -935,6 +968,28 @@ void GraphProgressPage::paint(HDC dc)
     scene.hotkeyRegistered = hotkeyRegistered_;
     scene.elapsed = formatDuration(nowMs() - startedAtMs_);
     scene.showElapsed = presentation_.showElapsed;
+    scene.timeLine = composeTimeLine(
+        presentation_.showInstallTimer,
+        presentation_.showElapsed,
+        presentation_.showSystemTime,
+        scene.elapsed,
+        formatClock()
+    );
+    if (presentation_.enableHotkeys)
+    {
+        std::vector<std::string> keys;
+        std::vector<std::string> tips;
+        for (const Presentation::HotkeySpec& hotkey : presentation_.hotkeys)
+        {
+            if (hotkey.tool.empty())
+            {
+                continue; // 没填程序就不占提示位
+            }
+            keys.push_back(hotkey.key);
+            tips.push_back(hotkey.tip);
+        }
+        scene.hotkeyHint = composeHotkeyHint(keys, tips);
+    }
     scene.hasFontColor = presentation_.hasFontColor;
     scene.fontColor = presentation_.fontColor;
     scene.hasFontHotColor = presentation_.hasFontHotColor;
@@ -1018,6 +1073,133 @@ void GraphProgressPage::phaseFinish(const Phase& phase, int okCount, int failedC
         "[完成] " + phase.label + " 成功 " + std::to_string(okCount) + " 失败 " + std::to_string(failedCount)
     );
     pump();
+}
+
+void GraphProgressPage::registerUserHotkeys()
+{
+    if (!presentation_.enableHotkeys || hwnd_ == nullptr)
+    {
+        return;
+    }
+    // SC 的 Cb_Hotkey*key 只有 F1..F12，没有修饰键 —— 部署页是全屏的，
+    // 普通 F 键不会跟别的程序抢。三个槽共用一个 id 段，撞了就跳过并留空。
+    for (std::size_t i = 0; i < presentation_.hotkeys.size(); ++i)
+    {
+        const Presentation::HotkeySpec& hotkey = presentation_.hotkeys[i];
+        if (hotkey.tool.empty())
+        {
+            continue;
+        }
+        const int vk = vkFromKeyName(hotkey.key);
+        if (vk == 0)
+        {
+            continue;
+        }
+        const int id = kUserHotkeyIdBase + static_cast<int>(i);
+        if (RegisterHotKey(hwnd_, id, 0, static_cast<UINT>(vk)) == 0)
+        {
+            // 被别的程序占了：不硬抢（SC 也是直接失败），但也不能悄悄不生效 ——
+            // 状态行上留一句，运维一眼能看出「这个键没挂上」。
+            if (statusLine_.empty())
+            {
+                statusLine_ = hotkey.key + " 未注册（已被其他程序占用），该快捷键本次不可用";
+            }
+            continue;
+        }
+        userHotkeys_[i].id = id;
+        userHotkeys_[i].tool = hotkey.tool;
+    }
+}
+
+void GraphProgressPage::unregisterUserHotkeys()
+{
+    for (RegisteredHotkey& hotkey : userHotkeys_)
+    {
+        if (hotkey.id != 0)
+        {
+            UnregisterHotKey(hwnd_, hotkey.id);
+            hotkey.id = 0;
+        }
+    }
+}
+
+void GraphProgressPage::launchHotkeyTool(const std::string& tool)
+{
+    if (tool.empty())
+    {
+        return;
+    }
+    // 用 ShellExecuteW 而不是 CreateProcessW：SC 的三个默认程序里
+    // 设备管理器是 .msc，CreateProcess 拉不起来，ShellExecute 才认关联。
+    const std::wstring wide = toWide(tool);
+    if (wide.empty())
+    {
+        return;
+    }
+    const HINSTANCE result = ::ShellExecuteW(hwnd_, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    // ShellExecute 的返回值 > 32 才算成功；失败记在状态行上，不静默吞掉
+    if (reinterpret_cast<INT_PTR>(result) <= 32)
+    {
+        statusLine_ = "快捷键启动失败：" + tool;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void GraphProgressPage::fireHotkey(int index)
+{
+    if (index < 0 || index >= static_cast<int>(presentation_.hotkeys.size()))
+    {
+        return;
+    }
+    launchHotkeyTool(presentation_.hotkeys[static_cast<std::size_t>(index)].tool);
+}
+
+std::string GraphProgressPage::timeLineText() const
+{
+    return composeTimeLine(
+        presentation_.showInstallTimer,
+        presentation_.showElapsed,
+        presentation_.showSystemTime,
+        formatDuration(nowMs() - startedAtMs_),
+        formatClock()
+    );
+}
+
+std::string GraphProgressPage::hotkeySummary() const
+{
+    if (!presentation_.enableHotkeys)
+    {
+        return "关";
+    }
+    std::string out;
+    for (std::size_t i = 0; i < presentation_.hotkeys.size(); ++i)
+    {
+        const Presentation::HotkeySpec& hotkey = presentation_.hotkeys[i];
+        if (hotkey.tool.empty())
+        {
+            continue;
+        }
+        if (!out.empty())
+        {
+            out += "  ";
+        }
+        out += hotkey.key.empty() ? std::string("(没选键)") : hotkey.key;
+        out += "→" + hotkey.tool;
+        if (userHotkeys_[i].id == 0)
+        {
+            // 注册失败要么是键名不认（只认 F1..F12），要么是被别的程序占了
+            out += vkFromKeyName(hotkey.key) == 0 ? "(未注册：键名不认)" : "(未注册：键被占用)";
+        }
+        else
+        {
+            out += "(已注册)";
+        }
+    }
+    if (out.empty())
+    {
+        return "开，但三格都没填程序，不注册";
+    }
+    return out;
 }
 
 } // namespace osp::deploy

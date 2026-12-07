@@ -113,10 +113,26 @@ json encode(const Config& cfg)
         {"stageTitleAfter", dp.stageTitleAfter},
         {"stageTextAfter", dp.stageTextAfter},
         {"showElapsed", dp.showElapsed},
+        {"showInstallTimer", dp.showInstallTimer},
+        {"showSystemTime", dp.showSystemTime},
+        {"enableHotkeys", dp.enableHotkeys},
         {"rebootAfterDeploy", dp.rebootAfterDeploy},
         {"rebootSilent", dp.rebootSilent},
         {"rebootSeconds", dp.rebootSeconds},
     };
+    {
+        // 三个快捷键槽整体存成数组；空槽也写（保持 3 个位置，读回时不会错位）
+        json hotkeys = json::array();
+        for (const auto& hk : dp.hotkeys)
+        {
+            json item;
+            item["tip"] = hk.tip;
+            item["key"] = hk.key;
+            item["tool"] = hk.tool;
+            hotkeys.push_back(item);
+        }
+        j["deploy"]["hotkeys"] = hotkeys;
+    }
 
     const auto& sp = cfg.sysprep;
     j["sysprep"] = {
@@ -423,6 +439,23 @@ ParseResult fromJson(const std::string& text)
             cfg.deploy.stageTitleAfter = dp.value("stageTitleAfter", std::string{});
             cfg.deploy.stageTextAfter = dp.value("stageTextAfter", std::string{});
             cfg.deploy.showElapsed = dp.value("showElapsed", true);
+            cfg.deploy.showInstallTimer = dp.value("showInstallTimer", false);
+            cfg.deploy.showSystemTime = dp.value("showSystemTime", false);
+            cfg.deploy.enableHotkeys = dp.value("enableHotkeys", false);
+            if (dp.contains("hotkeys") && dp["hotkeys"].is_array())
+            {
+                const auto& arr = dp["hotkeys"];
+                for (std::size_t i = 0; i < cfg.deploy.hotkeys.size() && i < arr.size(); ++i)
+                {
+                    if (!arr[i].is_object())
+                    {
+                        continue;
+                    }
+                    cfg.deploy.hotkeys[i].tip = arr[i].value("tip", std::string{});
+                    cfg.deploy.hotkeys[i].key = arr[i].value("key", std::string{});
+                    cfg.deploy.hotkeys[i].tool = arr[i].value("tool", std::string{});
+                }
+            }
             cfg.deploy.rebootAfterDeploy = dp.value("rebootAfterDeploy", false);
             cfg.deploy.rebootSilent = dp.value("rebootSilent", true);
             cfg.deploy.rebootSeconds = dp.value("rebootSeconds", 10);

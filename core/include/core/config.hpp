@@ -224,10 +224,27 @@ struct DeploySettings
     std::string progressBarStyle;
     std::string progressBarBgImage;   // Ed_PbtypeDiybg
     std::string progressBarFillImage; // Ed_PbtypeDiypro
-    bool showElapsed = true;          // Cb_DM1_Timer / Cb_DM2usetime：显示已用时间
-    bool rebootAfterDeploy = false;   // Cb_Reboot：部署完成后重启计算机
-    bool rebootSilent = true;         // Rb_Silence=静默重启 / Rb_Show=倒计时重启
-    int rebootSeconds = 10;           // 倒计时秒数（SC「程序将在(N)秒后重启计算机」）
+    // ---- 模块附加开关（SC 的 Cb_DM1_Timer / Cb_DM2usetime / Cb_DM2systime /
+    // Cb_Openhotkey）。三个开关各自独立：SC 的模块1页只给「安装计时」，模块2/4页给
+    // 「已用时间 + 系统时间 + 快捷键」，落到部署组件是三个互不相干的 ini 键
+    // （FUNP 的 InstallTimer、PUBCF 的 OpenUseTime / OpenSysTime / Openhotkey）。
+    bool showInstallTimer = false; // Cb_DM1_Timer 开启安装计时（裸 mm:ss，无前缀）
+    bool showElapsed = true;       // Cb_DM2usetime 开启安装已用时间
+    bool showSystemTime = false;   // Cb_DM2systime 显示系统当前时间
+    // 快捷键启动程序（Cb_Openhotkey + Gb_Hotkeyinfo 三格）：
+    // SC 让用户填「文字说明 / 快捷键 / 程序」，部署页顶上画成
+    // 「F1:任务管理器 F2:设备管理器 F3:命令提示符」，按下就用 ShellExecute 拉起程序。
+    struct HotkeySpec
+    {
+        std::string tip;  // Ed_HotkeyNtip：提示文字
+        std::string key;  // Cb_HotkeyNkey：F1..F12（无修饰键）
+        std::string tool; // Ed_HotkeyNTool：要拉起的程序
+    };
+    bool enableHotkeys = false;
+    std::array<HotkeySpec, 3> hotkeys;
+    bool rebootAfterDeploy = false; // Cb_Reboot：部署完成后重启计算机
+    bool rebootSilent = true;       // Rb_Silence=静默重启 / Rb_Show=倒计时重启
+    int rebootSeconds = 10;         // 倒计时秒数（SC「程序将在(N)秒后重启计算机」）
 };
 
 struct SysprepSettings

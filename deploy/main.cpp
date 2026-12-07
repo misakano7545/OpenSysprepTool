@@ -215,6 +215,7 @@ int runPreviewPresentation(int argc, char** argv)
     const char* planDir = nullptr;
     int seconds = 4;
     std::string screenshotPath;
+    int fireHotkey = -1; // 验收用：直接触发第 n 个快捷键槽的动作
 
     for (int i = 1; i < argc; ++i)
     {
@@ -255,6 +256,20 @@ int runPreviewPresentation(int argc, char** argv)
             }
             screenshotPath = argv[++i];
         }
+        else if (arg == "--fire-hotkey")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--fire-hotkey 需要一个下标\n");
+                return 2;
+            }
+            fireHotkey = std::atoi(argv[++i]);
+            if (fireHotkey < 0 || fireHotkey > 2)
+            {
+                std::printf("--fire-hotkey 取值 0..2\n");
+                return 2;
+            }
+        }
         else
         {
             std::printf("unknown option: %s\n\n", arg.c_str());
@@ -292,6 +307,13 @@ int runPreviewPresentation(int argc, char** argv)
         std::printf("图形进度页创建失败\n");
         std::printf("RESULT: FAILED\n");
         return 1;
+    }
+
+    if (fireHotkey >= 0)
+    {
+        // 验收：证明「按下快捷键会真的把程序拉起来」，而不是只注册了个空壳
+        page.fireHotkey(fireHotkey);
+        std::printf("已触发快捷键槽 %d\n", fireHotkey);
     }
 
     // 造一个进度：5 个阶段、每个阶段两个任务，按秒推进
@@ -348,6 +370,10 @@ int runPreviewPresentation(int argc, char** argv)
     );
     // 多图模式会把「按品牌挑子目录」的结果打出来：验收脚本据此确认品牌目录生效
     std::printf("背景品牌：%s\n", page.backgroundBrand().c_str());
+    // 时间栏与快捷键：这两个开关「配了要真的变」，光断言配置里有字段等于没验，
+    // 所以把页面上真拼出来的那一行打出来，验收脚本按它比。
+    std::printf("时间栏：%s\n", page.timeLineText().c_str());
+    std::printf("快捷键：%s\n", page.hotkeySummary().c_str());
     std::printf("RESULT: OK\n");
     return 0;
 }

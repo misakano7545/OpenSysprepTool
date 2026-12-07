@@ -97,6 +97,17 @@ struct Plan
     std::string presentationProgressBarBgImage;
     std::string presentationProgressBarFillImage;
     bool presentationShowElapsed = true;
+    bool presentationShowInstallTimer = false;
+    bool presentationShowSystemTime = false;
+    // 快捷键启动（Cb_Openhotkey + Gb_Hotkeyinfo 三格）
+    struct HotkeySpec
+    {
+        std::string tip;
+        std::string key;
+        std::string tool;
+    };
+    bool presentationEnableHotkeys = false;
+    std::array<HotkeySpec, 3> presentationHotkeys;
     // 部署完成后的重启（SC 的 Cb_Reboot + Rb_Silence/Rb_Show）
     bool rebootAfterDeploy = false;
     bool rebootSilent = true;

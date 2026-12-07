@@ -167,9 +167,13 @@ private:
 
         std::string stats =
             "完成 " + std::to_string(scene.doneTasks) + " / " + std::to_string(scene.totalTasks);
-        if (scene.showElapsed && !scene.elapsed.empty())
+        if (!scene.timeLine.empty())
         {
-            stats += "    已用 " + scene.elapsed;
+            stats += "    " + scene.timeLine;
+        }
+        if (!scene.hotkeyHint.empty())
+        {
+            stats += "    " + scene.hotkeyHint;
         }
         drawTextLeft(dc, rects.stats.left, rects.stats.top, toWideText(stats), RGB(170, 184, 202), mono);
 

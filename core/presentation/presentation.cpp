@@ -389,4 +389,85 @@ bool parseHexColor(const std::string& text, COLORREF& color)
     return true;
 }
 
+std::string composeTimeLine(
+    bool installTimer,
+    bool elapsed,
+    bool systemTime,
+    const std::string& elapsedText,
+    const std::string& clockText
+)
+{
+    std::vector<std::string> parts;
+    // 计时与已用时间共用同一个计数器。两个都开时只留带标签的那条，
+    // 否则屏幕上会出现 "00:42    已用时间 00:42" 这种同一件事印两遍。
+    if (installTimer && !elapsed && !elapsedText.empty())
+    {
+        parts.push_back(elapsedText);
+    }
+    if (elapsed && !elapsedText.empty())
+    {
+        parts.push_back("已用时间 " + elapsedText);
+    }
+    if (systemTime && !clockText.empty())
+    {
+        parts.push_back("系统时间 " + clockText);
+    }
+    std::string out;
+    for (const std::string& part : parts)
+    {
+        if (!out.empty())
+        {
+            out += "    ";
+        }
+        out += part;
+    }
+    return out;
+}
+
+std::string composeHotkeyHint(const std::vector<std::string>& keys, const std::vector<std::string>& tips)
+{
+    std::string out;
+    const std::size_t count = keys.size() < tips.size() ? keys.size() : tips.size();
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (keys[i].empty())
+        {
+            continue;
+        }
+        if (!out.empty())
+        {
+            out += "  ";
+        }
+        out += keys[i] + ":" + (tips[i].empty() ? std::string("未命名程序") : tips[i]);
+    }
+    return out;
+}
+
+int vkFromKeyName(const std::string& key)
+{
+    // SC 的 Cb_Hotkey*key 只有 F1..F12（DFM 的 Items.Strings 就是这 12 项）
+    if (key.size() < 2 || key.size() > 3)
+    {
+        return 0;
+    }
+    if (key[0] != 'F' && key[0] != 'f')
+    {
+        return 0;
+    }
+    int number = 0;
+    for (std::size_t i = 1; i < key.size(); ++i)
+    {
+        if (key[i] < '0' || key[i] > '9')
+        {
+            return 0;
+        }
+        number = number * 10 + (key[i] - '0');
+    }
+    if (number < 1 || number > 12)
+    {
+        return 0;
+    }
+    return VK_F1 + (number - 1);
+}
+
 } // namespace osp::deploy

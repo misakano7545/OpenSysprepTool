@@ -757,12 +757,12 @@
         "Cb_DM1_Timer": {
           "kind": "check",
           "text": "开启安装计时",
-          "binding": "deploy.showElapsed"
+          "binding": "deploy.showInstallTimer"
         }
       }
     },
     "MlSkinTabSheet2": {
-      "note": "模块2设置：多彩进度条模块的进度条样式（SC 的 Gb_DM3_Pbset：Pbtype_* 三项 + 自定义样式的两张图）",
+      "note": "模块2设置：进度条样式（Gb_DM3_Pbset）+ 基本设置（Gb_DM3_Basic：字体颜色、快捷键启动程序三格、已用时间/系统时间）",
       "controls": {
         "Gb_DM3_Pbset": {
           "kind": "group",
@@ -813,6 +813,166 @@
           "kind": "group",
           "text": "基本设置"
         },
+        "Lab_FontColourSet": {
+          "kind": "label",
+          "text": "字体颜色设置:"
+        },
+        "Ed_FontColourSet": {
+          "kind": "edit",
+          "binding": "deploy.style.colorBar.fontColor"
+        },
+        "Btn_FontColourSet": {
+          "kind": "button",
+          "text": "取色(&E)",
+          "binding": "deploy.style.colorBar.fontColor",
+          "role": "color"
+        },
+        "Cb_Openhotkey": {
+          "kind": "check",
+          "text": "开启快捷键启动程序功能",
+          "binding": "deploy.enableHotkeys"
+        },
+        "Gb_Hotkeyinfo": {
+          "kind": "group",
+          "text": ""
+        },
+        "Lab_Hotkey1tip": {
+          "kind": "label",
+          "text": "文字说明:"
+        },
+        "Ed_Hotkey1tip": {
+          "kind": "edit",
+          "binding": "deploy.hotkey.1.tip"
+        },
+        "Lab_Hotkey2tip": {
+          "kind": "label",
+          "text": "文字说明:"
+        },
+        "Ed_Hotkey2tip": {
+          "kind": "edit",
+          "binding": "deploy.hotkey.2.tip"
+        },
+        "Lab_Hotkey3tip": {
+          "kind": "label",
+          "text": "文字说明:"
+        },
+        "Ed_Hotkey3tip": {
+          "kind": "edit",
+          "binding": "deploy.hotkey.3.tip"
+        },
+        "Lab_Hotkey1key": {
+          "kind": "label",
+          "text": "快捷键:"
+        },
+        "Cb_Hotkey1key": {
+          "kind": "combo",
+          "binding": "deploy.hotkey.1.key",
+          "items": [
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12"
+          ]
+        },
+        "Lab_Hotkey2key": {
+          "kind": "label",
+          "text": "快捷键:"
+        },
+        "Cb_Hotkey2key": {
+          "kind": "combo",
+          "binding": "deploy.hotkey.2.key",
+          "items": [
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12"
+          ]
+        },
+        "Lab_Hotkey3key": {
+          "kind": "label",
+          "text": "快捷键:"
+        },
+        "Cb_Hotkey3key": {
+          "kind": "combo",
+          "binding": "deploy.hotkey.3.key",
+          "items": [
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12"
+          ]
+        },
+        "Lab_Hotkey1Tooltip": {
+          "kind": "label",
+          "text": "程序:"
+        },
+        "Ed_Hotkey1Tool": {
+          "kind": "edit",
+          "binding": "deploy.hotkey.1.tool"
+        },
+        "Btn_Hotkey1Tool": {
+          "kind": "button",
+          "text": "浏览(&K)",
+          "binding": "deploy.hotkey.1.tool",
+          "role": "browse"
+        },
+        "Lab_Hotkey2Tooltip": {
+          "kind": "label",
+          "text": "程序:"
+        },
+        "Ed_Hotkey2Tool": {
+          "kind": "edit",
+          "binding": "deploy.hotkey.2.tool"
+        },
+        "Btn_Hotkey2Tool": {
+          "kind": "button",
+          "text": "浏览(&K)",
+          "binding": "deploy.hotkey.2.tool",
+          "role": "browse"
+        },
+        "Lab_Hotkey3Tooltip": {
+          "kind": "label",
+          "text": "程序:"
+        },
+        "Ed_Hotkey3Tool": {
+          "kind": "edit",
+          "binding": "deploy.hotkey.3.tool"
+        },
+        "Btn_Hotkey3Tool": {
+          "kind": "button",
+          "text": "浏览(&K)",
+          "binding": "deploy.hotkey.3.tool",
+          "role": "browse"
+        },
+        "Cb_DM2systime": {
+          "kind": "check",
+          "text": "显示系统当前时间",
+          "binding": "deploy.showSystemTime"
+        },
         "Cb_DM2usetime": {
           "kind": "check",
           "text": "开启安装已用时间",
@@ -861,7 +1021,6 @@
     "Pan_DM1_ProBarColor": "同上，随色块预览一起去掉",
     "Pan_DM1_ProBarHotColor": "同上，随色块预览一起去掉",
     "ProBar_Demo": "进度条预览条：SC 的 TAeroColorProgressBar 现场画一条样例。部署页本身能看真效果（--preview-presentation），这里再画一条只是重复",
-    "Pb_Demo": "同上",
-    "Cb_DM2systime": "「显示系统当前时间」：部署页目前只画已用时间（elapsed），系统时间那一格还没画。绑定上去就是「存了不生效」，所以先不建这个勾选框；等部署页真的画出时钟再加"
+    "Pb_Demo": "同上"
   }
 }

@@ -692,6 +692,15 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
     plan.presentation.progressBarBgImage = deploy.progressBarBgImage;
     plan.presentation.progressBarFillImage = deploy.progressBarFillImage;
     plan.presentation.showElapsed = deploy.showElapsed;
+    plan.presentation.showInstallTimer = deploy.showInstallTimer;
+    plan.presentation.showSystemTime = deploy.showSystemTime;
+    plan.presentation.enableHotkeys = deploy.enableHotkeys;
+    for (std::size_t i = 0; i < deploy.hotkeys.size(); ++i)
+    {
+        plan.presentation.hotkeys[i].tip = deploy.hotkeys[i].tip;
+        plan.presentation.hotkeys[i].key = deploy.hotkeys[i].key;
+        plan.presentation.hotkeys[i].tool = deploy.hotkeys[i].tool;
+    }
     plan.presentation.rebootAfterDeploy = deploy.rebootAfterDeploy;
     plan.presentation.rebootSilent = deploy.rebootSilent;
     plan.presentation.rebootSeconds = deploy.rebootSeconds;
@@ -942,6 +951,21 @@ std::string toJson(const PlanResult& plan)
     presentation["resolutionY"] = plan.presentation.resolutionY;
     presentation["fontColor"] = plan.presentation.fontColor;
     presentation["showElapsed"] = plan.presentation.showElapsed;
+    presentation["showInstallTimer"] = plan.presentation.showInstallTimer;
+    presentation["showSystemTime"] = plan.presentation.showSystemTime;
+    presentation["enableHotkeys"] = plan.presentation.enableHotkeys;
+    {
+        json hotkeys = json::array();
+        for (const auto& hk : plan.presentation.hotkeys)
+        {
+            json item;
+            item["tip"] = hk.tip;
+            item["key"] = hk.key;
+            item["tool"] = hk.tool;
+            hotkeys.push_back(item);
+        }
+        presentation["hotkeys"] = hotkeys;
+    }
     presentation["rebootAfterDeploy"] = plan.presentation.rebootAfterDeploy;
     presentation["rebootSilent"] = plan.presentation.rebootSilent;
     presentation["rebootSeconds"] = plan.presentation.rebootSeconds;

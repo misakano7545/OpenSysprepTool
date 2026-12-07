@@ -459,6 +459,57 @@ BindResult readBinding(const std::string& path, const config::Config& cfg, std::
         flag = cfg.deploy.showElapsed;
         return BindResult::Ok;
     }
+    if (path == "deploy.showInstallTimer")
+    {
+        out = std::string();
+        flag = cfg.deploy.showInstallTimer;
+        return BindResult::Ok;
+    }
+    if (path == "deploy.showSystemTime")
+    {
+        out = std::string();
+        flag = cfg.deploy.showSystemTime;
+        return BindResult::Ok;
+    }
+    if (path == "deploy.enableHotkeys")
+    {
+        out = std::string();
+        flag = cfg.deploy.enableHotkeys;
+        return BindResult::Ok;
+    }
+    // 快捷键三格：deploy.hotkey.<1..3>.<tip|key|tool>
+    if (path.rfind("deploy.hotkey.", 0) == 0)
+    {
+        const std::string rest = path.substr(std::string("deploy.hotkey.").size());
+        if (rest.size() < 5 || rest[1] != '.')
+        {
+            return BindResult::Unknown;
+        }
+        const int slot = rest[0] - '1';
+        if (slot < 0 || slot > 2)
+        {
+            return BindResult::Unknown;
+        }
+        const std::string field = rest.substr(2);
+        const config::DeploySettings::HotkeySpec& hotkey = cfg.deploy.hotkeys[static_cast<std::size_t>(slot)];
+        if (field == "tip")
+        {
+            out = hotkey.tip;
+        }
+        else if (field == "key")
+        {
+            out = hotkey.key;
+        }
+        else if (field == "tool")
+        {
+            out = hotkey.tool;
+        }
+        else
+        {
+            return BindResult::Unknown;
+        }
+        return BindResult::Ok;
+    }
     return BindResult::Unknown;
 }
 
@@ -739,6 +790,62 @@ writeBinding(const std::string& path, const std::string& text, bool flag, bool h
         if (hasFlag)
         {
             cfg.deploy.showElapsed = flag;
+        }
+        return BindResult::Ok;
+    }
+    if (path == "deploy.showInstallTimer")
+    {
+        if (hasFlag)
+        {
+            cfg.deploy.showInstallTimer = flag;
+        }
+        return BindResult::Ok;
+    }
+    if (path == "deploy.showSystemTime")
+    {
+        if (hasFlag)
+        {
+            cfg.deploy.showSystemTime = flag;
+        }
+        return BindResult::Ok;
+    }
+    if (path == "deploy.enableHotkeys")
+    {
+        if (hasFlag)
+        {
+            cfg.deploy.enableHotkeys = flag;
+        }
+        return BindResult::Ok;
+    }
+    if (path.rfind("deploy.hotkey.", 0) == 0)
+    {
+        const std::string rest = path.substr(std::string("deploy.hotkey.").size());
+        if (rest.size() < 5 || rest[1] != '.')
+        {
+            return BindResult::Unknown;
+        }
+        const int slot = rest[0] - '1';
+        if (slot < 0 || slot > 2)
+        {
+            return BindResult::Unknown;
+        }
+        const std::string field = rest.substr(2);
+        config::DeploySettings::HotkeySpec& hotkey = cfg.deploy.hotkeys[static_cast<std::size_t>(slot)];
+        if (field == "tip")
+        {
+            hotkey.tip = text;
+        }
+        else if (field == "key")
+        {
+            hotkey.key = text;
+        }
+        else if (field == "tool")
+        {
+            hotkey.tool = text;
+        }
+        else
+        {
+            return BindResult::Unknown;
         }
         return BindResult::Ok;
     }
@@ -1191,6 +1298,66 @@ void refreshPagefileStatus(DialogState& state)
     }
 }
 
+// 「开启快捷键启动程序功能」勾选框控制 Gb_Hotkeyinfo 那一组能否编辑。
+// SC 的 Cb_OpenhotkeyClick 就是干这个的：不勾的时候三格是灰的。
+// 用名字前缀判断，避免再维护一份控件清单。
+bool isHotkeyGroupControl(const std::string& id)
+{
+    static const char* const kPrefixes[] = {
+        "Gb_Hotkeyinfo", "Lab_Hotkey", "Ed_Hotkey", "Cb_Hotkey", "Btn_Hotkey"
+    };
+    for (const char* prefix : kPrefixes)
+    {
+        if (id.rfind(prefix, 0) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void updateHotkeyEnablement(DialogState& state, int tab)
+{
+    if (tab < 0 || tab >= kTabCount || state.cfg == nullptr)
+    {
+        return;
+    }
+    const TabSpec* tabSpec = kTabs[tab];
+    if (tabSpec == nullptr || tabSpec->controls == nullptr)
+    {
+        return;
+    }
+    TabPageState& page = state.pages[static_cast<std::size_t>(tab)];
+    bool enabled = state.cfg->deploy.enableHotkeys;
+    // 以界面上那个勾选框的实时状态为准：勾了还没保存时，编辑框也该是能填的
+    for (int i = 0; i < tabSpec->controlCount; ++i)
+    {
+        const ControlSpec& spec = tabSpec->controls[i];
+        if (spec.binding != nullptr && std::string(spec.binding) == "deploy.enableHotkeys")
+        {
+            HWND box = page.controls[static_cast<std::size_t>(i)];
+            if (box != nullptr)
+            {
+                enabled = ::SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            }
+            break;
+        }
+    }
+    for (int i = 0; i < tabSpec->controlCount; ++i)
+    {
+        const ControlSpec& spec = tabSpec->controls[i];
+        if (!isHotkeyGroupControl(spec.id))
+        {
+            continue;
+        }
+        HWND handle = page.controls[static_cast<std::size_t>(i)];
+        if (handle != nullptr)
+        {
+            ::EnableWindow(handle, enabled ? TRUE : FALSE);
+        }
+    }
+}
+
 void loadTabInto(DialogState& state, int tab)
 {
     if (tab < 0 || tab >= kTabCount || state.cfg == nullptr)
@@ -1276,6 +1443,7 @@ void loadTabInto(DialogState& state, int tab)
             }
         }
     }
+    updateHotkeyEnablement(state, tab);
     page.dirty = false;
     page.loaded = true;
 }
@@ -1703,6 +1871,10 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
             page.dirty = true;
             refreshPagefileStatus(*state);
             return 0;
+        }
+        if (spec->binding != nullptr && std::string(spec->binding) == "deploy.enableHotkeys")
+        {
+            updateHotkeyEnablement(*state, state->current);
         }
         const std::string action = spec->action == nullptr ? std::string() : spec->action;
         if (action == "close")
@@ -2599,6 +2771,146 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         detail = "劫持/品牌开关没写回：mode=" + cfg.deploy.hijackMode;
         ::DestroyWindow(dialog);
         return false;
+    }
+
+    // 模块2设置页：快捷键启动三格（SC 的 Gb_Hotkeyinfo）+ 已用时间/系统时间。
+    // 这里验四件事：控件真的建出来了、勾选框能开关整组、三个槽分别落到自己的位置、
+    // 存的键就是 F1..F12 字面量（部署端按这个字符串反查 VK）。
+    {
+        const int sheet2 = tmffunTabIndex("MlSkinTabSheet2");
+        if (sheet2 < 0)
+        {
+            detail = "找不到模块2设置页";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        showTab(state, sheet2);
+        state.current = sheet2;
+        HWND openHotkey = findControl(state, "Cb_Openhotkey");
+        HWND hotkeyGroup = findControl(state, "Gb_Hotkeyinfo");
+        HWND hotkey1Key = findControl(state, "Cb_Hotkey1key");
+        HWND hotkey2Tip = findControl(state, "Ed_Hotkey2tip");
+        HWND hotkey3Tool = findControl(state, "Ed_Hotkey3Tool");
+        if (openHotkey == nullptr || hotkeyGroup == nullptr || hotkey1Key == nullptr ||
+            hotkey2Tip == nullptr || hotkey3Tool == nullptr)
+        {
+            detail = "模块2设置页的快捷键控件没建全";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 不勾的时候三格是灰的（SC 的 Cb_OpenhotkeyClick 干的就是这个）
+        ::SendMessageW(openHotkey, BM_SETCHECK, BST_UNCHECKED, 0);
+        updateHotkeyEnablement(state, sheet2);
+        if (::IsWindowEnabled(hotkey1Key) != FALSE)
+        {
+            detail = "没勾「开启快捷键启动程序功能」时快捷键下拉仍是可用的";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        ::SendMessageW(openHotkey, BM_SETCHECK, BST_CHECKED, 0);
+        updateHotkeyEnablement(state, sheet2);
+        if (::IsWindowEnabled(hotkey1Key) == FALSE || ::IsWindowEnabled(hotkey2Tip) == FALSE)
+        {
+            detail = "勾上之后快捷键三格还是灰的";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 下拉里必须真是 F1..F12 这 12 项
+        if (::SendMessageW(hotkey1Key, CB_GETCOUNT, 0, 0) != 12)
+        {
+            detail = "快捷键下拉不是 12 项";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        const LRESULT foundF12 = ::SendMessageW(
+            hotkey1Key, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"F12")
+        );
+        if (foundF12 < 0)
+        {
+            detail = "快捷键下拉里找不到 F12";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 三个槽各填一份，保存后必须分别落到 hotkeys[0..2]
+        ::SendMessageW(hotkey1Key, CB_SETCURSEL, static_cast<WPARAM>(foundF12), 0);
+        if (HWND tip1 = findControl(state, "Ed_Hotkey1tip"); tip1 != nullptr)
+        {
+            ::SetWindowTextW(tip1, L"任务管理器");
+        }
+        if (HWND tool1 = findControl(state, "Ed_Hotkey1Tool"); tool1 != nullptr)
+        {
+            ::SetWindowTextW(tool1, L"C:\\Windows\\System32\\taskmgr.exe");
+        }
+        ::SetWindowTextW(hotkey2Tip, L"设备管理器");
+        if (HWND key2 = findControl(state, "Cb_Hotkey2key"); key2 != nullptr)
+        {
+            const LRESULT foundF2 = ::SendMessageW(
+                key2, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"F2")
+            );
+            if (foundF2 >= 0)
+            {
+                ::SendMessageW(key2, CB_SETCURSEL, static_cast<WPARAM>(foundF2), 0);
+            }
+        }
+        if (HWND tool2 = findControl(state, "Ed_Hotkey2Tool"); tool2 != nullptr)
+        {
+            ::SetWindowTextW(tool2, L"C:\\Windows\\System32\\devmgmt.msc");
+        }
+        ::SetWindowTextW(hotkey3Tool, L"C:\\Windows\\System32\\cmd.exe");
+        if (HWND systime = findControl(state, "Cb_DM2systime"); systime != nullptr)
+        {
+            ::SendMessageW(systime, BM_SETCHECK, BST_CHECKED, 0);
+        }
+        if (!saveTab(state, sheet2, error))
+        {
+            detail = "保存模块2设置页失败：" + error;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (!cfg.deploy.enableHotkeys)
+        {
+            detail = "「开启快捷键启动程序功能」没写回";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (cfg.deploy.hotkeys[0].key != "F12" || cfg.deploy.hotkeys[0].tip != "任务管理器")
+        {
+            detail = "第 1 格存成了 " + cfg.deploy.hotkeys[0].key + "/" + cfg.deploy.hotkeys[0].tip;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (cfg.deploy.hotkeys[1].key != "F2" ||
+            cfg.deploy.hotkeys[1].tool.find("devmgmt.msc") == std::string::npos)
+        {
+            detail = "第 2 格存成了 " + cfg.deploy.hotkeys[1].key + "/" + cfg.deploy.hotkeys[1].tool;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (cfg.deploy.hotkeys[2].tool.find("cmd.exe") == std::string::npos)
+        {
+            detail = "第 3 格的程序没写回：" + cfg.deploy.hotkeys[2].tool;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (!cfg.deploy.showSystemTime)
+        {
+            detail = "「显示系统当前时间」没写回";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 切走再切回来，控件要按配置重新勾上（不是只在第一次装载时对）
+        showTab(state, documents);
+        showTab(state, sheet2);
+        state.current = sheet2;
+        if (HWND reopened = findControl(state, "Cb_Openhotkey"); reopened != nullptr)
+        {
+            if (::SendMessageW(reopened, BM_GETCHECK, 0, 0) != BST_CHECKED)
+            {
+                detail = "切页签回来「开启快捷键启动程序功能」的勾丢了";
+                ::DestroyWindow(dialog);
+                return false;
+            }
+        }
     }
 
     detail = "客户区 " + std::to_string(width) + "x" + std::to_string(height) + "，" +

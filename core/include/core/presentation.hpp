@@ -23,6 +23,28 @@ namespace osp::deploy {
 
 // 进度条「自定义样式」的两张图（SC 的 Ed_PbtypeDiybg / Ed_PbtypeDiypro）。
 // 和背景图一样用接口而不是 HBITMAP：页面用 GDI+ 解码 PNG/JPG，模块只负责「铺到哪」。
+// 部署页时间栏文本（SC 的 Lab_Time_Text）。
+//   安装计时（Cb_DM1_Timer）→ 裸 mm:ss，SC 的模块1页就是这么显示的；
+//   已用时间（Cb_DM2usetime）→ "已用时间 mm:ss"；
+//   系统时间（Cb_DM2systime）→ "系统时间 hh:mm:ss"。
+// 计时和已用时间是同一个计数器（SC 两个模块各画一遍，我们只有一页），
+// 两个都开时不重复印同一个数字：留下带标签的那条。
+std::string composeTimeLine(
+    bool installTimer,
+    bool elapsed,
+    bool systemTime,
+    const std::string& elapsedText,
+    const std::string& clockText
+);
+
+// 快捷键提示行（SC 的 Lab_HotKeyinfo）："F1:任务管理器  F2:设备管理器  F3:命令提示符"。
+// 空槽跳过；key 与 tip 都空时整行返回空串。
+std::string composeHotkeyHint(const std::vector<std::string>& keys, const std::vector<std::string>& tips);
+
+// "F1".."F12" → VK_F1..VK_F12；认不出返回 0（不注册）。
+// SC 的 Cb_Hotkey*key 是 csDropDownList，选项就是 F1..F12，没有修饰键。
+int vkFromKeyName(const std::string& key);
+
 class BarImageSource
 {
 public:
@@ -53,6 +75,12 @@ struct Scene
 
     std::string elapsed; // 已用时间，如 "00:42"
     bool showElapsed = true;
+    // 部署页右上角的时间栏（SC 的 Lab_Time_Text）整行文本。
+    // 由 composeTimeLine() 按三个开关拼好，模块只负责画 —— 四个模块各拼一遍
+    // 迟早会拼出四种样子。
+    std::string timeLine;
+    // 快捷键提示（SC 的 Lab_HotKeyinfo）："F1:任务管理器  F2:设备管理器"
+    std::string hotkeyHint;
 
     // 页面已经铺过背景图（ScDeployBG 的位置）。模块必须据此**跳过**自己的
     // 全屏实底，否则背景永远被盖住 —— 这正是拆模块前的老问题。

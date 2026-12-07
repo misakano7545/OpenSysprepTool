@@ -52,6 +52,12 @@ config::Config sampleConfig()
     cfg.deploy.stageTitleAfter = "部署完成";
     cfg.deploy.stageTextAfter = "即将进入系统";
     cfg.deploy.showElapsed = false;
+    cfg.deploy.showInstallTimer = true;
+    cfg.deploy.showSystemTime = true;
+    cfg.deploy.enableHotkeys = true;
+    cfg.deploy.hotkeys[0] = {"任务管理器", "F1", "C:\\Windows\\System32\\taskmgr.exe"};
+    cfg.deploy.hotkeys[1] = {"设备管理器", "F2", "C:\\Windows\\System32\\devmgmt.msc"};
+    cfg.deploy.hotkeys[2] = {"命令提示符", "F3", "C:\\Windows\\System32\\cmd.exe"};
     cfg.deploy.rebootAfterDeploy = true;
     cfg.deploy.rebootSilent = false;
     cfg.deploy.rebootSeconds = 15;
@@ -77,6 +83,11 @@ TEST_CASE("deploy: 三段文案只收用户填过的，且按 before/during/afte
     CHECK(built.presentation.stages[1].text == "即将进入系统");
 
     CHECK_FALSE(built.presentation.showElapsed);
+    CHECK(built.presentation.showInstallTimer);
+    CHECK(built.presentation.showSystemTime);
+    CHECK(built.presentation.enableHotkeys);
+    CHECK(built.presentation.hotkeys[0].key == "F1");
+    CHECK(built.presentation.hotkeys[0].tip == "任务管理器");
     CHECK(built.presentation.rebootAfterDeploy);
     CHECK_FALSE(built.presentation.rebootSilent);
     CHECK(built.presentation.rebootSeconds == 15);
@@ -90,6 +101,13 @@ TEST_CASE("deploy: 三段文案只收用户填过的，且按 before/during/afte
     CHECK(loaded.presentationStages[0].id == "before");
     CHECK(loaded.presentationStages[1].title == "部署完成");
     CHECK_FALSE(loaded.presentationShowElapsed);
+    CHECK(loaded.presentationShowInstallTimer);
+    CHECK(loaded.presentationShowSystemTime);
+    CHECK(loaded.presentationEnableHotkeys);
+    // 三个槽一个不落：读回时按数组顺序还原，空槽也不会让后面的槽前移
+    CHECK(loaded.presentationHotkeys[1].key == "F2");
+    CHECK(loaded.presentationHotkeys[1].tip == "设备管理器");
+    CHECK(loaded.presentationHotkeys[2].tool.find("cmd.exe") != std::string::npos);
     CHECK(loaded.rebootAfterDeploy);
     CHECK_FALSE(loaded.rebootSilent);
     CHECK(loaded.rebootSeconds == 15);
@@ -133,6 +151,10 @@ TEST_CASE("deploy: dry-run 报告把分辨率、计时、重启策略与三段�
     const std::string report = deploy::dryRunReport(plan);
     CHECK(report.find("部署分辨率：1024x768") != std::string::npos);
     CHECK(report.find("已用时间显示：关") != std::string::npos);
+    CHECK(report.find("安装计时显示：开") != std::string::npos);
+    CHECK(report.find("系统时间显示：开") != std::string::npos);
+    // 快捷键那行要把「哪个键 → 哪个程序」写出来，否则报告看不出它真会注册
+    CHECK(report.find("快捷键启动：开（F1→任务管理器、F2→设备管理器、F3→命令提示符）") != std::string::npos);
     CHECK(report.find("倒计时重启（15 秒，可取消）") != std::string::npos);
     CHECK(report.find("正在准备部署") != std::string::npos);
     CHECK(report.find("部署完成") != std::string::npos);

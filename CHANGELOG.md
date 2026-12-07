@@ -7,6 +7,28 @@
 
 ### Added
 
+- **模块附加开关：安装计时 / 已用时间 / 系统时间 / 快捷键启动（SC 的 `Cb_DM1_Timer` /
+  `Cb_DM2usetime` / `Cb_DM2systime` / `Cb_Openhotkey`）**：上一轮标 ⬜ 的理由是「部署页还没画时钟」，
+  那句在模块拆开之后就过期了。反汇编 `ScProcessBar`（`FUNP.exe`）与 `Scpicm`（`PUBCF.exe`）后确认：
+
+  - 三个时间开关是**三个互不相干的键**（`InstallTimer` / `OpenUseTime` / `OpenSysTime`），
+    两个组件各有一个 `Lab_Time_Text` + `Timer_Timing`，计数逻辑是「秒++，过 59 进位到分」
+  - `Cb_DM1_Timer` 显示**裸 `mm:ss`**（模块1页本来就没有前缀），`Cb_DM2usetime` 带 `已用时间`，
+    `Cb_DM2systime` 带 `系统时间` + `TimeToStr(Now)`；两个都开时 SC 把它们拼在同一行
+  - `Cb_Openhotkey` 后面是 `Gb_Hotkeyinfo` 三格（文字说明 / 快捷键 / 程序），
+    快捷键下拉就是 **F1..F12、无修饰键**，部署页顶上画成 `F1:任务管理器 F2:设备管理器 F3:命令提示符`
+  - 配置 `deploy.showInstallTimer` / `showSystemTime` / `enableHotkeys` + `hotkeys[3]{tip,key,tool}`，
+    一路带到 `runplan.json` 的 `presentation.*` 与部署端 `Plan`
+  - 页面：`composeTimeLine()` 一处拼文本（四个模块只负责画）；`Scene.timeLine` / `Scene.hotkeyHint`
+    并进底部状态行；快捷键 `RegisterHotKey(…, 0, VK_F1..F12)` → `WM_HOTKEY` → `ShellExecuteW`
+    （设备管理器是 `.msc`，`CreateProcess` 拉不起来）
+  - 界面：模块2页补齐 39 个控件（快捷键三格 + 已用/系统时间 + 模块2的字体颜色），
+    不勾「开启快捷键启动程序功能」时整组是灰的（SC 的 `Cb_OpenhotkeyClick` 就是这个）
+  - 新增 `tools/verify_time_and_hotkeys.py`（已进 CI）：比像素证明时间栏真的画出来，
+    并且用 `--fire-hotkey` 真触发一次，确认被拉起的程序**真的跑起来了**（标记文件出现）
+  - 裸 F 键是全系统独占的，被占用时 `RegisterHotKey` 会失败 —— 不硬抢，也不静默：
+    状态行写「F1 未注册（已被其他程序占用）」，预览输出把每格结论打出来
+
 - **四套模块各自的配色与文字设置（SC 的 `Gb_DM1_Fontset` / `Gb_DM1_Probarset` / `Text1~4_DM1_*` /
   `Pbtype_*` / `Pictype*`）**：以前整页标着「不做」，理由是「部署端是命令行没有外壳」——
   那句话在四个呈现模块真拆开之后就过期了。现在每套模块可以有自己的一组颜色与四段文案：
