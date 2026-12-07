@@ -47,7 +47,11 @@ def check(name, ok, detail=""):
 
 
 def run(args, timeout=180):
-    proc = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout)
+    # osptd 往 stdout 写的是 UTF-8 字节；CI 的 runner 区域设置是 cp1252，
+    # 用 text=True 会按本地编码解码，中文全变乱码 —— 这里显式指定 UTF-8。
+    proc = subprocess.run(
+        args, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout
+    )
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
