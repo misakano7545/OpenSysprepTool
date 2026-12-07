@@ -90,8 +90,8 @@ def full_config() -> dict:
     return {
         "schemaVersion": 1,
         "systemInfo": {
-            "registeredName": "OpenSysprep",
-            "registeredOrg": "misakano7545",
+            "registeredName": "示例公司",
+            "registeredOrg": "示例单位",
             "serialNumber": "00000-00000-00000-00000",
             "computerName": "PC-",
             "computerNameMode": "prefixRandom",
@@ -149,6 +149,18 @@ def full_config() -> dict:
             "afterAction": "reboot",
             "perServerLicensing": True,
             "maxConnections": 5,
+        },
+        "oem": {
+            "manufacturer": "示例厂商",
+            "model": "示例型号",
+            "supportPhone": "400-000-0000",
+            "ieTitle": "示例定制浏览器",
+            "ieBottom": "示例内网",
+            "menuName": "示例技术支持",
+            "menuTip": "点这里找我们",
+            "menuRightClick": "示例说明",
+            "menuAction": "https://example.invalid/help",
+            "menuIcon": "C:\\src\\brand.ico",
         },
     }
 
@@ -224,6 +236,44 @@ def main() -> int:
         check(f"动作存在: {expected}", expected in ids)
 
     check("动作总数与 actionCount 一致", plan.get("actionCount") == len(actions), f"{plan.get('actionCount')} vs {len(actions)}")
+    # ------------------------------------------------------------ OEM 页（注册姓名/单位、IE 标题与底部、开始菜单）
+    # 依据 Scpt 的 OEM 页加载函数：这些值就是从下列键读回来的，所以写入位置必须相同。
+    by_id = {item.get("id"): item for item in actions}
+    check("OEM 注册姓名写 HKLM 的 RegisteredOwner",
+          by_id.get("oem.registeredName", {}).get("valueName") == "RegisteredOwner" and
+          "Windows NT" in str(by_id.get("oem.registeredName", {}).get("key", "")),
+          str(by_id.get("oem.registeredName")))
+    check("OEM 注册单位写 RegisteredOrganization",
+          by_id.get("oem.registeredUnit", {}).get("valueName") == "RegisteredOrganization",
+          str(by_id.get("oem.registeredUnit")))
+    check("IE 标题栏写 IE\\Main 的 Window Title",
+          by_id.get("oem.ieTitle", {}).get("valueName") == "Window Title" and
+          "Internet Explorer" in str(by_id.get("oem.ieTitle", {}).get("key", "")),
+          str(by_id.get("oem.ieTitle")))
+    check("IE 底部写 Zones\\3 的 DisplayName",
+          by_id.get("oem.ieBottom", {}).get("valueName") == "DisplayName" and
+          "Zones\\3" in str(by_id.get("oem.ieBottom", {}).get("key", "")),
+          str(by_id.get("oem.ieBottom")))
+    check("开始菜单项名称写在 CLSID 默认值上",
+          by_id.get("oem.menuName", {}).get("valueName") == "" and
+          "2559a1f6" in str(by_id.get("oem.menuName", {}).get("key", "")),
+          str(by_id.get("oem.menuName")))
+    check("开始菜单项说明写 InfoTip",
+          by_id.get("oem.menuTip", {}).get("valueName") == "InfoTip",
+          str(by_id.get("oem.menuTip")))
+    check("开始菜单项动作写 InitPropertyBag 的 Command",
+          by_id.get("oem.menuAction", {}).get("valueName") == "Command" and
+          "InitPropertyBag" in str(by_id.get("oem.menuAction", {}).get("key", "")),
+          str(by_id.get("oem.menuAction")))
+    check("开始菜单项右键说明写 Param1",
+          by_id.get("oem.menuRightClick", {}).get("valueName") == "Param1",
+          str(by_id.get("oem.menuRightClick")))
+    check("菜单图标铺成两个文件",
+          "oem.menuIcon.OemLink.ico" in by_id and "oem.menuIcon.OemLinkIcon.ico" in by_id,
+          str([k for k in by_id if k.startswith("oem.menuIcon")]))
+    check("DefaultIcon 用 %SystemRoot% 而不是编死盘符",
+          by_id.get("oem.menuIcon", {}).get("value") == "%SystemRoot%\\system32\\OemLink.ico",
+          str(by_id.get("oem.menuIcon")))
 
     pagefile = next((item for item in actions if item.get("id") == "optimization.pageFileTarget"), None)
     # SC 写两条：系统盘 2 MB 存根 + 目标盘条目（多字符串用 | 连接）

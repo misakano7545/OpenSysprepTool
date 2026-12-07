@@ -1462,6 +1462,16 @@ public:
                     skin::attachPaint(handle, skin::PaintRole::Radio);
                     break;
                 }
+                case FieldKind::Memo: {
+                    // 只读多行：OEM 页的「技术支持信息」就是把要写进 oeminfo.ini 的
+                    // 那几行原样摆出来给人看，编辑它没有意义（真正改的是上面几个字段）。
+                    CEdit edit;
+                    const DWORD style = WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_MULTILINE |
+                        ES_READONLY | ES_AUTOVSCROLL;
+                    edit.Create(m_hWnd, rcDefault, toWide(field.value).c_str(), style, 0, controlId);
+                    handle = edit.m_hWnd;
+                    break;
+                }
                 case FieldKind::Edit:
                 case FieldKind::Number: {
                     CEdit edit;

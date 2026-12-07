@@ -928,3 +928,127 @@ TEST_CASE("prepare: 默认用户 hive 路径可覆盖")
     REQUIRE(docs != nullptr);
     CHECK(docs->hiveFile == "T:\\copy\\ntuser.dat");
 }
+
+TEST_CASE("prepare: OEM 页的注册姓名/单位、IE 标题与底部落到实测位置")
+{
+    // 依据 Scpt 的 OEM 页加载函数（0x8e2d00–0x8e3120）：这些值就是从那几个键读回来的，
+    // 所以写入位置必须是同一批键。
+    osp::config::Config cfg;
+    cfg.systemInfo.registeredName = "示例公司";
+    cfg.systemInfo.registeredOrg = "示例单位";
+    cfg.oem.ieTitle = "示例定制浏览器";
+    cfg.oem.ieBottom = "示例内网";
+    // 默认用户 hive：造一个真文件，否则那两条 HiveSet 会被跳过（这是有意的降级）
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "osp-prepare-oem";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path hive = dir / "NTUSER.DAT";
+    {
+        std::ofstream out(hive, std::ios::binary);
+        out << "hive";
+    }
+    cfg.optimization.defaultUserHive = hive.string();
+
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, testOptions());
+    REQUIRE(plan.ok);
+
+    const osp::prepare::Action* name = findAction(plan, "oem.registeredName");
+    REQUIRE(name != nullptr);
+    CHECK(name->kind == osp::prepare::ActionKind::RegistrySet);
+    CHECK(name->hive == "HKLM");
+    CHECK(name->key == "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    CHECK(name->valueName == "RegisteredOwner");
+    CHECK(name->text == "示例公司");
+
+    const osp::prepare::Action* unit = findAction(plan, "oem.registeredUnit");
+    REQUIRE(unit != nullptr);
+    CHECK(unit->valueName == "RegisteredOrganization");
+    CHECK(unit->text == "示例单位");
+
+    // IE 标题栏：默认用户 hive 的 IE\\Main\\Window Title（不是主页）
+    const osp::prepare::Action* title = findAction(plan, "oem.ieTitle");
+    REQUIRE(title != nullptr);
+    CHECK(title->kind == osp::prepare::ActionKind::HiveSet);
+    CHECK(title->key == "Software\\Microsoft\\Internet Explorer\\Main");
+    CHECK(title->valueName == "Window Title");
+    CHECK(title->text == "示例定制浏览器");
+
+    // IE 底部：Zones\\3 的 DisplayName —— IE 状态栏右下角那个区域名
+    const osp::prepare::Action* bottom = findAction(plan, "oem.ieBottom");
+    REQUIRE(bottom != nullptr);
+    CHECK(bottom->kind == osp::prepare::ActionKind::HiveSet);
+    CHECK(bottom->key == "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Zones\\3");
+    CHECK(bottom->valueName == "DisplayName");
+    CHECK(bottom->text == "示例内网");
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("prepare: 开始菜单五项各落到 CLSID 对应位置，图标落成文件")
+{
+    osp::config::Config cfg;
+    cfg.oem.menuName = "示例技术支持";
+    cfg.oem.menuTip = "点这里找我们";
+    cfg.oem.menuRightClick = "示例说明";
+    cfg.oem.menuAction = "https://example.invalid/help";
+    cfg.oem.menuIcon = "C:\\src\\brand.ico";
+
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, testOptions());
+    REQUIRE(plan.ok);
+    const std::string clsid = "SOFTWARE\\Classes\\CLSID\\{2559a1f6-21d7-11d4-bdaf-00c04f60b9f0}";
+
+    const osp::prepare::Action* name = findAction(plan, "oem.menuName");
+    REQUIRE(name != nullptr);
+    CHECK(name->key == clsid);
+    CHECK(name->valueName.empty()); // 默认值就是菜单上显示的那行字
+    CHECK(name->text == "示例技术支持");
+
+    const osp::prepare::Action* tip = findAction(plan, "oem.menuTip");
+    REQUIRE(tip != nullptr);
+    CHECK(tip->key == clsid);
+    CHECK(tip->valueName == "InfoTip");
+
+    const osp::prepare::Action* actionRun = findAction(plan, "oem.menuAction");
+    REQUIRE(actionRun != nullptr);
+    CHECK(actionRun->key == clsid + "\\Instance\\InitPropertyBag");
+    CHECK(actionRun->valueName == "Command");
+    CHECK(actionRun->text == "https://example.invalid/help");
+
+    const osp::prepare::Action* rc = findAction(plan, "oem.menuRightClick");
+    REQUIRE(rc != nullptr);
+    CHECK(rc->key == clsid + "\\Instance\\InitPropertyBag");
+    CHECK(rc->valueName == "Param1");
+
+    // 图标：两个文件名各复制一份（SC 两个都写），DefaultIcon 用 %SystemRoot% 而不是编死盘符
+    const osp::prepare::Action* icon1 = findAction(plan, "oem.menuIcon.OemLink.ico");
+    const osp::prepare::Action* icon2 = findAction(plan, "oem.menuIcon.OemLinkIcon.ico");
+    REQUIRE(icon1 != nullptr);
+    REQUIRE(icon2 != nullptr);
+    CHECK(icon1->kind == osp::prepare::ActionKind::FileCopy);
+    CHECK(icon1->path == "C:\\src\\brand.ico");
+    CHECK(icon1->destination.find("OemLink.ico") != std::string::npos);
+    CHECK(icon2->destination.find("OemLinkIcon.ico") != std::string::npos);
+
+    const osp::prepare::Action* defaultIcon = findAction(plan, "oem.menuIcon");
+    REQUIRE(defaultIcon != nullptr);
+    CHECK(defaultIcon->key == clsid + "\\DefaultIcon");
+    CHECK(defaultIcon->valueType == "expandSz");
+    CHECK(defaultIcon->text == "%SystemRoot%\\system32\\OemLink.ico");
+}
+
+TEST_CASE("prepare: 菜单名称或链接动作缺一个时给出告警，而不是静默生成半截项")
+{
+    osp::config::Config cfg;
+    cfg.oem.menuName = "只有名字";
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, testOptions());
+    bool warned = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("开始菜单信息") != std::string::npos)
+        {
+            warned = true;
+        }
+    }
+    CHECK(warned);
+}

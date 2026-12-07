@@ -148,6 +148,10 @@ struct LogoDeployOptions
     std::vector<std::string> supportLines; // NT5 的 [Support Information] Line1..N
     // 是否真的写 HKLM。单测必须传 false：那会改到跑测试的这台机器。
     bool applyRegistry = false;
+    // [Link] 段：oeminfo.ini 里除了厂商/型号，还记着开始菜单项的名称与说明。
+    // SC 的加载器读的就是 [Link] Info / [Link] InfoTip（Scpt 0x8e2d7a / 0x8e2da3）。
+    std::string linkInfo;
+    std::string linkTip;
     // 写到哪个键。默认就是真键；留这个口子是给「自检」用的 ——
     // 验注册表那条路不该顺手改掉跑测试这台机器的「系统属性」。
     std::string registryKey;
@@ -173,7 +177,11 @@ LogoDeployResult deployLogo(const LogoDeployOptions& options);
 
 // NT5 的 oeminfo.ini 正文。抽出来是为了让单测能逐节核对。
 std::string buildOemInfoIni(
-    const std::string& manufacturer, const std::string& model, const std::vector<std::string>& supportLines
+    const std::string& manufacturer,
+    const std::string& model,
+    const std::vector<std::string>& supportLines,
+    const std::string& linkInfo = std::string(),
+    const std::string& linkTip = std::string()
 );
 
 } // namespace osp::oem

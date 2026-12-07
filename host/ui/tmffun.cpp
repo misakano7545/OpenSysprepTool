@@ -298,6 +298,36 @@ BindResult readBinding(const std::string& path, const config::Config& cfg, std::
         out = cfg.oem.logo;
         return BindResult::Ok;
     }
+    if (path == "oem.ieBottom")
+    {
+        out = cfg.oem.ieBottom;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuName")
+    {
+        out = cfg.oem.menuName;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuTip")
+    {
+        out = cfg.oem.menuTip;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuRightClick")
+    {
+        out = cfg.oem.menuRightClick;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuAction")
+    {
+        out = cfg.oem.menuAction;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuIcon")
+    {
+        out = cfg.oem.menuIcon;
+        return BindResult::Ok;
+    }
     if (path == "oem.ieTitle")
     {
         out = cfg.oem.ieTitle;
@@ -617,6 +647,36 @@ writeBinding(const std::string& path, const std::string& text, bool flag, bool h
         cfg.oem.logo = text;
         return BindResult::Ok;
     }
+    if (path == "oem.ieBottom")
+    {
+        cfg.oem.ieBottom = text;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuName")
+    {
+        cfg.oem.menuName = text;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuTip")
+    {
+        cfg.oem.menuTip = text;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuRightClick")
+    {
+        cfg.oem.menuRightClick = text;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuAction")
+    {
+        cfg.oem.menuAction = text;
+        return BindResult::Ok;
+    }
+    if (path == "oem.menuIcon")
+    {
+        cfg.oem.menuIcon = text;
+        return BindResult::Ok;
+    }
     if (path == "oem.ieTitle")
     {
         cfg.oem.ieTitle = text;
@@ -898,6 +958,7 @@ const ControlSpec* specAt(int tab, int index)
 // 摘不掉的话 Tab 会跳到隐藏页的不存在控件上，焦点直接消失。
 bool isTabbable(const std::string& kind)
 {
+    // memo 是只读展示，不进回写路径：它的内容由几个字段算出来，不是用户直接编辑的。
     return kind == "edit" || kind == "number" || kind == "check" || kind == "radio" || kind == "combo" ||
         kind == "button" || kind == "list";
 }
@@ -952,6 +1013,13 @@ HWND createControl(HWND parent, int baseX, int baseY, const ControlSpec& spec, c
     {
         cls = L"COMBOBOX";
         style |= WS_BORDER | CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP;
+    }
+    else if (kind == "memo")
+    {
+        cls = L"EDIT";
+        // 只读多行：OEM 页的「技术支持信息」把要写进 oeminfo.ini 的那几行原样摆出来，
+        // 真正改内容的是上面那几个字段，这里编辑它没有意义。
+        style |= WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL;
     }
     else if (kind == "button")
     {
@@ -1171,6 +1239,35 @@ HWND findBoundEdit(DialogState& state, const std::string& binding)
 
 // OEM 预览：把会写进 oeminfo 的内容按字段逐条列出来。
 // 不假装「预览即将写入的效果图」—— 那需要真实的 oeminfo 渲染，这里给的是数据。
+// oeminfo.ini 的 [Support Information] 会写这几行，界面上原样展示。
+std::string buildSupportInfoText(const config::Config& cfg)
+{
+    const config::OemSettings& oem = cfg.oem;
+    std::string text;
+    const auto add = [&text](const char* label, const std::string& value) {
+        if (value.empty())
+        {
+            return;
+        }
+        if (!text.empty())
+        {
+            text += "\r\n";
+        }
+        text += label;
+        text += value;
+    };
+    add("技术支持：", oem.supportProvider);
+    add("服务电话：", oem.supportPhone);
+    add("服务时间：", oem.supportHours);
+    add("网站：", oem.supportUrl);
+    if (text.empty())
+    {
+        return "（厂商名称/服务电话/服务时间/网址 都没填，oeminfo.ini 里不会生成 [Support Information]）";
+    }
+    text += "\r\n\r\n（以上几行会被写进 %SystemRoot%\\system32\\oeminfo.ini 的 [Support Information]）";
+    return text;
+}
+
 std::string buildOemPreview(const config::OemSettings& oem, const config::SystemInfo& sys)
 {
     std::string text;
@@ -1229,7 +1326,53 @@ std::string buildOemPreview(const config::OemSettings& oem, const config::System
             text += "\n";
         }
     }
-    line("IE 标题：", oem.ieTitle);
+    line("IE 标题栏：", oem.ieTitle);
+    if (!oem.ieTitle.empty())
+    {
+        text += "  落到：默认用户配置单元的 Software\\Microsoft\\Internet Explorer\\Main 的 Window Title\n";
+    }
+    line("IE 底部：", oem.ieBottom);
+    if (!oem.ieBottom.empty())
+    {
+        text += "  落到：Internet Settings\\Zones\\3 的 DisplayName（IE 状态栏右下角那个区域名）\n";
+    }
+
+    // 开始菜单信息：五项各自落到哪，逐条写出来 —— 这一组最容易「填了但没生效」
+    const bool anyMenu = !oem.menuName.empty() || !oem.menuTip.empty() || !oem.menuRightClick.empty() ||
+        !oem.menuAction.empty() || !oem.menuIcon.empty();
+    if (anyMenu)
+    {
+        text += "\n开始菜单信息（XP 的开始菜单右侧 OEM 链接）：\n";
+        line("  名称：", oem.menuName);
+        if (!oem.menuName.empty())
+        {
+            text += "    → CLSID {2559a1f6-…} 的默认值\n";
+        }
+        line("  链接说明：", oem.menuTip);
+        if (!oem.menuTip.empty())
+        {
+            text += "    → 同一个键的 InfoTip（悬停提示）\n";
+        }
+        line("  右键说明：", oem.menuRightClick);
+        if (!oem.menuRightClick.empty())
+        {
+            text += "    → Instance\\InitPropertyBag 的 Param1\n";
+        }
+        line("  链接动作：", oem.menuAction);
+        if (!oem.menuAction.empty())
+        {
+            text += "    → Instance\\InitPropertyBag 的 Command\n";
+        }
+        line("  菜单图标：", oem.menuIcon);
+        if (!oem.menuIcon.empty())
+        {
+            text += "    → %SystemRoot%\\system32\\OemLink.ico（并写 DefaultIcon）\n";
+        }
+        if (oem.menuName.empty() || oem.menuAction.empty())
+        {
+            text += "  注意：菜单名称与链接动作缺一个，目标机上这一项不会出现\n";
+        }
+    }
     line("注册姓名：", sys.registeredName);
     line("使用单位：", sys.registeredOrg);
     return text;
@@ -1415,7 +1558,15 @@ void loadTabInto(DialogState& state, int tab)
             continue;
         }
         const std::string kind = spec.kind;
-        if (kind == "list")
+        if (kind == "memo")
+        {
+            // 「技术支持信息」把要写进 oeminfo.ini [Support Information] 的几行原样列出来。
+            // 内容由上面几个字段算出来 —— 这样它永远是「真的会被写进去的」那一份，
+            // 不会和配置不一致。
+            const std::string supportText = buildSupportInfoText(*state.cfg);
+            ::SetWindowTextW(handle, wide(supportText.c_str()).c_str());
+        }
+        else if (kind == "list")
         {
             fillTamperList(handle, *state.cfg);
         }
@@ -2043,6 +2194,29 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
                 if (::GetOpenFileNameW(&ofn) != FALSE)
                 {
                     ::SetWindowTextW(edit, path);
+                }
+            }
+            return 0;
+        }
+        if (action == "browseOemMenuIcon")
+        {
+            // 开始菜单项的图标：Windows 只认 .ico，所以过滤器给 .ico
+            HWND edit = findBoundEdit(*state, "oem.menuIcon");
+            if (edit != nullptr)
+            {
+                wchar_t path[MAX_PATH * 4] = {};
+                OPENFILENAMEW ofn = {};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = wnd;
+                ofn.lpstrFile = path;
+                ofn.nMaxFile = MAX_PATH * 4;
+                ofn.lpstrFilter = L"图标(*.ico)\0*.ico\0所有文件\0*.*\0";
+                ofn.lpstrDefExt = L"ico";
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                if (::GetOpenFileNameW(&ofn) != FALSE)
+                {
+                    ::SetWindowTextW(edit, path);
+                    page.dirty = true;
                 }
             }
             return 0;
@@ -2947,6 +3121,107 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
                 ::DestroyWindow(dialog);
                 return false;
             }
+        }
+    }
+
+    // OEM 页：注册姓名/单位、IE 底部、开始菜单五项都要能存回来，
+    // 且「技术支持信息」那块只读框要真的按当前配置拼出那几行。
+    {
+        const int oemSheetTab = tmffunTabIndex("MlSkinTabSheet10");
+        if (oemSheetTab < 0)
+        {
+            detail = "找不到 OEM 页";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        showTab(state, oemSheetTab);
+        state.current = oemSheetTab;
+        struct Sample
+        {
+            const char* id;
+            const char* value;
+            const char* field;
+        };
+        const Sample samples[] = {
+            {"Ed_OemRegname", "OSP 注册姓名", "systemInfo.registeredName"},
+            {"Ed_OemRegunit", "OSP 注册单位", "systemInfo.registeredOrg"},
+            {"Ed_OemTel", "400-000-0000", "oem.supportPhone"},
+            {"Ed_Oemietitle", "OSP 定制浏览器", "oem.ieTitle"},
+            {"Ed_Oemiebottom", "OSP 内网", "oem.ieBottom"},
+            {"Ed_Oemmenu", "OSP 技术支持", "oem.menuName"},
+            {"Ed_Oemmenutip", "点这里找我们", "oem.menuTip"},
+            {"Ed_Oemmenurk", "OSP 说明", "oem.menuRightClick"},
+            {"Ed_Oemmenurun", "https://example.invalid/help", "oem.menuAction"},
+            {"Ed_Oemmenupic", "C:\\Windows\\System32\\OemLink.ico", "oem.menuIcon"},
+        };
+        for (const Sample& sample : samples)
+        {
+            HWND control = findControl(state, sample.id);
+            if (control == nullptr)
+            {
+                detail = std::string("OEM 页缺少控件 ") + sample.id;
+                ::DestroyWindow(dialog);
+                return false;
+            }
+            ::SetWindowTextW(control, wide(sample.value).c_str());
+        }
+        if (findControl(state, "MM_Supportinfo") == nullptr)
+        {
+            detail = "OEM 页缺少 MM_Supportinfo";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (!saveTab(state, oemSheetTab, error))
+        {
+            detail = "保存 OEM 页失败：" + error;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        // 技术支持信息：保存后重新装载，只读框要按新配置拼出「服务电话」那一行
+        loadTabInto(state, oemSheetTab);
+        if (HWND memo = findControl(state, "MM_Supportinfo"); memo != nullptr)
+        {
+            wchar_t memoBuffer[1024] = {};
+            ::GetWindowTextW(memo, memoBuffer, 1024);
+            const std::string memoText = narrow(memoBuffer);
+            if (memoText.find("服务电话：") == std::string::npos)
+            {
+                detail = "技术支持信息框没拼出服务电话：" + memoText;
+                ::DestroyWindow(dialog);
+                return false;
+            }
+            if ((::GetWindowLongPtrW(memo, GWL_STYLE) & ES_READONLY) == 0)
+            {
+                detail = "技术支持信息框不是只读的";
+                ::DestroyWindow(dialog);
+                return false;
+            }
+        }
+        const auto same = [](const std::string& got, const std::string& want) {
+            return got == want;
+        };
+        if (!same(cfg.systemInfo.registeredName, "OSP 注册姓名") ||
+            !same(cfg.systemInfo.registeredOrg, "OSP 注册单位"))
+        {
+            detail =
+                "注册姓名/单位没写回：" + cfg.systemInfo.registeredName + "/" + cfg.systemInfo.registeredOrg;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (!same(cfg.oem.ieBottom, "OSP 内网") || !same(cfg.oem.ieTitle, "OSP 定制浏览器"))
+        {
+            detail = "IE 标题/底部没写回：" + cfg.oem.ieTitle + "/" + cfg.oem.ieBottom;
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (!same(cfg.oem.menuName, "OSP 技术支持") || !same(cfg.oem.menuTip, "点这里找我们") ||
+            !same(cfg.oem.menuRightClick, "OSP 说明") ||
+            !same(cfg.oem.menuAction, "https://example.invalid/help") ||
+            cfg.oem.menuIcon.find("OemLink.ico") == std::string::npos)
+        {
+            detail = "开始菜单五项没写回：" + cfg.oem.menuName + "/" + cfg.oem.menuAction;
+            ::DestroyWindow(dialog);
+            return false;
         }
     }
 

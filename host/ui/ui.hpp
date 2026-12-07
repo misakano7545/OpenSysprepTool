@@ -41,6 +41,7 @@ enum class FieldKind
     Progress, // 进度条
     List,     // 列表视图
     Image,    // 图片占位（DFM 里的 TImage）。SC 的原图不能搬，这里按同一矩形自绘
+    Memo,     // 多行只读文本（DFM 里的 TMlSkinMemo）。 OEM 页的「技术支持信息」用它
 };
 
 const char* fieldKindId(FieldKind kind);

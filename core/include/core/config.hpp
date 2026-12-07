@@ -291,6 +291,19 @@ struct OemSettings
     std::string
         logo; // Ed_OemLogo：厂商图片，复制进 %SystemRoot%\System32\oobe\info\backgrounds 类位置前先用用户自己的图
     std::string ieTitle; // Ed_Oemietitle：IE 窗口标题（不是主页，主页是 §7 红线）
+    // Ed_Oemiebottom「IE底部」：写的是 IE 状态栏右下角那个区域名 ——
+    // HKCU\...\Internet Settings\Zones\3 的 DisplayName（默认值「Internet」）。
+    // 依据是 Scpt 的 OEM 页加载函数（0x8e2fa8 读的正是这个值）。
+    std::string ieBottom;
+    // ---- 开始菜单信息（SC 的 Gb_Startmenuattribute 五格）----
+    // 落点是 XP 的「开始菜单右侧 OEM 链接」：CLSID {2559a1f6-21d7-11d4-bdaf-00c04f60b9f0}
+    // + Instance\InitPropertyBag，图标落在 %SystemRoot%\system32\OemLink.ico。
+    // 依据：Scpt 0x8e2fde–0x8e3081 的读取顺序 + ScTasks（FUNN.exe 0x69b99c）的写入函数。
+    std::string menuName;       // 菜单名称 -> CLSID 默认值
+    std::string menuTip;        // 链接说明 -> InfoTip
+    std::string menuRightClick; // 右键说明 -> Instance\InitPropertyBag\Param1
+    std::string menuAction;     // 链接动作 -> Instance\InitPropertyBag\Command
+    std::string menuIcon;       // 菜单图标（.ico 路径）
     // SA_Swb_oemlogo「遇品牌电脑则设置相应品牌计算机属性」。
     // SC 自带品牌库；我们没有品牌素材，改为用 SMBIOS 读到的厂商/型号补空字段（同一意图）。
     bool autoBrandInfo = false;

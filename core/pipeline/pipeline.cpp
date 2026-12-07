@@ -868,6 +868,8 @@ Report run(const Options& options, const ProgressFn& onStage)
         logoOptions.manufacturer = options.cfg.oem.manufacturer;
         logoOptions.model = options.cfg.oem.model;
         logoOptions.applyRegistry = true;
+        logoOptions.linkInfo = options.cfg.oem.menuName;
+        logoOptions.linkTip = options.cfg.oem.menuTip;
         for (const std::string& line : oemSupportLines(options.cfg.oem))
         {
             logoOptions.supportLines.push_back(line);

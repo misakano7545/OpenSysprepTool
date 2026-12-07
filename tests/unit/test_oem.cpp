@@ -444,3 +444,14 @@ TEST_CASE("oem 厂商图片：没配图就是 skipped，不报错")
     CHECK(result.skipped);
     CHECK(result.deployedPath.empty());
 }
+
+TEST_CASE("oem 厂商图片：[Link] 段写菜单名称与说明（SC 读回来填界面）")
+{
+    const std::string ini = oem::buildOemInfoIni("厂商", "型号", {"服务电话：123"}, "示例技术支持", "点这里");
+    CHECK(ini.find("[Link]") != std::string::npos);
+    CHECK(ini.find("Info=示例技术支持") != std::string::npos);
+    CHECK(ini.find("InfoTip=点这里") != std::string::npos);
+    // 空值不写空行
+    const std::string bare = oem::buildOemInfoIni("厂商", "型号", {});
+    CHECK(bare.find("[Link]") == std::string::npos);
+}

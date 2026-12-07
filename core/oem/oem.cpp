@@ -707,7 +707,11 @@ bool readBmpInfo(const std::string& utf8Path, int& width, int& height, int& bitC
 }
 
 std::string buildOemInfoIni(
-    const std::string& manufacturer, const std::string& model, const std::vector<std::string>& supportLines
+    const std::string& manufacturer,
+    const std::string& model,
+    const std::vector<std::string>& supportLines,
+    const std::string& linkInfo,
+    const std::string& linkTip
 )
 {
     std::string ini;
@@ -722,6 +726,20 @@ std::string buildOemInfoIni(
     if (!model.empty())
     {
         ini += "Model=" + model + "\r\n";
+    }
+    // [Link]：开始菜单项的名称与说明。SC 也把它们记在这里（读回来填界面用），
+    // 真正让菜单出现的是 CLSID 那几个注册表值 —— 两处都有才是 SC 的完整行为。
+    if (!linkInfo.empty() || !linkTip.empty())
+    {
+        ini += "\r\n[Link]\r\n";
+        if (!linkInfo.empty())
+        {
+            ini += "Info=" + linkInfo + "\r\n";
+        }
+        if (!linkTip.empty())
+        {
+            ini += "InfoTip=" + linkTip + "\r\n";
+        }
     }
     if (!supportLines.empty())
     {
@@ -800,7 +818,9 @@ LogoDeployResult deployLogo(const LogoDeployOptions& options)
 
     if (plan.nt5)
     {
-        const std::string ini = buildOemInfoIni(options.manufacturer, options.model, options.supportLines);
+        const std::string ini = buildOemInfoIni(
+            options.manufacturer, options.model, options.supportLines, options.linkInfo, options.linkTip
+        );
         if (!writeText(plan.oemInfoPath, ini, error))
         {
             result.ok = false;

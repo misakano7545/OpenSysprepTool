@@ -7,6 +7,29 @@
 
 ### Added
 
+- **OEM 页剩下两组：注册姓名/单位、IE 标题与底部、开始菜单五项**（SC 的 `Gb_Sysattribute`
+  底部四格 + `Gb_Startmenuattribute` 五格 + `Gb_Supportinfo` 只读框）。三件原来标 ⬜ 的事
+  这一轮都查实了：
+
+  - **IE 底部** = `HKCU\...\Internet Settings\Zones\3` 的 `DisplayName` —— IE 状态栏右下角
+    那个「Internet」就是它（Scpt `0x8e2fa8` 读）
+  - **技术支持信息** = `oeminfo.ini` 的 `[Support Information]` `Line1..N` 的只读展示
+    （Scpt `0x8e2e06–0x8e2e48` 那段 TStrings 循环）
+  - **开始菜单组**不是快捷方式，是 XP 那个 OEM 链接 CLSID `{2559a1f6-21d7-11d4-bdaf-00c04f60b9f0}`
+    （联想 Access ThinkPad / 戴尔 Solution Center 用的同一个机制）：菜单名称→默认值、
+    链接说明→`InfoTip`、链接动作→`Instance\InitPropertyBag\Command`、
+    右键说明→同处 `Param1`、菜单图标→`%SystemRoot%\system32\OemLink.ico` + `DefaultIcon`。
+    证据是 Scpt 的读取（`0x8e2fde–0x8e3081`）与 ScTasks 的写入（`FUNN.exe 0x69b99c`，
+    64 位走 `0xF013F` = `KEY_ALL_ACCESS|KEY_WOW64_64KEY`）
+  - 注册姓名/单位写 `HKLM\...\Windows NT\CurrentVersion` 的 `RegisteredOwner` /
+    `RegisteredOrganization`；与应答文件同源（OEM 页与系统信息页共用一份配置）
+  - `MM_Supportinfo` 改成只读多行框：内容由「技术支持/服务电话/服务时间/网址」现算，
+    永远是「真的会被写进 oeminfo.ini」的那一份
+  - 菜单图标浏览框只列 `*.ico`；预览逐条写出五项各落哪个键
+  - `excludeControls` 里四条「不做」的理由全部删除（其中「§7 投放推广入口」这条不成立：
+    §7 禁的是静默预置的渠道入口，这里是用户自撰的一条链接，不预置任何 URL）
+  - 单测 4 例、verify_prepare 10 项、冒烟 9 个输入框 + 只读框断言
+
 - **厂商图片（SC 的 `Lab_OemLogo` / `Ed_OemLogo`）：做 Win10 以下的支持，控件保留**。
   这一行原来标 ⬜「Win10+ 已弃用 Logo，需先确认落点」—— 落点确实要确认，但不是 Win10 的事：
   Win7/8/8.1 与 XP/2003 上这块图是真显示的。反汇编 Scpt（`0x8bcf40`–`0x8bd078`）确认：

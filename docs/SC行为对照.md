@@ -2941,3 +2941,77 @@ Win7 虚拟机在，但 VMware Tools 的 guest 操作在这台机器上返回空
 / `copyFileFromGuestToHost` 都拿不到结果），没能在客机里跑完「铺图 → 开系统属性 → 截图」
 这一串。落点本身有两重依据（SC 的反汇编 + 微软对 `<Logo>` 的说明），但没有像素级证据，
 这里如实记下。
+
+### 11.31 OEM 页剩下两组：注册姓名/单位、IE 标题与底部、开始菜单五项
+
+清单里这两行一直标 ⬜，理由分别是「开始菜单组不做（§7）」「IE 底部查不到落点」
+「技术支持信息查不到写哪」。这一轮把三件事都查实了：
+
+- **IE 底部** = `HKCU\...\Internet Settings\Zones\3` 的 `DisplayName`
+  （IE 状态栏右下角那个「Internet」就是这个值），Scpt `0x8e2fa8` 读它。
+- **技术支持信息**（`MM_Supportinfo`）= `oeminfo.ini` 的 `[Support Information]` `Line1..N` 的只读展示，
+  Scpt `0x8e2e06–0x8e2e48` 就是那段 TStrings 循环。
+- **开始菜单组** 不是「拉一个快捷方式」，而是写 XP 那个 OEM 链接的 CLSID
+  —— 微软自己的 OEM 定制机制（联想「Access ThinkPad」、戴尔 Solution Center 都用它）。
+
+#### 落点表（Scpt 读取侧 + ScTasks 写入侧双证据）
+
+| 控件 | 落点 | 证据 |
+|---|---|---|
+| `Ed_OemRegname` 注册姓名 | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion` `RegisteredOwner` | Scpt `0x8e2f1e` 读 |
+| `Ed_OemRegunit` 注册单位 | 同键 `RegisteredOrganization` | Scpt `0x8e2f4c` 读 |
+| `Ed_Oemietitle` IE 标题栏 | `HKCU\Software\Microsoft\Internet Explorer\Main` `Window Title` | Scpt `0x8e2f7a` 读 |
+| `Ed_Oemiebottom` IE 底部 | `HKCU\...\Internet Settings\Zones\3` `DisplayName` | Scpt `0x8e2fa8` 读 |
+| `Ed_Oemmenu` 菜单名称 | `HKLM\SOFTWARE\Classes\CLSID\{2559a1f6-21d7-11d4-bdaf-00c04f60b9f0}` **默认值** | Scpt `0x8e2fec` / FUNN `0x69ba10` |
+| `Ed_Oemmenutip` 链接说明 | 同键 `InfoTip` | Scpt `0x8e301a` / FUNN `0x69ba37` |
+| `Ed_Oemmenurun` 链接动作 | `...\Instance\InitPropertyBag` `Command` | Scpt `0x8e3048` / FUNN `0x69ba56` |
+| `Ed_Oemmenurk` 右键说明 | `...\Instance\InitPropertyBag` `Param1` | Scpt `0x8e3076` / FUNN `0x69ba75` |
+| `Ed_Oemmenupic` 菜单图标 | `%SystemRoot%\system32\OemLink.ico`（+`OemLinkIcon.ico`）+ `...\DefaultIcon` | FUNN `0x69bbd0` / `0x69bcde` |
+
+ScTasks 那段写入函数是 `FUNN.exe 0x69b99c`，两个分支只差访问掩码：`0xF013F`
+（`KEY_ALL_ACCESS | KEY_WOW64_64KEY`）给 64 位系统，`0xF003F` 给 32 位。
+也就是说**这套东西 SC 自己在 64 位系统上也走 64 位视图** —— 与我们上一轮给厂商图片
+做的处理一致。
+
+#### 两个必须说清的事
+
+**1）「开始菜单信息」与宪章 §7 的边界。** §7 禁的是「静默投放推广入口」：内置渠道号、
+预置网址、捆绑收藏夹。这里是**用户自己填一行名字、一条动作、一个图标**，
+SC 的内置品牌库里没有预置任何 URL（`sysdm.cpl` 只是 ntsd 兜底字符串），我们更不会。
+所以按「用户自撰的一条 OEM 链接」实现，不预置任何目标 —— 与厂商图片、OEM 壁纸同一类。
+唯一**不照抄**的是 SC 把 `DefaultIcon` 写成裸文件名 `OemLink.ico`：那要靠 PATH 解析，
+我们写成 `%SystemRoot%\system32\OemLink.ico`（expandSz）。
+
+**2）`Command` 与 `Param1` 谁对「链接动作」。** Scpt 的加载器按
+「默认值 → InfoTip → Command → Param1」的顺序填四格，界面上这四格是
+「菜单名称 → 链接说明 → 右键说明 → 链接动作」。我们按**语义**取：`Command` 收「链接动作」、
+`Param1` 收「右键说明」，因为 `Command` 字面就是「点下去执行什么」。
+这一对的具体语义由微软那个 shell 扩展决定，手头没有 XP 实机，**没有验证过**；
+代码里就是相邻两行（`core/prepare/prepare.cpp` 的 `oem.menuAction` / `oem.menuRightClick`），
+要换过来只改两处。
+
+#### 我们怎么落地
+
+| 层 | 内容 |
+|---|---|
+| 配置 | `oem.ieBottom` / `oem.menuName` / `menuTip` / `menuRightClick` / `menuAction` / `menuIcon`；注册姓名单位沿用 `systemInfo.registeredName` / `registeredOrg`（OEM 页与系统信息页是同一份） |
+| 落盘 | 工序 7「首次进桌面」新增 9 条动作：2 条 `RegistrySet`（注册姓名/单位）+ 2 条 `HiveSet`（IE 标题/底部，写默认用户 `NTUSER.DAT`）+ 4 条 `RegistrySet`（CLSID 四处）+ 2 条 `FileCopy`（两个 .ico）+ 1 条 `DefaultIcon` |
+| `oeminfo.ini` | NT5 分支多写一个 `[Link]` 段（`Info` / `InfoTip`）—— SC 的加载器读的就是这两个键 |
+| 界面 | `MM_Supportinfo` 用只读多行框，内容由「技术支持/服务电话/服务时间/网址」现算，永远是「真的会被写进去的」那一份；菜单图标浏览框只列 `*.ico` |
+| 预览 | 五项逐条写出「落到哪个键」，缺菜单名称或链接动作时直接提示「目标机上不会出现」 |
+
+#### 验收
+
+```
+单测   370 例 / 30,249 断言（新增 4 例：注册姓名单位与 IE 标题底部落点、
+       开始菜单五项各落其位 + 图标两个文件 + DefaultIcon 用 %SystemRoot%、
+       缺名称或动作时告警、oeminfo.ini 的 [Link] 段）
+验收   verify_prepare 229 项（新增 10 项：逐条核对动作的 key / valueName / value）
+冒烟   403 项：OEM 页 39 个控件按 DFM 建出来，九个输入框保存后回写配置，
+       只读框重新装载后能拼出「服务电话：…」且带 ES_READONLY
+构建   x64 + x86 0 warning（/WX）
+```
+
+**未验证的部分**：开始菜单这一项只在 XP 上才有意义，手头没有 XP 实机（Win7 起系统
+不再读这个 CLSID），所以「真在 XP 上看到那一项出现」没有做。落点有两重依据
+（Scpt 读 + ScTasks 写），但没跑过实机。

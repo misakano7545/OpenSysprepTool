@@ -213,6 +213,12 @@ json encode(const Config& cfg)
         {"supportUrl", om.supportUrl},
         {"logo", om.logo},
         {"ieTitle", om.ieTitle},
+        {"ieBottom", om.ieBottom},
+        {"menuName", om.menuName},
+        {"menuTip", om.menuTip},
+        {"menuRightClick", om.menuRightClick},
+        {"menuAction", om.menuAction},
+        {"menuIcon", om.menuIcon},
         {"autoBrandInfo", om.autoBrandInfo},
         {"wallpaper", om.wallpaper},
         {"deployImage", om.deployImage},
@@ -496,6 +502,12 @@ ParseResult fromJson(const std::string& text)
             cfg.oem.supportUrl = om.value("supportUrl", std::string{});
             cfg.oem.logo = om.value("logo", std::string{});
             cfg.oem.ieTitle = om.value("ieTitle", std::string{});
+            cfg.oem.ieBottom = om.value("ieBottom", std::string{});
+            cfg.oem.menuName = om.value("menuName", std::string{});
+            cfg.oem.menuTip = om.value("menuTip", std::string{});
+            cfg.oem.menuRightClick = om.value("menuRightClick", std::string{});
+            cfg.oem.menuAction = om.value("menuAction", std::string{});
+            cfg.oem.menuIcon = om.value("menuIcon", std::string{});
             cfg.oem.autoBrandInfo = om.value("autoBrandInfo", false);
             cfg.oem.wallpaper = om.value("wallpaper", std::string{});
             cfg.oem.deployImage = om.value("deployImage", std::string{});

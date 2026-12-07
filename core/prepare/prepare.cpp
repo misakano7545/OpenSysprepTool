@@ -2431,6 +2431,234 @@ Plan build(const config::Config& cfg, const Options& options)
             }
         }
     }
+
+    // ------------------------------------------------------------ OEM 信息（SC 的 OEM 页）
+    //
+    // 这一组不是「写进应答文件就完事」：SC 是把它们**直接落到映像里**，
+    // 所以「系统属性 / winver / IE 标题栏」在封装完的机器上立刻就能看到。
+    // 依据是 Scpt 的 OEM 页加载函数（0x8e2d00–0x8e3120，读的就是下列位置）
+    // 与 ScTasks 的写入函数（FUNN.exe 0x69b99c）。
+    {
+        const std::string group = "首次进桌面";
+        const std::string kOemInfoKey = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+
+        // 注册姓名 / 注册单位：系统属性「注册到」那一行。
+        // 这两个字段与系统信息页共用同一份配置（Ed_OemRegname → systemInfo.registeredName），
+        // 所以这里写 HKLM 是「让映像里立刻显示」，应答文件里那份由 <RegisteredOwner> 负责。
+        if (!cfg.systemInfo.registeredName.empty())
+        {
+            Action action = makeRegistryAction(
+                ActionKind::RegistrySet,
+                "oem.registeredName",
+                group,
+                "写入注册姓名（系统属性「注册到」）",
+                "systemInfo.registeredName",
+                "HKLM",
+                kOemInfoKey,
+                "RegisteredOwner",
+                "sz"
+            );
+            action.text = cfg.systemInfo.registeredName;
+            action.note = "Scpt 0x8e2f1e 读的就是这个值；应答文件的 <RegisteredOwner> 是另一份";
+            plan.actions.push_back(std::move(action));
+        }
+        if (!cfg.systemInfo.registeredOrg.empty())
+        {
+            Action action = makeRegistryAction(
+                ActionKind::RegistrySet,
+                "oem.registeredUnit",
+                group,
+                "写入注册单位（系统属性「注册到」）",
+                "systemInfo.registeredOrg",
+                "HKLM",
+                kOemInfoKey,
+                "RegisteredOrganization",
+                "sz"
+            );
+            action.text = cfg.systemInfo.registeredOrg;
+            action.note = "Scpt 0x8e2f4c 读的就是这个值";
+            plan.actions.push_back(std::move(action));
+        }
+
+        // IE 标题栏 / IE 底部：都写在用户 hive 里，所以落到「默认用户」那份，
+        // 新用户一登录就带着这两样（与 IE 主页那组同一个做法）。
+        const std::string oemHive = cfg.optimization.defaultUserHive.empty()
+            ? joinPath(opt.defaultUserProfile, "NTUSER.DAT")
+            : cfg.optimization.defaultUserHive;
+        const bool oemHiveExists = fileExists(oemHive);
+        const auto addHiveSet = [&](const char* id,
+                                    const char* title,
+                                    const char* key,
+                                    const char* value,
+                                    const std::string& text,
+                                    const std::string& note) {
+            if (!oemHiveExists)
+            {
+                return;
+            }
+            Action action;
+            action.kind = ActionKind::HiveSet;
+            action.id = id;
+            action.group = group;
+            action.title = title;
+            action.sourceField = id;
+            action.hiveFile = oemHive;
+            action.key = key;
+            action.valueName = value;
+            action.valueType = "sz";
+            action.text = text;
+            action.tolerateFailure = true;
+            action.note = note + "；离线写入 " + oemHive;
+            plan.actions.push_back(std::move(action));
+        };
+
+        if (!cfg.oem.ieTitle.empty())
+        {
+            if (!oemHiveExists)
+            {
+                plan.warnings.push_back(
+                    "IE 标题栏：找不到默认用户配置 " + oemHive + "，跳过（新用户会用系统默认标题）"
+                );
+            }
+            addHiveSet(
+                "oem.ieTitle",
+                "写入 IE 窗口标题",
+                "Software\\Microsoft\\Internet Explorer\\Main",
+                "Window Title",
+                cfg.oem.ieTitle,
+                "Scpt 0x8e2f7a 读的就是这个值；不是主页（主页是 §7 红线）"
+            );
+        }
+        if (!cfg.oem.ieBottom.empty())
+        {
+            if (!oemHiveExists)
+            {
+                plan.warnings.push_back(
+                    "IE 底部：找不到默认用户配置 " + oemHive + "，跳过（状态栏仍是「Internet」）"
+                );
+            }
+            addHiveSet(
+                "oem.ieBottom",
+                "写入 IE 状态栏区域名",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Zones\\3",
+                "DisplayName",
+                cfg.oem.ieBottom,
+                "Scpt 0x8e2fa8 读的就是这个值：IE 右下角那个「Internet」就是它"
+            );
+        }
+
+        // 开始菜单信息：XP 的「开始菜单右侧 OEM 链接」，靠一个 CLSID 注册项实现。
+        // 五格落到五处（菜单图标落成文件 + DefaultIcon）。
+        const std::string kOemLinkClsid = "SOFTWARE\\Classes\\CLSID\\{2559a1f6-21d7-11d4-bdaf-00c04f60b9f0}";
+        const std::string kOemLinkBag = kOemLinkClsid + "\\Instance\\InitPropertyBag";
+        const bool anyMenuInfo = !cfg.oem.menuName.empty() || !cfg.oem.menuTip.empty() ||
+            !cfg.oem.menuRightClick.empty() || !cfg.oem.menuAction.empty();
+
+        if (anyMenuInfo)
+        {
+            if (cfg.oem.menuName.empty() || cfg.oem.menuAction.empty())
+            {
+                plan.warnings.push_back(
+                    "开始菜单信息：菜单名称与链接动作是必需的（缺一个系统不会显示这一项），"
+                    "已按现有内容写入，但目标机上可能看不到"
+                );
+            }
+            const auto addClsid = [&](const char* id,
+                                      const char* title,
+                                      const std::string& key,
+                                      const char* valueName,
+                                      const std::string& text,
+                                      const std::string& note) {
+                Action action = makeRegistryAction(
+                    ActionKind::RegistrySet, id, group, title, id, "HKLM", key, valueName, "sz"
+                );
+                action.text = text;
+                action.note = note;
+                plan.actions.push_back(std::move(action));
+            };
+            if (!cfg.oem.menuName.empty())
+            {
+                addClsid(
+                    "oem.menuName",
+                    "写入开始菜单项名称",
+                    kOemLinkClsid,
+                    "",
+                    cfg.oem.menuName,
+                    "CLSID 的默认值就是开始菜单上显示的那行字（Scpt 0x8e2fec 读它）"
+                );
+            }
+            if (!cfg.oem.menuTip.empty())
+            {
+                addClsid(
+                    "oem.menuTip",
+                    "写入开始菜单项链接说明",
+                    kOemLinkClsid,
+                    "InfoTip",
+                    cfg.oem.menuTip,
+                    "鼠标悬停时的提示（Scpt 0x8e301a 读 InfoTip）"
+                );
+            }
+            if (!cfg.oem.menuAction.empty())
+            {
+                addClsid(
+                    "oem.menuAction",
+                    "写入开始菜单项链接动作",
+                    kOemLinkBag,
+                    "Command",
+                    cfg.oem.menuAction,
+                    "点下去要跑的程序或网址（Scpt 0x8e3048 读 Command）"
+                );
+            }
+            if (!cfg.oem.menuRightClick.empty())
+            {
+                addClsid(
+                    "oem.menuRightClick",
+                    "写入开始菜单项右键说明",
+                    kOemLinkBag,
+                    "Param1",
+                    cfg.oem.menuRightClick,
+                    "Scpt 0x8e3076 读 Param1 —— 这一格与 Command 谁对谁，"
+                    "代码里是相邻两行，没有 XP 实机验证"
+                );
+            }
+        }
+
+        if (!cfg.oem.menuIcon.empty())
+        {
+            // 图标要落成文件，CLSID 的 DefaultIcon 才指得到。
+            // SC 两个名字都写（OemLink.ico 给链接、OemLinkIcon.ico 给旧版系统属性），照做。
+            for (const char* leaf : {"OemLink.ico", "OemLinkIcon.ico"})
+            {
+                Action copy;
+                copy.kind = ActionKind::FileCopy;
+                copy.id = std::string("oem.menuIcon.") + leaf;
+                copy.group = group;
+                copy.title = std::string("铺开始菜单图标 ") + leaf;
+                copy.sourceField = "oem.menuIcon";
+                copy.path = cfg.oem.menuIcon;
+                copy.destination = "%SystemRoot%\\system32\\" + std::string(leaf);
+                copy.note = "Scpt 用 windir + \\system32\\" + std::string(leaf);
+                plan.actions.push_back(std::move(copy));
+            }
+            Action icon = makeRegistryAction(
+                ActionKind::RegistrySet,
+                "oem.menuIcon",
+                group,
+                "写入开始菜单项图标",
+                "oem.menuIcon",
+                "HKLM",
+                kOemLinkClsid + "\\DefaultIcon",
+                "",
+                "expandSz"
+            );
+            // 用 %SystemRoot% 而不是编死盘符：这份计划是在封装机上生成的，
+            // 目标机的系统盘不一定是 C:。
+            icon.text = "%SystemRoot%\\system32\\OemLink.ico";
+            icon.note = "SC 写的是裸文件名 OemLink.ico；我们写成完整路径，免得依赖 PATH";
+            plan.actions.push_back(std::move(icon));
+        }
+    }
+
     if (cfg.optimization.autoSetIp)
     {
         // SC 的三种模式：固定 IP / 随机 IP / IP 段
