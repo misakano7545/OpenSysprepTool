@@ -70,6 +70,9 @@ def near_color(actual, expected, tolerance=10):
     return all(abs(actual[i] - expected[i]) <= tolerance for i in range(3))
 
 
+RESOLUTION = [0, 0]  # --resolution WxH：把画面钉成 CI 那个尺寸，本地复现用
+
+
 def write_plan(directory, module):
     os.makedirs(directory, exist_ok=True)
     style = dict(SCENE_DEFAULTS.get(module, {}))
@@ -91,6 +94,8 @@ def write_plan(directory, module):
                 {"tip": "F3:命令提示符", "key": "F3", "tool": "%windir%\system32\cmd.exe"},
             ],
             "moduleStyles": [style],
+            "resolutionX": RESOLUTION[0],
+            "resolutionY": RESOLUTION[1],
         },
         "phases": [
             {"id": "preinstall", "label": "部署前", "script": "preinstall",
@@ -134,34 +139,45 @@ def verify_image(osptd, module, want, work):
         return list(pixels[min(width - 1, max(0, x)), min(height - 1, max(0, y))])
 
     print("== 底部的四阶段带 ==")
-    # 带顶：从 85% 高度往下找第一行「右端颜色接近轨道色」
-    track = band["trackColor"]
-    expect_top = height * band["topPer10000"] // 10000
-    found_top = None
+    band_colours = [
+        band["trackColor"],
+        band["fillColor"],
+        styles["done"]["fill"],
+        styles["current"]["fill"],
+        styles["pending"]["fill"],
+        [255, 255, 255],  # 带里的文字与对勾
+    ]
+
+    def is_band_colour(c):
+        for want_colour in band_colours:
+            if all(abs(c[i] - want_colour[i]) <= 20 for i in range(3)):
+                return True
+        return False
+
+    # 按行判：一条带占满整行（文字与圆点只是少数像素），所以「这一行有 ≥55% 的
+    # 采样点是带色」就成立。不能只盯某一列 —— 1024x768 下第四段文案会压到那一列上，
+    # 整列一遇白字就断（CI 上就是这么误判成 13px 的）。
+    rows = []
+    step_x = max(2, width // 200)
     for y in range(int(height * 0.85), height):
-        c = sample(width - 40, y)
-        if all(abs(c[i] - track[i]) <= 14 for i in range(3)):
-            found_top = y
-            break
+        hits = sum(1 for x in range(0, width, step_x) if is_band_colour(sample(x, y)))
+        if hits * 100 >= (width // step_x) * 55:
+            rows.append(y)
+    found_top = rows[0] if rows else None
+    found_bottom = rows[-1] if rows else None
     check("带的顶边位置一致（±1.5% 屏高）",
           found_top is not None and near(found_top * 10000 // height, band["topPer10000"], 150),
-          f"{found_top} vs {expect_top}")
-
-    found_bottom = None
-    if found_top is not None:
-        y = found_top
-        while y < height and all(abs(sample(width - 40, y)[i] - track[i]) <= 14 for i in range(3)):
-            y += 1
-        found_bottom = y - 1
+          f"{found_top} vs {band['topPer10000']}")
     check("带的厚度一致（±0.6% 屏高）",
-          found_top is not None and found_bottom is not None
+          found_top is not None
           and near((found_bottom - found_top + 1) * 10000 // height, band["heightPer10000"], 60),
-          f"{(found_bottom - found_top + 1) if found_top is not None else None} vs {band['heightPer10000']}")
+          f"{((found_bottom - found_top + 1) * 10000 // height) if found_top is not None else None} "
+          f"vs {band['heightPer10000']}")
 
     if found_top is not None and found_bottom is not None:
         mid = (found_top + found_bottom) // 2
-        check("未完成段是灰蓝（±14）", near_color(sample(width - 40, mid), track, 14),
-              f"{sample(width - 40, mid)} vs {track}")
+        check("未完成段是灰蓝（±14）", near_color(sample(width - 40, mid), band["trackColor"], 14),
+              f"{sample(width - 40, mid)} vs {band['trackColor']}")
         check("已完成段是亮蓝（±14）", near_color(sample(width // 8, mid), band["fillColor"], 14),
               f"{sample(width // 8, mid)} vs {band['fillColor']}")
 
@@ -345,6 +361,13 @@ def main(argv):
         module = argv[argv.index("--module") + 1]
     spec_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              "docs", "sc_specs", f"{module}.json")
+    if "--resolution" in argv:
+        raw = argv[argv.index("--resolution") + 1]
+        try:
+            RESOLUTION[0], RESOLUTION[1] = (int(part) for part in raw.lower().split("x"))
+        except ValueError:
+            print(f"  !! --resolution 要写成 1024x768 这种，收到 {raw}")
+            return 2
     if "--spec" in argv:
         spec_path = argv[argv.index("--spec") + 1]
 
