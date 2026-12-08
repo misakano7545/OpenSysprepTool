@@ -23,13 +23,67 @@ import json
 import sys
 
 try:
-    from PIL import Image
-except ImportError:
-    print("需要 Pillow：pip install pillow", file=sys.stderr)
-    raise
+    from PIL import Image  # 只有读 PNG 时才用；BMP 走标准库，CI 不需要 Pillow
+except ImportError:  # pragma: no cover
+    Image = None
+
+
+class _BmpPixels:
+    """最小化的 BMP 像素访问器（只要 [x, y] → (r, g, b)）。
+
+    为什么不直接用 Pillow：CI runner 没有装 Pillow，而**我们自己渲染出来的就是 BMP**。
+    为了不让「装个依赖」成为流水线的前置条件，BMP 这条走纯标准库；
+    PNG 才退回 Pillow（只有人工量真机帧时才用得上）。
+    """
+
+    def __init__(self, data, offset, width, height, stride, bpp):
+        self._data = data
+        self._offset = offset
+        self._width = width
+        self._height = height
+        self._stride = stride
+        self._step = max(1, bpp // 8)
+        # BMP 的高度为正 = 自下而上存（绝大多数）；为负 = 自上而下
+        self._top_down = height < 0
+        self._height = abs(height)
+
+    def __getitem__(self, key):
+        x, y = key
+        if x < 0 or y < 0 or x >= self._width or y >= self._height:
+            return (0, 0, 0)
+        row = y if self._top_down else self._height - 1 - y
+        p = self._offset + row * self._stride + x * self._step
+        data = self._data
+        return (data[p + 2], data[p + 1], data[p])
+
+
+class _BmpImage:
+    def __init__(self, data, offset, width, height, stride, bpp):
+        self.width = width
+        self.height = abs(height)
+        self._pixels = _BmpPixels(data, offset, width, height, stride, bpp)
+
+    def load(self):
+        return self._pixels
 
 
 def load(path):
+    """读一张图。BMP 走标准库（CI 用），PNG 走 Pillow（人工取证用）。"""
+    with open(path, "rb") as handle:
+        head = handle.read(2)
+    if head == b"BM":
+        with open(path, "rb") as handle:
+            data = handle.read()
+        offset = int.from_bytes(data[10:14], "little")
+        width = int.from_bytes(data[18:22], "little", signed=True)
+        height = int.from_bytes(data[22:26], "little", signed=True)
+        bpp = int.from_bytes(data[28:30], "little")
+        stride = ((abs(width) * bpp + 31) // 32) * 4
+        image = _BmpImage(data, offset, width, height, stride, bpp)
+        return image, image.load(), image.width, image.height
+
+    if Image is None:
+        raise RuntimeError("读 PNG 需要 Pillow（pip install pillow）；BMP 不需要")
     image = Image.open(path).convert("RGB")
     return image, image.load(), image.width, image.height
 
