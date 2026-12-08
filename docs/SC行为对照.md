@@ -3467,3 +3467,78 @@ tools/verify_deploy_spec.py --module image（进 CI）21 项：
 单测：新增「圆点跟着 curStage 变状态」一例（三种颜色逐点对），
      并把「图片模块铺图」的旧用例改成「自己不铺底 + 画出那条带」
 ```
+
+### 11.38 模块2（TrueTrans）：它不是部署页，是「给窗体套 Aero 边框」
+
+这一格跟前三格完全不是一类东西。前三次真跑都把注意力放在「部署页长什么样」上，
+这一格一开始也照着「Aero 风格部署页」去猜（深色玻璃底 + 细条 + 三行字）。
+真跑一遍才发现方向就错了。
+
+#### 证据链
+
+1. **资源构成**：`.rsrc` 里的 `FUNZ` 是 RAR 自解压包，解开是
+   `TrueTrans\TrueTransparency.exe` + `TrueTransparencyHook.dll` +
+   `skin\Win7_Aero\{Normal,Maximized}\*.png` + `lang\{CHS,CHT,ENG}.lng`
+   + `config.ini` + `include.dat` / `exclude.dat`。
+2. **它的配置**（`config.ini`，逐字）：
+   ```
+   [General]
+   Lang=CHS.lng
+   Skin=Win7_Aero
+   Systray=Yes
+   AeroShake=Yes
+   AeroSnap=Yes
+   BlurUpdateInterval=100
+   Winroll=No
+   ```
+   也就是：换皮、托盘图标、Aero 窗口拖拽（Snap/Shake）、玻璃刷新 100ms。
+3. **「怎么启用」也拿到了**：`scset.ini` 里它和另外三格一样有自己的 `show=` 键。
+   反汇编里那段键名表就是 `Show` / `ScProcessBar.exe` / `TrueTrans.exe` /
+   `ScColourPb.exe` / `Scpicm.exe`（与 `[Sysprep.AddDeployfiles] TrueTrans` → `Funz` 对应）。
+4. **真跑验证**：把 `scset.ini` 改成只 `[TrueTrans.exe] show=1`、其余三格 show=0，
+   走完整封装流程。部署阶段 `ScDeploy` 的日志写的是
+   ```
+   [Deploy.Modular] C:\Windows\ScData\TrueTrans.exe
+   ```
+   并且 `C:\Windows\ScData` 里只有 `Scdata.sc / ScDeployBG.exe / TrueTrans.exe / Langs`
+   —— **没有** ScProcessBar / ScColourPb / Scpicm。也就是说这一格是「单开一个窗口」，
+   而不是「画一屏页面」。
+5. **皮肤度量**（`skin.ini` 与 png 头里的数字，只取数值不取图）：
+   三态按钮图 `close 61×210` / `max 46×216` / `min 48×216`（每态高约 70），
+   `MIN/MAX/CLOSE` 的 `PosX` 为 `85 / 60 / 18`、`PosY` 都是 `4`；
+   `CAPTION` 字号 `9`、底部对齐、白字带发光 `GlowColor=255,255,255,250`。
+
+#### 实现
+
+`module_true_trans.cpp` 整体重写成一个**有边框的 Aero 玻璃小窗**：
+
+| 元素 | 做法 |
+|---|---|
+| 窗口 | `wantsFramedWindow()` 返回 true，`windowRect()` 给出居中的 640×420；`deploy/progress_ui.cpp` 按它建窗（不再是满屏 WS_POPUP） |
+| 玻璃 | `DwmExtendFrameIntoClientArea` + `DwmEnableBlurBehindWindow`（后者只给有边框的窗开，客户区没画到的像素透出桌面） |
+| 外框 | 四周 1px `RGB(110,140,168)` 钢青 |
+| 标题栏 | 26px，上浅下深渐变 `(214,226,240) → (168,190,214)`，底部 1px 分隔线；标题白字先画一层深色偏移当发光边 |
+| 三个按钮 | 26×18、距顶 4、自右向左 关闭/最大化/最小化、间距 28 |
+| 正文 | 浅玻璃白 `RGB(246,249,252)`；圆角细进度条（填充上半截提亮）+ 阶段名 + 明细 + 底部计数/时间/快捷键 |
+
+**没有抄皮肤位图**（§5）：`skin\Win7_Aero\*.png` 一张都没用，全部按上面的数值画矢量。
+
+#### 诚实交代：取样失败的那一步
+
+本来还想在客机里直接跑 `TrueTransparency.exe` 抓一张真窗口的边框来对表，试了三次
+都没成：`runProgramInGuest` 不加 `-interactive` 会落进 Session 0（窗口在桌面外，
+枚举窗口时看不到），加了又要求「用户已交互登录」；等拿到交互会话、窗口真的起来了
+（`WindowsForms10.Window... | TrueTrans Sample | 539,239 640x400`），屏幕上的标题栏
+仍是 Win10 原生那条——它在 Win10 上没接管（这工具本职是给「没有 DWM 合成」的窗体
+补 Aero 外观）。所以最终数值全部取自它自己的 `skin.ini` / png 头，而不是我编的。
+
+#### 验收
+
+```
+tools/verify_deploy_spec.py --module trueTrans（进 CI）10 项：
+  是小窗不是全屏页（640x420）/ 四周 1px 外框 / 标题栏上浅下深且两端对 / 正文浅玻璃白
+  / 三个按钮都在右上且比标题栏深一档 / 正文有进度条且位置与填充色对 / 正文有文字
+单测：新增「Aero 模块是个有边框的小窗」一例（windowRect 居中且小于屏幕、标题栏/正文色向、
+      三个按钮、外框）；「有背景时不许铺满屏实底」那一组把 trueTrans 移出（它是窗不是页），
+      改成 grid/colorBar/image 三个页级模块一起验
+```

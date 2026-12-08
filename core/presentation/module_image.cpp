@@ -214,14 +214,21 @@ private:
                 text = toWideText(scene.stageTitles[i]);
             }
             const int left = scene.width * kLabelLeftPer10000[i] / 10000;
+            // 右边界卡在下一个圆点的左边：用户把文案改得很长时，文字不会压到
+            // 下一段的圆上（SC 用的是设计期固定文案，但它也会截断，不会重叠）。
+            // 末段留到窗口右边为止。
+            const int limit = (i + 1 < 4) ? scene.width * kCircleCenterPer10000[i + 1] / 10000 - radius - 6
+                                          : scene.width - 8;
             RECT area = {
                 left,
                 rects.progress.top,
-                scene.width,
+                std::max(left + 8, limit),
                 rects.progress.bottom,
             };
             HFONT font = makeFont(dc, fontPt, FW_NORMAL, L"Microsoft YaHei");
-            drawTextAligned(dc, area, text, textColor, font, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            drawTextAligned(
+                dc, area, text, textColor, font, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS
+            );
             ::DeleteObject(font);
         }
     }

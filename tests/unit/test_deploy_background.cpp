@@ -184,8 +184,11 @@ TEST_CASE("oem: 厂商认不出时退到型号与版本，不直接放弃")
 
 // ---- 背景是页面级图层：四个模块都该看得见 ----
 
-TEST_CASE("presentation: 有背景时模块不许再铺满屏实底（否则背景永远被盖住）")
+TEST_CASE("presentation: 有背景时页级模块不许再铺满屏实底（否则背景永远被盖住）")
 {
+    // 注意 trueTrans 不在这一组里：它不是「页」而是「窗」——SC 的 TrueTrans 是
+    // 给窗体套 Aero 边框的独立进程（真机日志 [Deploy.Modular] ...TrueTrans.exe），
+    // 所以它画的是自己的窗框与客户区，盖住背景是应该的。它在下面单独验。
     deploy::Scene scene;
     scene.width = 1280;
     scene.height = 720;
@@ -195,12 +198,11 @@ TEST_CASE("presentation: 有背景时模块不许再铺满屏实底（否则背�
     scene.hasBackground = true;
 
     NoBackground nothing;
-    const char* ids[3] = {"grid", "trueTrans", "colorBar"};
+    const char* ids[3] = {"grid", "colorBar", "image"};
     for (int i = 0; i < 3; ++i)
     {
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
-        // 先把整块画布刷成背景色（模拟页面已经铺好背景图）
         const RECT full = {0, 0, 1280, 720};
         deploy::fillRectColor(canvas.dc(), full, RGB(200, 60, 60));
 
@@ -211,22 +213,65 @@ TEST_CASE("presentation: 有背景时模块不许再铺满屏实底（否则背�
         CHECK(GetRValue(top) > 150);
         CHECK(GetRValue(top) > GetGValue(top));
 
-        // 模块1 与模块3 更进一步：它们连下半屏都不许动（SC 的 ScProcessBar /
-        // ScColourPb 只画条和字，渐变底是 ScDeployBG 画的），整屏只该有条和字这两处墨
-        if (i == 0 || std::string(ids[i]) == "colorBar")
+        // 这三个模块连下半屏都不许动（只画条和字，渐变底是 ScDeployBG 画的）
+        const COLORREF mid = canvas.at(640, 300);
+        CHECK(GetRValue(mid) == 200);
+        CHECK(GetGValue(mid) == 60);
+        const COLORREF low = canvas.at(300, 700);
+        CHECK(GetRValue(low) == 200);
+    }
+}
+
+TEST_CASE("presentation: Aero 模块是个有边框的小窗（标题栏 + 三个按钮 + 玻璃正文）")
+{
+    deploy::Scene scene;
+    scene.width = 640;
+    scene.height = 420;
+    scene.percent = 50;
+    scene.hasBackground = true;
+    scene.stageTitle = "正在部署中";
+
+    Canvas canvas(640, 420);
+    REQUIRE(canvas.ok());
+    const RECT full = {0, 0, 640, 420};
+    deploy::fillRectColor(canvas.dc(), full, RGB(200, 60, 60)); // 模拟桌面/背景
+
+    deploy::PresentationModule* module = deploy::createPresentationModule("trueTrans");
+    REQUIRE(module != nullptr);
+    CHECK(module->wantsFramedWindow());
+
+    // 窗口比屏幕小、居中：这是「窗体」而不是「页」
+    const RECT frame = module->windowRect(1920, 1080);
+    CHECK(frame.right - frame.left < 1920);
+    CHECK(frame.bottom - frame.top < 1080);
+    CHECK((frame.left + frame.right) / 2 == 1920 / 2);
+    CHECK((frame.top + frame.bottom) / 2 == 1080 / 2);
+
+    module->paint(canvas.dc(), scene, nullptr);
+
+    // 标题栏是浅玻璃蓝白（不是背景的红），且比正文更深一档
+    const COLORREF caption = canvas.at(320, 12);
+    const COLORREF body = canvas.at(320, 200);
+    CHECK(GetBValue(caption) > GetRValue(caption));
+    CHECK(GetBValue(body) > GetRValue(body));
+
+    // 三个按钮在右上：每个按钮面上都有不是标题栏渐变的像素
+    int drawn = 0;
+    for (int k = 0; k < 3; ++k)
+    {
+        const int right = 640 - (8 + 28 * k);
+        const int x = right - 26 / 2;
+        const COLORREF pixel = canvas.at(x, 4 + 18 / 2);
+        if (pixel != canvas.at(x, 12))
         {
-            const COLORREF mid = canvas.at(640, 300);
-            CHECK(GetRValue(mid) == 200);
-            CHECK(GetGValue(mid) == 60);
-            const COLORREF low = canvas.at(300, 700);
-            CHECK(GetRValue(low) == 200);
-        }
-        else
-        {
-            const COLORREF low = canvas.at(640, 700);
-            CHECK(GetRValue(low) < GetRValue(top));
+            ++drawn;
         }
     }
+    CHECK(drawn >= 2);
+
+    // 外框 1px
+    const COLORREF border = canvas.at(0, 100);
+    CHECK(GetBValue(border) > GetGValue(border));
 }
 
 TEST_CASE("presentation: 没有背景时四格模块保持透底（底色由页面决定）")

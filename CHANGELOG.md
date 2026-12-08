@@ -29,6 +29,17 @@
 
 ### Changed
 
+- **模块2（Aero 风格 / TrueTrans）按真机证据重做：它不是一个全屏部署页，而是一个有边框的 Aero 玻璃小窗**。
+  资源 `FUNZ` 解开是 `TrueTransparency.exe` + hook dll + `skin\Win7_Aero`，`config.ini` 里
+  `Skin=Win7_Aero / AeroShake=Yes / AeroSnap=Yes / BlurUpdateInterval=100`；真跑时 `ScDeploy`
+  日志写的是 `[Deploy.Modular] C:\Windows\ScData\TrueTrans.exe`，`ScData` 里没有另外三格的 exe。
+  实现改成：`wantsFramedWindow()` + 居中 640×420 小窗、`DwmExtendFrameIntoClientArea` +
+  `DwmEnableBlurBehindWindow`、自己画 1px 钢青外框与 26px 渐变标题栏、右上三个 26×18 按钮、
+  浅玻璃正文里放圆角细进度条与状态文字。皮肤位图一张都没用，数值全部取自 `skin.ini` 与 png 头
+- **模块4 的文案按下一段圆点裁剪**：用户把四段文案改长时，文字用 `DT_END_ELLIPSIS`
+  截在下一个圆点左侧，不再压到下一段的圆上
+
+
 - **模块4（图片控件）按 SC 真机部署帧重画**：底部一条满宽圆角带（顶 90.31%、高 3.05%），
   带里四个阶段 = 28px 圆点 + 一句中英双语单行文案（初始化 / 安装 Windows /
   安装应用程序 / 完成安装），三种状态（已完成深蓝+白勾、当前白圆+蓝箭头、未开始灰圆+白箭头）。

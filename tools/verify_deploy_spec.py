@@ -117,6 +117,97 @@ def render(osptd, work, module):
     return proc, bmp
 
 
+def verify_true_trans(osptd, module, want, work):
+    """Aero 模块（模块2）的验收。
+
+    SC 的 TrueTrans 不是「画部署页」，而是给窗体套 Win7 Aero 边框的独立进程
+    （真机日志 `[Deploy.Modular] ...TrueTrans.exe`）。所以我们验的不是「像不像一张
+    部署页」，而是「这个窗口有没有 Aero 窗体的结构」：外框、标题栏渐变、右上三个按钮、
+    浅玻璃正文、正文里有进度条。
+    """
+    bmp = os.path.join(work, f"{module}.bmp")
+    if not os.path.exists(bmp):
+        print("RESULT: FAILED（没有生成截图）")
+        return 1
+    _image, pixels, width, height = sc_frame_measure.load(bmp)
+    print(f"  我们 {width}x{height}；期望窗口 {want['width']}x{want['height']}（SC 皮肤包的度量）")
+
+    def sample(x, y):
+        return list(pixels[min(width - 1, max(0, x)), min(height - 1, max(0, y))])
+
+    print("== 窗体 ==")
+    check("是小窗而不是全屏页（640x420）",
+          width == want["width"] and height == want["height"], f"{width}x{height}")
+
+    border = want["border"]["color"]
+    edges = [sample(0, height // 2), sample(width - 1, height // 2),
+             sample(width // 2, 0), sample(width // 2, height - 1)]
+    check("四周都有 1px 外框（颜色与规格一致 ±12）",
+          all(near_color(edge, border, 12) for edge in edges), str(edges))
+
+    print("== 标题栏 ==")
+    caption_h = want["caption"]["heightFromSkinIni"]
+    top_colour = sample(width // 2, 2)
+    bottom_colour = sample(width // 2, caption_h - 3)
+    check("标题栏上浅下深（渐变方向对）",
+          sum(top_colour) > sum(bottom_colour), f"{top_colour} vs {bottom_colour}")
+    check("标题栏渐变两端与规格一致（±14）",
+          near_color(top_colour, want["caption"]["gradientTop"], 14)
+          and near_color(bottom_colour, want["caption"]["gradientBottom"], 14),
+          f"{top_colour} / {bottom_colour}")
+    # 标题栏下面要有 1px 分隔线，之后才是正文的浅玻璃白
+    body_colour = sample(width // 2, caption_h + 20)
+    check("正文是浅玻璃白（与规格一致 ±6）", near_color(body_colour, want["body"]["color"], 6),
+          f"{body_colour} vs {want['body']['color']}")
+
+    print("== 右上三个按钮 ==")
+    buttons = want["buttons"]
+    faces = 0
+    for k in range(buttons["count"]):
+        right = width - (buttons["rightMargin"] + buttons["spacing"] * k)
+        x = right - buttons["width"] // 2
+        y = buttons["top"] + buttons["height"] // 2
+        face = sample(x, y)
+        # 按钮面比标题栏同高度处的渐变更深（blend 到边框色 35%）
+        reference = sample(x, buttons["top"] - 1)
+        if sum(face) < sum(reference):
+            faces += 1
+    check("三个按钮都画在右上（各自比标题栏深一档）", faces == buttons["count"], f"命中 {faces}/3")
+
+    print("== 正文内容 ==")
+    bar = want["bar"]
+    bar_top = height * bar["topPer10000"] // 10000
+    found = None
+    for y in range(max(0, bar_top - 40), min(height, bar_top + 40)):
+        if near_color(sample(60, y), bar["fillColor"], 14) or near_color(sample(60, y), bar["trackColor"], 14):
+            found = y
+            break
+    check("正文里有进度条（顶 67.5% 附近）",
+          found is not None and near(found * 10000 // height, bar["topPer10000"], 900),
+          f"{found} vs {bar_top}")
+    if found is not None:
+        fill_colour = sample(60, found)
+        check("进度条填充色与规格一致（±14）",
+              near_color(fill_colour, bar["fillColor"], 14), f"{fill_colour} vs {bar['fillColor']}")
+
+    # 文字区必须真的有墨（深色字压在浅玻璃上）
+    ink = 0
+    for y in range(caption_h + 10, height - 40, 2):
+        for x in range(0, width, 3):
+            # 正文的字是深灰（96,110,128）、标题是更深的（32,42,54），
+            # 三通道加起来都在 480 以下；浅玻璃白是 747，分得开。
+            if sum(sample(x, y)) < 480:
+                ink += 1
+    check("正文里有文字（深色墨迹）", ink > 20, f"墨量 {ink}")
+
+    print()
+    if FAILS:
+        print(f"RESULT: {len(FAILS)} 项失败")
+        return 1
+    print("RESULT: ALL PASSED")
+    return 0
+
+
 def verify_image(osptd, module, want, work):
     """图片控件模块（模块4）的验收。
 
@@ -391,6 +482,8 @@ def main(argv):
         return verify_color_bar(osptd, module, want, work)
     if want.get("module") == "image":
         return verify_image(osptd, module, want, work)
+    if want.get("module") == "trueTrans":
+        return verify_true_trans(osptd, module, want, work)
 
     got, error = sc_frame_measure.build_spec(bmp)
     if got is None:

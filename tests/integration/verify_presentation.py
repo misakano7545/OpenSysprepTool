@@ -106,9 +106,13 @@ class Bmp:
         同一个中央字位置（SC 实测就是这样）和同一条底栏，粗签名会撞车 ——
         明明画的是四套东西却被判成「完全一样」。逐点比才分得出来。
         """
-        count = 0
-        for y in range(0, self.height, step):
-            for x in range(0, self.width, step):
+        # 两张图尺寸可能不同（TrueTrans 是 640x420 的窗，其余是满屏页），
+        # 只比两块共同覆盖的区域 —— 尺寸本身不同就已经说明是两套画法了。
+        width = min(self.width, other.width)
+        height = min(self.height, other.height)
+        count = 1 if (self.width, self.height) != (other.width, other.height) else 0
+        for y in range(0, height, step):
+            for x in range(0, width, step):
                 if self.pixel(x, y) != other.pixel(x, y):
                     count += 1
         return count

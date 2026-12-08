@@ -44,6 +44,10 @@ MODULE_SECTIONS = {
     "grid": "ScProcessBar.exe",
     "colorBar": "ScColourPb.exe",
     "image": "Scpicm.exe",
+    # 模块2 不是「画部署页」的那种：它是个独立进程，给部署期间所有窗体套 Win7 Aero 边框
+    # （资源里的 Funz 是 RAR SFX，解出来是 TrueTransparency.exe + 皮肤）。所以它也有自己的
+    # show= 键，只是没有版面可量 —— 这里同样按 show= 开关，抓到的帧人工比。
+    "trueTrans": "TrueTrans.exe",
 }
 
 
@@ -519,6 +523,11 @@ def main(argv=None):
         time.sleep(1.0)
 
     if not frames:
+        if args.module == "trueTrans":
+            # TrueTrans 不画部署页（它只给窗体套边框），所以「满宽底栏」这条判据
+            # 本来就不该命中。画面都留在目录里，人工看 f*.png。
+            step("TrueTrans 不画底栏：抓到的画面都留在目录里，人工比对 Aero 边框")
+            return 0
         step("!! 没抓到被认成部署界面的帧；变过的画面都留在目录里，看 f*.png 判断")
         return 1
 

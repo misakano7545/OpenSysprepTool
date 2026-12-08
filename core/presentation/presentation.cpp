@@ -81,6 +81,17 @@ bool PresentationModule::usesGlassFrame() const
     return false;
 }
 
+bool PresentationModule::wantsFramedWindow() const
+{
+    return false;
+}
+
+RECT PresentationModule::windowRect(int screenWidth, int screenHeight) const
+{
+    // 默认就是「铺满整屏」：模块1/3/4 都是全屏部署页（SC 实测如此）
+    return RECT{0, 0, screenWidth, screenHeight};
+}
+
 void PresentationModule::onWindowCreated(HWND hwnd) const
 {
     if (!usesGlassFrame() || hwnd == nullptr)
@@ -111,6 +122,31 @@ void PresentationModule::onWindowCreated(HWND hwnd) const
     {
         const FrameMargins margins = {-1, -1, -1, -1};
         (void)extend(hwnd, &margins);
+    }
+
+    // 有边框的小窗（TrueTrans）另外要「背后模糊」：客户区没画到的像素透出桌面。
+    // DwmEnableBlurBehindWindow 在老 SDK 里要自己拼结构，这里同样走 GetProcAddress。
+    if (wantsFramedWindow())
+    {
+        struct BlurBehind
+        {
+            unsigned long flags;
+            int enable;
+            void* region;
+            int transitionOnMaximized;
+        };
+        using BlurFn = HRESULT(WINAPI*)(HWND, const BlurBehind*);
+        const auto blur = reinterpret_cast<BlurFn>(
+            reinterpret_cast<void*>(::GetProcAddress(dwm, "DwmEnableBlurBehindWindow"))
+        );
+        if (blur != nullptr)
+        {
+            BlurBehind data = {};
+            data.flags = 0x00000001; // DWM_BB_ENABLE
+            data.enable = 1;
+            data.region = nullptr;
+            (void)blur(hwnd, &data);
+        }
     }
     ::FreeLibrary(dwm);
 }

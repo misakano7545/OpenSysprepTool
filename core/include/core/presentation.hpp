@@ -149,6 +149,14 @@ public:
     virtual DWORD windowExStyle() const;
     // TrueTrans 用 DWM 把客户区扩到边框，形成 Aero 玻璃
     virtual bool usesGlassFrame() const;
+    // 是不是「有边框的小窗」而不是全屏页。
+    // SC 的 TrueTrans 就是这样：它不是画一屏部署页，而是给部署期间的所有窗体套
+    // Win7 Aero 边框（资源里那份是 TrueTransparency.exe + skin\Win7_Aero）。
+    // 真机上 ScDeploy 日志写的是 `[Deploy.Modular] C:\Windows\ScData\TrueTrans.exe`，
+    // 也就是说这一格跑的是个窗口，不是铺满屏幕的页面。
+    virtual bool wantsFramedWindow() const;
+    // 有边框小窗的尺寸与位置（居中）。默认全屏。
+    virtual RECT windowRect(int screenWidth, int screenHeight) const;
     // DWM 合成是否可用（Win7 起一直可用；服务会话里可能是关的）
     virtual void onWindowCreated(HWND hwnd) const;
 
