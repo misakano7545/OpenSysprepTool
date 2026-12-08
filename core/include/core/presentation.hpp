@@ -83,6 +83,9 @@ struct Scene
 
     std::string elapsed; // 已用时间，如 "00:42"
     bool showElapsed = true;
+    // SC 模块1 的「安装计时」（Cb_DM1_Timer）：模块1 只认这一个开关，
+    // 已用时间/系统时间是模块2 的开关（OpenUseTime/OpenSysTime），别混用。
+    bool showInstallTimer = false;
     // 部署页右上角的时间栏（SC 的 Lab_Time_Text）整行文本。
     // 由 composeTimeLine() 按三个开关拼好，模块只负责画 —— 四个模块各拼一遍
     // 迟早会拼出四种样子。

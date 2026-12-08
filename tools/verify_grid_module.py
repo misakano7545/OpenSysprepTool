@@ -64,7 +64,7 @@ def near(a, b, tol=8):
     return all(abs(a[i] - b[i]) <= tol for i in range(3))
 
 
-def write_plan(directory):
+def write_plan(directory, install_timer=True):
     os.makedirs(directory, exist_ok=True)
     plan = {
         "schemaVersion": 1,
@@ -73,8 +73,8 @@ def write_plan(directory):
             "module": "grid",
             "background": "none",
             "title": "正在部署系统",
-            "showElapsed": True,
-            "showInstallTimer": True,
+            "showElapsed": False,
+            "showInstallTimer": install_timer,
             "moduleStyles": [
                 {
                     "module": "grid",
@@ -235,6 +235,26 @@ def main(argv):
             if ink(px(img, x, y)):
                 right_ink += 1
     check("右上角有计时（右侧 5% 宽度内有字）", right_ink > 20, f"ink={right_ink}")
+
+    # ---- 安装计时是模块1 自己的开关（Cb_DM1_Timer），关掉就不许有字 ----
+    print("== 安装计时开关 ==")
+    off_plan = write_plan(os.path.join(work, "plan-off"), install_timer=False)
+    off_bmp = os.path.join(work, "m1-off.bmp")
+    subprocess.run(
+        [osptd, "--preview-presentation", "--plan", off_plan, "--seconds", "2", "--screenshot", off_bmp],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+    )
+    if os.path.exists(off_bmp):
+        off_img = read_bmp(off_bmp)
+        off_ink = 0
+        for y in range(*timer_band):
+            for x in range(int(w * 0.95), w):
+                if ink(px(off_img, x, y)):
+                    off_ink += 1
+        check("关掉安装计时后右上角没有字", off_ink == 0, f"ink={off_ink}")
+        check("开关真的影响画面（两帧不同）", open(bmp_path, "rb").read() != open(off_bmp, "rb").read())
+    else:
+        check("关计时那一帧渲染成功", False)
 
     # ---- 自身不铺底：没配背景图时四周应保持窗口底色 ----
     print("== 透明底 ==")

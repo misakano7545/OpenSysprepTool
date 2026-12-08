@@ -1002,6 +1002,7 @@ void GraphProgressPage::paint(HDC dc)
     scene.hotkeyRegistered = hotkeyRegistered_;
     scene.elapsed = formatDuration(nowMs() - startedAtMs_);
     scene.showElapsed = presentation_.showElapsed;
+    scene.showInstallTimer = presentation_.showInstallTimer;
     scene.timeLine = composeTimeLine(
         presentation_.showInstallTimer,
         presentation_.showElapsed,

@@ -187,9 +187,9 @@ private:
 
     static void paintTimer(HDC dc, const Scene& scene)
     {
-        // SC 的模块1 只有「安装计时」一个时间（scset.ini 的 InstallTimer），显示裸 mm:ss；
-        // 已用时间/系统时间是模块2 的开关，这里不画。
-        const std::string text = scene.showElapsed ? scene.elapsed : std::string();
+        // SC 的模块1 只有「安装计时」一个时间（scset.ini 的 [ScProcessBar.exe] InstallTimer），
+        // 显示裸 mm:ss；已用时间/系统时间是模块2 的开关（[ScColourPb.exe] OpenUseTime/OpenSysTime）。
+        const std::string text = scene.showInstallTimer ? scene.elapsed : std::string();
         if (text.empty())
         {
             return;

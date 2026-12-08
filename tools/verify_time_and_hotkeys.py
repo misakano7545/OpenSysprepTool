@@ -123,7 +123,10 @@ def main():
     osptd = sys.argv[1] if len(sys.argv) > 1 else r"build\bin\Release\osptd.exe"
     work = tempfile.mkdtemp(prefix="osp_timehotkey_")
     base = {
-        "module": "grid",
+        # SC 的已用时间/系统时间/快捷键三组开关是挂模块2 的（scset.ini 的
+        # [ScColourPb.exe] OpenUseTime/OpenSysTime/Openhotkey），模块1 只有 InstallTimer。
+        # 所以时间栏与快捷键的像素验收必须跑在模块2 上，才能真的验到这三个开关。
+        "module": "colorBar",
         "background": "systemDefault",
         "titleText": "时间栏与快捷键验收",
         "backgroundImage": "",
