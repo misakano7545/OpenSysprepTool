@@ -1,0 +1,75 @@
+{
+  "module": "grid",
+  "moduleName": "四格进度部署模块（ScProcessBar.exe）",
+  "source": "SC 3.0.0.178 真机部署帧（Win10Fresh，1718x918）",
+  "width": 1718,
+  "height": 918,
+  "bar": {
+    "topPer10000": 9205,
+    "heightPer10000": 174,
+    "fillColor": [
+      18,
+      149,
+      241
+    ],
+    "trackColor": [
+      234,
+      234,
+      234
+    ],
+    "squareCorners": true
+  },
+  "stageCount": 4,
+  "stages": [
+    {
+      "leftPer10000": 803,
+      "widthPer10000": 850,
+      "digitHeight": 33,
+      "titleHeight": 16,
+      "subHeight": 12,
+      "textLeftOffsetPer10000": 151
+    },
+    {
+      "leftPer10000": 3306,
+      "widthPer10000": 763,
+      "digitHeight": 33,
+      "titleHeight": 16,
+      "subHeight": 12,
+      "textLeftOffsetPer10000": 168
+    },
+    {
+      "leftPer10000": 5815,
+      "widthPer10000": 797,
+      "digitHeight": 33,
+      "titleHeight": 16,
+      "subHeight": 12,
+      "textLeftOffsetPer10000": 168
+    },
+    {
+      "leftPer10000": 8329,
+      "widthPer10000": 803,
+      "digitHeight": 33,
+      "titleHeight": 16,
+      "subHeight": 12,
+      "textLeftOffsetPer10000": 174
+    }
+  ],
+  "underline": {
+    "topPer10000": 9978,
+    "height": 2,
+    "widthPer10000": 891,
+    "color": [
+      236,
+      96,
+      38
+    ]
+  },
+  "centerText": {
+    "topPer10000": 8420,
+    "centered": true
+  },
+  "timer": {
+    "rightMargin": 7,
+    "height": 8
+  }
+}

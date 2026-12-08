@@ -44,7 +44,7 @@ constexpr int kTimerBottomPer10000 = 9074;   // 833/918
 
 // 字号（磅，96dpi 下 1pt = 4/3 px）由实测字高反推：
 // 数字 33px → 34pt、标题 16px → 14pt、副标题 12px → 11pt、中央 35px → 30pt、计时 19px → 20pt
-constexpr int kDigitPtPer1000 = 37;
+constexpr int kDigitPtPer1000 = 33;
 constexpr int kTitlePtPer1000 = 14;
 constexpr int kSubPtPer1000 = 10;
 constexpr int kCenterPtPer1000 = 33;
