@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <array>
 #include <string>
 
 #include "core/presentation.hpp"
@@ -229,8 +230,14 @@ TEST_CASE("presentation: 四个模块的版面各不相同（不是一套布局�
     CHECK(grid.caption.top > grid.progress.bottom); // 四段文字在条下面
     CHECK(grid.title.top < grid.progress.top);      // 中央状态文字在条上面
     CHECK(aero.progress.bottom - aero.progress.top <= 24);
-    CHECK(image.progress.bottom - image.progress.top <= 8);
-    CHECK(image.progress.top > 720 * 80 / 100);
+    // 图片模块（模块4）不是「细条」而是一条四阶段带：实测 28px/918 ≈ 3%，
+    // 位置更低（90.3%），带里排四个圆点 + 一句中英双语文案
+    const int imageBandHeight = image.progress.bottom - image.progress.top;
+    CHECK(imageBandHeight >= 14);
+    CHECK(imageBandHeight <= 720 * 5 / 100);
+    CHECK(image.progress.top > 720 * 88 / 100);
+    CHECK(image.progress.left == 0);
+    CHECK(image.progress.right == 1280);
     // 多彩条（模块3）：也是满宽细条，但比模块1 更薄（实测 13px/918 = 1.42%），
     // 位置略低一点（92.27%），而且条下面还有两行右对齐小字。
     const int colorBarHeight = color.progress.bottom - color.progress.top;
@@ -385,17 +392,54 @@ TEST_CASE("presentation: Aero 模块的填充段上半截比下半截亮")
     CHECK(GetGValue(upper) > GetGValue(lower));
 }
 
-TEST_CASE("presentation: 图片模块有图就铺图，没图就老实画深色底")
+TEST_CASE("presentation: 图片模块的圆点跟着 curStage 变状态（完成/当前/未开始）")
+{
+    // SC 实测三种状态的颜色：已完成 (1,94,177) + 白勾、当前 白圆 + 蓝箭头、
+    // 未开始 (99,121,139) + 白箭头。这里按 curStage = 2 逐点验。
+    PresentationModule* module = createPresentationModule("image");
+    Canvas canvas(1280, 720);
+    REQUIRE(canvas.ok());
+    NoBackground background;
+
+    Scene scene = makeScene(50);
+    scene.curStage = 2;
+    module->paint(canvas.dc(), scene, &background);
+
+    const Layout rects = module->layout(1280, 720);
+    const int mid = (rects.progress.top + rects.progress.bottom) / 2;
+    const int radius = (rects.progress.bottom - rects.progress.top) / 2;
+    const std::array<int, 4> centres = {178, 2494, 4968, 7527};
+    const std::array<COLORREF, 4> expected = {
+        RGB(1, 94, 177), RGB(1, 94, 177), RGB(255, 255, 255), RGB(99, 121, 139)
+    };
+    for (int i = 0; i < 4; ++i)
+    {
+        // 采样点要避开笔画：对勾从左边缘起笔、双箭头压在正中间，
+        // 所以取「左上象限」（偏左 0.7R、偏上 0.5R）—— 那里一定是圆的底色。
+        const int anchor = 1280 * centres[i] / 10000;
+        const COLORREF pixel = canvas.at(anchor - radius * 7 / 10, mid - radius / 2);
+        INFO("circle " << (i + 1) << " pixel=" << static_cast<int>(pixel));
+        CHECK(GetRValue(pixel) == GetRValue(expected[i]));
+        CHECK(GetGValue(pixel) == GetGValue(expected[i]));
+        CHECK(GetBValue(pixel) == GetBValue(expected[i]));
+    }
+}
+
+TEST_CASE("presentation: 图片模块自己不铺底，只在底部画那条四阶段带")
 {
     PresentationModule* module = createPresentationModule("image");
     const Layout rects = module->layout(1280, 720);
 
     {
+        // 给了背景图也不许盖：背景是 ScDeployBG（页面）的活，
+        // 旧实现在这里铺图 + 下半压暗，真机上 SC 的 Scpicm 一件都不做
         SolidBackground background;
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
+        // 背景是页面先铺好的：这里手动铺一层红，再让模块画 —— 它不许盖掉
+        const RECT full = {0, 0, 1280, 720};
+        fillRectColor(canvas.dc(), full, RGB(200, 60, 60));
         module->paint(canvas.dc(), makeScene(50), &background);
-        // 上半屏（图片模块在 62% 处才开始压暗带，取 30% 高度就还是原图）
         const COLORREF pixel = canvas.at(640, 720 * 30 / 100);
         CHECK(GetRValue(pixel) > 150);
         CHECK(GetRValue(pixel) > GetGValue(pixel));
@@ -406,10 +450,21 @@ TEST_CASE("presentation: 图片模块有图就铺图，没图就老实画深色�
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
         module->paint(canvas.dc(), makeScene(50), &background);
+        // 没背景时页面给什么就是什么：模块自己在带以外一个像素都不许动
         const COLORREF pixel = canvas.at(640, 720 * 30 / 100);
-        // 没图时是深色底，不许出现「假装有图」的亮块
         CHECK(GetRValue(pixel) < 60);
         CHECK(GetGValue(pixel) < 60);
+    }
+
+    {
+        // 带本身必须画出来：带中线处不是页面底色
+        NoBackground background;
+        Canvas canvas(1280, 720);
+        REQUIRE(canvas.ok());
+        module->paint(canvas.dc(), makeScene(50), &background);
+        const int bandY = (rects.progress.top + rects.progress.bottom) / 2;
+        const COLORREF band = canvas.at(1280 - 40, bandY);
+        CHECK(GetBValue(band) > 60);
     }
 }
 

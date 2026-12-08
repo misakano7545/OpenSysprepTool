@@ -1,16 +1,103 @@
-// 图片控件部署模块 —— 对标 SC 的 Scpicm.exe（Items_Line41/42：
-// 「图片控件部署模块 / 一款以加载 PNG 图片的图形化安装界面」）
+// 图片控件部署模块 —— 对标 SC 的 Scpicm.exe（语言文件里的
+// Items_Line41/42：「图片控件部署模块 / 一款以加载 PNG 图片的图形化安装界面」）
 //
-// 这一格的重点是**背景图**：整屏铺用户给的图，文字与进度压在图的下三分之一，
-// 底部压一条暗色带保证可读。没有图时退回深色底 + 极简细线，不假装有图。
-// 它的布局与另外三格差别最大：进度条很细（6px）、位置很低（86%），标题反而在下方。
+// 这一格的真机样子是第二次真跑 SC 才拿到的（docs/SC行为对照.md §11.37），
+// 与旧实现完全不同。实测（1718×918，`[Scpicm.exe] Run` 已由 ScDeploy 日志确认）：
+//
+//   · 屏幕底部一条**满宽的圆角带**（y 829..856，28px 高，圆角取半个高度），
+//     带里横向排四个阶段；带本身的「已完成」部分是亮蓝，未完成部分是灰蓝；
+//     这两个色是半透明叠在 ScDeployBG 的渐变底上的合成结果，这里直接用合成后的实测值。
+//   · 每个阶段 = 一个 28px 的圆 + 一行文字（中文 + 英文括号，单行，12px 字高）：
+//       已完成  深蓝圆 + 白色对勾
+//       当前    白色圆 + 蓝色双箭头，且整条带的高亮只画到这里
+//       未开始  灰圆   + 白色双箭头
+//   · 中央一行状态字（与模块1/3 同一位置：顶 84.2%）。
+//   · 模块**自己不铺任何底色**，背景是 ScDeployBG 的活。
+//
+// 旧实现是照名字猜的：整屏铺背景图 + 下半压暗 + 标题/阶段/统计三行 + 6px 细条，
+// 真机上一件都不存在。这里按实测重画。
 
-#include <cstdio>
+#include <algorithm>
+#include <array>
+#include <string>
 
 #include "core/presentation_internal.hpp"
+#include "core/presentation.hpp"
 
 namespace osp::deploy {
 namespace {
+
+// 几何全部按万分比存（实测值只在 1718×918 下是像素）
+constexpr int kBandTopPer10000 = 9031;   // 829/918
+constexpr int kBandHeightPer10000 = 305; // 28/918
+constexpr int kCenterTopPer10000 = 8420; // 773/918
+constexpr int kCenterHeightPer10000 = 294;
+constexpr int kLabelTopPer10000 = 9129;   // 838/918
+constexpr int kLabelHeightPer10000 = 131; // 12/918
+constexpr int kCenterPtPer1000 = 33;
+constexpr int kLabelPtPer1000 = 14;
+
+// 四个阶段的锚点：圆心与文字左边界（实测，占屏宽万分比）。
+// SC 这里是设计期坐标，不随文字长短浮动 —— 我们也按固定锚点排，
+// 文案换了位置不跑。
+constexpr std::array<int, 4> kCircleCenterPer10000 = {178, 2494, 4968, 7527};
+constexpr std::array<int, 4> kLabelLeftPer10000 = {611, 2934, 5349, 7963};
+
+// 圆环/文字的颜色
+constexpr COLORREF kTrack = RGB(33, 59, 83);      // 未完成段（灰蓝）
+constexpr COLORREF kFill = RGB(2, 105, 195);      // 已完成段（亮蓝）
+constexpr COLORREF kDoneCircle = RGB(1, 94, 177); // 已完成圆：与带同色，只露对勾
+constexpr COLORREF kPendingCircle = RGB(99, 121, 139);
+constexpr COLORREF kCurrentCircle = RGB(255, 255, 255);
+constexpr COLORREF kCurrentGlyph = RGB(0, 120, 215);
+
+// SC 语言文件里这一格的四句阶段名（中英双语，实测帧逐字抄）
+constexpr const wchar_t* kDefaultLabels[4] = {
+    L"初始化 (Initialization settings)",
+    L"安装 Windows (Install windows)",
+    L"安装应用程序 (Install the application)",
+    L"完成安装 (Complete the installation)",
+};
+
+void drawCheck(HDC dc, int cx, int cy, int radius)
+{
+    HPEN pen = ::CreatePen(PS_SOLID, std::max(2, radius / 3), RGB(255, 255, 255));
+    HGDIOBJ old = ::SelectObject(dc, pen);
+    ::MoveToEx(dc, cx - radius / 2, cy, nullptr);
+    ::LineTo(dc, cx - radius / 8, cy + radius / 2);
+    ::LineTo(dc, cx + radius / 2, cy - radius / 2);
+    ::SelectObject(dc, old);
+    ::DeleteObject(pen);
+}
+
+void drawChevron(HDC dc, int cx, int cy, int radius, COLORREF color)
+{
+    HPEN pen = ::CreatePen(PS_SOLID, std::max(2, radius / 4), color);
+    HGDIOBJ old = ::SelectObject(dc, pen);
+    const int step = radius / 3;
+    for (int i = 0; i < 2; ++i)
+    {
+        const int x = cx - step + i * step;
+        ::MoveToEx(dc, x, cy - radius / 2, nullptr);
+        ::LineTo(dc, x + step, cy);
+        ::LineTo(dc, x, cy + radius / 2);
+    }
+    ::SelectObject(dc, old);
+    ::DeleteObject(pen);
+}
+
+void drawCircle(HDC dc, int cx, int cy, int radius, COLORREF fill)
+{
+    HBRUSH brush = ::CreateSolidBrush(fill);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, fill);
+    HGDIOBJ oldBrush = ::SelectObject(dc, brush);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    ::Ellipse(dc, cx - radius, cy - radius, cx + radius + 1, cy + radius + 1);
+    ::SelectObject(dc, oldBrush);
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(brush);
+    ::DeleteObject(pen);
+}
 
 class ImageModule final : public PresentationModule
 {
@@ -28,108 +115,131 @@ public:
     Layout layout(int width, int height) const override
     {
         Layout out;
-        // 图占主体，文字压在下三分之一：标题 72%、进度 86%
-        // 标题 68%、阶段文案 78%：两段之间留 10% 的空档。
-        // 第一版写成 72%/76%，48px 高的标题框和文案框叠了一段，截图里出现重影。
-        out.title = {80, height * 68 / 100, width - 80, height * 68 / 100 + 48};
-        out.progress = {80, height * 86 / 100, width - 80, height * 86 / 100 + 6};
-        out.caption = {80, height * 78 / 100, width - 200, height * 85 / 100};
-        out.detail = {80, height * 88 / 100, width - 200, height * 96 / 100};
-        out.stats = {80, height - 44, width - 80, height - 14};
+        const int bandTop = height * kBandTopPer10000 / 10000;
+        // 带至少 8px：再小圆和字都糊成一团，宁可让它超出比例一点
+        const int bandHeight = std::max(8, height * kBandHeightPer10000 / 10000);
+        out.progress = {0, bandTop, width, bandTop + bandHeight};
+        out.title = {
+            0,
+            height * kCenterTopPer10000 / 10000,
+            width,
+            height * kCenterTopPer10000 / 10000 + height * kCenterHeightPer10000 / 10000,
+        };
+        // 四段文字：caption 给第一段，detail 给整条文字带（单测与验收按带取）
+        out.caption = {
+            width * kLabelLeftPer10000[0] / 10000,
+            bandTop,
+            width,
+            bandTop + bandHeight,
+        };
+        out.detail = {0, bandTop, width, bandTop + bandHeight};
+        out.stats = {0, 0, 0, 0};
         return out;
     }
 
     void paint(HDC dc, const Scene& scene, BackgroundSource* background) const override
     {
-        const bool hasImage = background != nullptr && background->hasImage() &&
-            background->paint(dc, scene.width, scene.height);
-        if (!hasImage)
-        {
-            // 没图就老实用深色底，不画假图形 —— 这一格的全部价值在图
-            const RECT full = {0, 0, scene.width, scene.height};
-            fillRectColor(dc, full, RGB(20, 26, 34));
-        }
-        else
-        {
-            // 图铺满后，下半部压一条渐隐暗带（GDI 无 alpha，用逐行加深模拟）
-            paintScrim(dc, scene.width, scene.height, 62, RGB(16, 20, 26));
-        }
-
-        paintBar(dc, scene);
-        paintTexts(dc, scene);
+        // 自己不铺底：背景是 ScDeployBG（页面）的活
+        (void)background;
+        paintBand(dc, scene);
+        paintStages(dc, scene);
+        paintCenterText(dc, scene);
     }
 
 private:
-    static void paintBar(HDC dc, const Scene& scene)
+    static void paintBand(HDC dc, const Scene& scene)
     {
         const Layout rects = ImageModule().layout(scene.width, scene.height);
-        const ModuleColor colors = resolveColors(scene, imageColors());
-        fillRectColor(dc, rects.progress, colors.track);
+        const int height = rects.progress.bottom - rects.progress.top;
+        const int radius = std::max<int>(2, height / 2);
 
-        RECT fillArea = rects.progress;
-        fillArea.right =
-            rects.progress.left + (rects.progress.right - rects.progress.left) * scene.percent / 100;
-        if (fillArea.right > fillArea.left)
-        {
-            fillRectColor(dc, fillArea, colors.fill);
-        }
-
-        char percent[16] = {};
-        std::snprintf(percent, sizeof(percent), "%d%%", scene.percent);
-        HFONT font = makeFont(dc, 13, FW_NORMAL, L"Microsoft YaHei");
-        RECT area = {
-            rects.progress.left, rects.progress.top - 26, rects.progress.left + 120, rects.progress.top
-        };
-        drawTextAligned(
-            dc, area, toWideText(percent), RGB(230, 240, 235), font, DT_LEFT | DT_SINGLELINE | DT_BOTTOM
+        // 整条带先画成「未完成」的灰蓝
+        HBRUSH trackBrush = ::CreateSolidBrush(kTrack);
+        HPEN trackPen = ::CreatePen(PS_SOLID, 1, kTrack);
+        HGDIOBJ oldBrush = ::SelectObject(dc, trackBrush);
+        HGDIOBJ oldPen = ::SelectObject(dc, trackPen);
+        ::RoundRect(
+            dc, 0, rects.progress.top, scene.width + 1, rects.progress.bottom + 1, radius * 2, radius * 2
         );
-        ::DeleteObject(font);
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
+        ::DeleteObject(trackBrush);
+        ::DeleteObject(trackPen);
+
+        // 已完成段：亮蓝，用同一个圆角矩形当裁剪区，切口才不会咬掉圆角
+        const int filled = scene.width * std::max(0, std::min(100, scene.percent)) / 100;
+        if (filled <= 0)
+        {
+            return;
+        }
+        const int saved = ::SaveDC(dc);
+        HRGN bandRegion = ::CreateRoundRectRgn(
+            0, rects.progress.top, scene.width + 1, rects.progress.bottom + 1, radius * 2, radius * 2
+        );
+        ::SelectClipRgn(dc, bandRegion);
+        ::DeleteObject(bandRegion);
+        const RECT fillRect = {0, rects.progress.top, filled, rects.progress.bottom};
+        fillRectColor(dc, fillRect, kFill);
+        ::RestoreDC(dc, saved);
     }
 
-    static void paintTexts(HDC dc, const Scene& scene)
+    static void paintStages(HDC dc, const Scene& scene)
     {
         const Layout rects = ImageModule().layout(scene.width, scene.height);
-        const COLORREF color = scene.hasFontColor ? scene.fontColor : RGB(240, 246, 250);
-        HFONT titleFont = makeFont(dc, 24, FW_SEMIBOLD, L"Microsoft YaHei");
-        HFONT body = makeFont(dc, 14, FW_NORMAL, L"Microsoft YaHei");
-        HFONT mono = makeFont(dc, 12, FW_NORMAL, L"Consolas");
+        const int radius = std::max<int>(4, (rects.progress.bottom - rects.progress.top) / 2);
+        const int centerY = (rects.progress.top + rects.progress.bottom) / 2;
+        const COLORREF textColor = scene.hasFontColor ? scene.fontColor : RGB(255, 255, 255);
+        const int fontPt = std::max(7, scene.height * kLabelPtPer1000 / 1000);
 
-        const std::string title = scene.title.empty() ? "正在部署系统，请稍候…" : scene.title;
+        for (int i = 0; i < 4; ++i)
+        {
+            const int cx = scene.width * kCircleCenterPer10000[i] / 10000;
+            const bool done = i < scene.curStage;
+            const bool current = i == scene.curStage;
+            const COLORREF circleFill = done ? kDoneCircle : (current ? kCurrentCircle : kPendingCircle);
+            drawCircle(dc, cx, centerY, radius, circleFill);
+            if (done)
+            {
+                drawCheck(dc, cx, centerY, radius);
+            }
+            else
+            {
+                drawChevron(dc, cx, centerY, radius, current ? kCurrentGlyph : RGB(255, 255, 255));
+            }
+
+            // 文案：模块页配了四段就用配的，没配用 SC 的这一格默认值
+            std::wstring text = kDefaultLabels[i];
+            if (!scene.stageTitles[i].empty())
+            {
+                text = toWideText(scene.stageTitles[i]);
+            }
+            const int left = scene.width * kLabelLeftPer10000[i] / 10000;
+            RECT area = {
+                left,
+                rects.progress.top,
+                scene.width,
+                rects.progress.bottom,
+            };
+            HFONT font = makeFont(dc, fontPt, FW_NORMAL, L"Microsoft YaHei");
+            drawTextAligned(dc, area, text, textColor, font, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            ::DeleteObject(font);
+        }
+    }
+
+    static void paintCenterText(HDC dc, const Scene& scene)
+    {
+        if (scene.centerText.empty())
+        {
+            return;
+        }
+        const Layout rects = ImageModule().layout(scene.width, scene.height);
+        const COLORREF color = scene.hasFontColor ? scene.fontColor : RGB(255, 255, 255);
+        HFONT font =
+            makeFont(dc, std::max(8, scene.height * kCenterPtPer1000 / 1000), FW_NORMAL, L"Microsoft YaHei");
         drawTextAligned(
-            dc, rects.title, toWideText(title), color, titleFont, DT_LEFT | DT_SINGLELINE | DT_VCENTER
+            dc, rects.title, toWideText(scene.centerText), color, font, DT_CENTER | DT_SINGLELINE | DT_VCENTER
         );
-
-        int y = rects.caption.top;
-        if (!scene.stageTitle.empty())
-        {
-            drawTextLeft(dc, rects.caption.left, y, toWideText(scene.stageTitle), RGB(226, 232, 240), body);
-            y += 24;
-        }
-        if (!scene.stageText.empty())
-        {
-            drawTextLeft(dc, rects.caption.left, y, toWideText(scene.stageText), RGB(190, 200, 214), body);
-        }
-        if (!scene.taskText.empty())
-        {
-            drawTextLeft(
-                dc, rects.detail.left, rects.detail.top, toWideText(scene.taskText), RGB(196, 206, 220), body
-            );
-        }
-
-        std::string stats = std::to_string(scene.doneTasks) + " / " + std::to_string(scene.totalTasks);
-        if (!scene.timeLine.empty())
-        {
-            stats += "    " + scene.timeLine;
-        }
-        if (!scene.hotkeyHint.empty())
-        {
-            stats += "    " + scene.hotkeyHint;
-        }
-        drawTextLeft(dc, rects.stats.left, rects.stats.top, toWideText(stats), RGB(176, 186, 200), mono);
-
-        ::DeleteObject(titleFont);
-        ::DeleteObject(body);
-        ::DeleteObject(mono);
+        ::DeleteObject(font);
     }
 };
 
@@ -137,7 +247,8 @@ private:
 
 ModuleColor imageColors()
 {
-    return ModuleColor{RGB(120, 220, 160), RGB(30, 38, 50)};
+    // 这一格的「主色」就是带的亮蓝
+    return ModuleColor{kFill, kTrack};
 }
 
 PresentationModule* createImageModule()

@@ -977,17 +977,22 @@ void GraphProgressPage::paint(HDC dc)
     static const char* const kStageTexts[4] = {
         "收集信息与初始化安装", "最小化安装Windows", "注册系统组件与服务", "完成系统配置并清理"
     };
+    // 这两串是**模块1**的设计期文案。模块3 不画四段（它只有一行中央字），
+    // 模块4 的四段是它自己的中英双语文案（初始化 / 安装 Windows / …），
+    // 所以只有 grid 才回落到这里 —— 回落给别的模块，屏幕上就会出现
+    // 「开始信息」这种模块1 的词挂在模块4 的带子里（实测比图发现的）。
+    const bool usesStageWords = std::string(presentation_.module) == "grid";
     for (std::size_t i = 0; i < scene.stageTitles.size(); ++i)
     {
         scene.stageTitles[i] =
-            presentation_.hasModuleStages ? presentation_.moduleStageTitles[i] : kStageTitles[i];
+            presentation_.hasModuleStages ? presentation_.moduleStageTitles[i] : std::string();
         scene.stageTexts[i] =
-            presentation_.hasModuleStages ? presentation_.moduleStageTexts[i] : kStageTexts[i];
-        if (scene.stageTitles[i].empty())
+            presentation_.hasModuleStages ? presentation_.moduleStageTexts[i] : std::string();
+        if (usesStageWords && scene.stageTitles[i].empty())
         {
             scene.stageTitles[i] = kStageTitles[i];
         }
-        if (scene.stageTexts[i].empty())
+        if (usesStageWords && scene.stageTexts[i].empty())
         {
             scene.stageTexts[i] = kStageTexts[i];
         }

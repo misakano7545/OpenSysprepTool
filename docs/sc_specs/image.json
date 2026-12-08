@@ -1,0 +1,103 @@
+{
+  "module": "image",
+  "label": "图片控件部署模块",
+  "source": "SC 3.0.0.178 真机部署帧 1718x918（doc §11.37）",
+  "width": 1718,
+  "height": 918,
+  "band": {
+    "top": 829,
+    "bottom": 856,
+    "height": 28,
+    "topPer10000": 9031,
+    "heightPer10000": 305,
+    "left": 0,
+    "right": 1717,
+    "fullWidth": true,
+    "cornerRadiusFromHeight": 0.5,
+    "trackColor": [
+      33,
+      59,
+      83
+    ],
+    "fillColor": [
+      2,
+      105,
+      195
+    ],
+    "fillPercentAtStage3": 73.2,
+    "fillPercentAtStage4": 99.9
+  },
+  "stageAnchors": {
+    "circleCentersPer10000": [
+      178,
+      2494,
+      4968,
+      7527
+    ],
+    "labelLeftPer10000": [
+      611,
+      2934,
+      5349,
+      7963
+    ],
+    "circleDiameterPer10000": 305,
+    "circleCenterYPer10000": 9183,
+    "labelInkHeight": 12,
+    "labelTopPer10000": 9129
+  },
+  "circleStyles": {
+    "done": {
+      "fill": [
+        1,
+        94,
+        177
+      ],
+      "glyph": "check",
+      "glyphColor": [
+        255,
+        255,
+        255
+      ]
+    },
+    "current": {
+      "fill": [
+        255,
+        255,
+        255
+      ],
+      "glyph": "chevron",
+      "glyphColor": [
+        0,
+        120,
+        215
+      ]
+    },
+    "pending": {
+      "fill": [
+        99,
+        121,
+        139
+      ],
+      "glyph": "chevron",
+      "glyphColor": [
+        255,
+        255,
+        255
+      ]
+    }
+  },
+  "labels": [
+    "初始化 (Initialization settings)",
+    "安装 Windows (Install windows)",
+    "安装应用程序 (Install the application)",
+    "完成安装 (Complete the installation)"
+  ],
+  "centerText": {
+    "topPer10000": 8420,
+    "inkHeight": 25,
+    "centered": true
+  },
+  "background": {
+    "paintedByModule": false
+  }
+}

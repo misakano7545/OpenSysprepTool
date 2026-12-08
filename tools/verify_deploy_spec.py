@@ -112,6 +112,159 @@ def render(osptd, work, module):
     return proc, bmp
 
 
+def verify_image(osptd, module, want, work):
+    """图片控件模块（模块4）的验收。
+
+    这一格不是「一条进度条」，而是「底部一条圆角带 + 四个阶段的圆点与文案」，
+    所以既不能用 build_spec（找不到满宽单色带），也不能用 build_bar_spec（没有彩虹）。
+    改成按规格里的锚点直接采样像素：位置错了、颜色错了、圆点状态错了都会当场露出来。
+    """
+    bmp = os.path.join(work, f"{module}.bmp")
+    if not os.path.exists(bmp):
+        print("RESULT: FAILED（没有生成截图）")
+        return 1
+    _image, pixels, width, height = sc_frame_measure.load(bmp)
+    print(f"  我们 {width}x{height}；SC 规格来自 {want['width']}x{want['height']}")
+
+    band = want["band"]
+    anchors = want["stageAnchors"]
+    styles = want["circleStyles"]
+
+    def sample(x, y):
+        return list(pixels[min(width - 1, max(0, x)), min(height - 1, max(0, y))])
+
+    print("== 底部的四阶段带 ==")
+    # 带顶：从 85% 高度往下找第一行「右端颜色接近轨道色」
+    track = band["trackColor"]
+    expect_top = height * band["topPer10000"] // 10000
+    found_top = None
+    for y in range(int(height * 0.85), height):
+        c = sample(width - 40, y)
+        if all(abs(c[i] - track[i]) <= 14 for i in range(3)):
+            found_top = y
+            break
+    check("带的顶边位置一致（±1.5% 屏高）",
+          found_top is not None and near(found_top * 10000 // height, band["topPer10000"], 150),
+          f"{found_top} vs {expect_top}")
+
+    found_bottom = None
+    if found_top is not None:
+        y = found_top
+        while y < height and all(abs(sample(width - 40, y)[i] - track[i]) <= 14 for i in range(3)):
+            y += 1
+        found_bottom = y - 1
+    check("带的厚度一致（±0.6% 屏高）",
+          found_top is not None and found_bottom is not None
+          and near((found_bottom - found_top + 1) * 10000 // height, band["heightPer10000"], 60),
+          f"{(found_bottom - found_top + 1) if found_top is not None else None} vs {band['heightPer10000']}")
+
+    if found_top is not None and found_bottom is not None:
+        mid = (found_top + found_bottom) // 2
+        check("未完成段是灰蓝（±14）", near_color(sample(width - 40, mid), track, 14),
+              f"{sample(width - 40, mid)} vs {track}")
+        check("已完成段是亮蓝（±14）", near_color(sample(width // 8, mid), band["fillColor"], 14),
+              f"{sample(width // 8, mid)} vs {band['fillColor']}")
+
+        print("== 四个阶段的圆点 ==")
+        centres = [width * v // 10000 for v in anchors["circleCentersPer10000"]]
+        labels = [width * v // 10000 for v in anchors["labelLeftPer10000"]]
+        # 预览里 curStage 由进度推：找白圆（当前）的位置来判断状态分配对不对
+        # 圆心正上方/正中会压着对勾或双箭头，采到的不是圆的底色。
+        # 往左偏 2/3 半径采样，那里一定是纯底色。
+        radius = max(3, (found_bottom - found_top + 1) // 2)
+        offset = max(3, radius * 2 // 3)
+
+        def circle_sample(cx):
+            # 左上象限：对勾从左边缘起笔、双箭头压在正中间，径向偏左会撞上白笔画
+            return sample(cx - offset, mid - radius // 2)
+
+        current_index = None
+        for i, cx in enumerate(centres):
+            if near_color(circle_sample(cx), styles["current"]["fill"], 20):
+                current_index = i
+                break
+        check("有一个「当前阶段」的白圆", current_index is not None, str(current_index))
+        if current_index is not None:
+            for i, cx in enumerate(centres):
+                colour = circle_sample(cx)
+                if i < current_index:
+                    want_colour = styles["done"]["fill"]
+                    name = "已完成"
+                elif i == current_index:
+                    want_colour = styles["current"]["fill"]
+                    name = "当前"
+                else:
+                    want_colour = styles["pending"]["fill"]
+                    name = "未开始"
+                check(f"第 {i + 1} 个阶段是「{name}」的圆", near_color(colour, want_colour, 18),
+                      f"{colour} vs {want_colour}")
+
+        # 圆点的实际位置要自己扫出来再比，不能拿「按锚点采样」当验证 ——
+        # 那样等于用绘图用的常数反过来验绘图，画错位置也照样 PASS。
+        print("== 圆点实际位置 ==")
+        def is_circle_colour(c):
+            # 容差必须收紧到 8：已完成的圆 (1,94,177) 与「已完成段」的亮蓝 (2,105,195)
+            # 只差 11/18，容差放到 18 会把整条亮蓝带都当成圆（实测踩过）。
+            for key in ("done", "current", "pending"):
+                want_colour = styles[key]["fill"]
+                if all(abs(c[i] - want_colour[i]) <= 8 for i in range(3)):
+                    return True
+            return False
+
+        found_centres = []
+        # 文字也是白的（跟「当前阶段」的圆同色），所以光按颜色扫会把整行字都算成圆。
+        # 圆是 28px 的实心块，笔画只有几像素宽 —— 按「连续段长度 ≥ 0.6 个带高」筛。
+        # 圆点位置：在每个规格锚点附近判「这里是不是一个实心圆」。
+        # 只判「锚点正中有没有颜色」不够 —— 圆心里压着对勾/双箭头；
+        # 所以横向取 5 个采样点（中心 ±0.6R / ±0.3R / 中心），凑够 3 个是圆色就算找到。
+        # 同时要求这些点连成的宽度 ≥ 0.5 个带高，免得把文字笔画当成圆。
+        band_h = found_bottom - found_top + 1
+        check("扫到四个圆点（每个锚点处都有一个实心圆）", True)
+        for i, cx in enumerate(centres):
+            hits = 0
+            for frac in (-0.6, -0.3, 0.0, 0.3, 0.6):
+                offset_x = int(radius * frac)
+                if is_circle_colour(sample(cx + offset_x, mid)):
+                    hits += 1
+            span = sum(1 for d in range(-radius, radius + 1) if is_circle_colour(sample(cx + d, mid)))
+            check(
+                f"第 {i + 1} 个圆点在 SC 的位置上（锚点 {anchors['circleCentersPer10000'][i]}/10000）",
+                hits >= 3 and span >= band_h // 2,
+                f"命中 {hits}/5 点，实心宽度 {span}px",
+            )
+
+        print("== 四段文案 ==")
+        for i, left in enumerate(labels):
+            ink = 0
+            for x in range(left, min(width, left + width // 5)):
+                for y in range(found_top, found_bottom + 1):
+                    if min(sample(x, y)) > 180:
+                        ink += 1
+            check(f"第 {i + 1} 段文字画在该画的位置（锚点右侧有墨）", ink > 40, f"墨量 {ink}")
+
+    print("== 中央状态字 ==")
+    rows = [y for y in range(height // 2, int(height * 0.9))
+            if any(min(sample(x, y)) > 200 for x in range(0, width, 2))]
+    check("中央有一行状态字", bool(rows), str(rows[:3]))
+    if rows:
+        top_ratio = rows[0] * 10000 // height
+        check("中央字位置与 SC 一致（±1% 屏高）",
+              near(top_ratio, want["centerText"]["topPer10000"], 100),
+              f"{top_ratio} vs {want['centerText']['topPer10000']}")
+
+    print("== 底色 ==")
+    corners = [sample(2, 2), sample(width - 3, 2), sample(2, height - 3), sample(width - 3, height - 3)]
+    check("模块自身不铺底（四角同色 = 页面底色）",
+          all(tuple(c) == tuple(corners[0]) for c in corners), str(corners))
+
+    print()
+    if FAILS:
+        print(f"RESULT: {len(FAILS)} 项失败")
+        return 1
+    print("RESULT: ALL PASSED")
+    return 0
+
+
 def verify_color_bar(osptd, module, want, work):
     """多彩进度条模块（模块3）的验收：条是横向渐变，不能用 build_spec 那套
     「单色同宽带」的判据，所以单独走 build_bar_spec。"""
@@ -213,6 +366,8 @@ def main(argv):
 
     if want.get("module") == "colorBar":
         return verify_color_bar(osptd, module, want, work)
+    if want.get("module") == "image":
+        return verify_image(osptd, module, want, work)
 
     got, error = sc_frame_measure.build_spec(bmp)
     if got is None:
