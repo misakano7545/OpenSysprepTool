@@ -1,6 +1,7 @@
 #include "core/sysprep.hpp"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <chrono>
@@ -148,6 +149,53 @@ PeVersion readPeOsVersion(const std::string& utf8Path)
     result.minor = readU16(head, optional + 42);
     result.ok = true;
     return result;
+}
+
+// 审核模式下「系统准备工具」界面常驻桌面，它占着 sysprep 的单实例锁：此时再起
+// sysprep.exe 只会弹「此应用程序的其他副本已经在运行」并卡在那个模态框上（19045 实测）。
+// 有可见窗口的那个就是界面，关掉等同点「取消」；没有窗口的是正在跑的封装，绝不去碰。
+std::vector<DWORD> sysprepProcessIds()
+{
+    std::vector<DWORD> pids;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+    {
+        return pids;
+    }
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry))
+    {
+        do
+        {
+            if (::lstrcmpiW(entry.szExeFile, L"sysprep.exe") == 0)
+            {
+                pids.push_back(entry.th32ProcessID);
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return pids;
+}
+
+struct WindowCloser
+{
+    const std::vector<DWORD>* pids = nullptr;
+    std::size_t closed = 0;
+};
+
+BOOL CALLBACK closeVisibleWindow(HWND window, LPARAM param)
+{
+    auto* closer = reinterpret_cast<WindowCloser*>(param);
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(window, &pid);
+    const bool ours = std::find(closer->pids->begin(), closer->pids->end(), pid) != closer->pids->end();
+    if (ours && ::IsWindowVisible(window) && ::GetWindow(window, GW_OWNER) == nullptr)
+    {
+        ::PostMessageW(window, WM_CLOSE, 0, 0);
+        ++closer->closed;
+    }
+    return TRUE;
 }
 
 } // namespace
@@ -726,6 +774,32 @@ run(const Report& report,
     // 重定向到 SysWOW64 的坑（sysprep.exe 只在 System32 下）。
     std::string line = buildCommandLine(options, program);
     result.commandLine = line;
+
+    // 单实例锁：审核模式常驻的 sysprep 界面不收掉，新起的进程会卡在模态框上不返回。
+    const std::vector<DWORD> running = sysprepProcessIds();
+    if (!running.empty())
+    {
+        WindowCloser closer;
+        closer.pids = &running;
+        ::EnumWindows(closeVisibleWindow, reinterpret_cast<LPARAM>(&closer));
+        if (closer.closed > 0)
+        {
+            result.notes.push_back(
+                "已关闭审核模式常驻的 sysprep 界面（" + std::to_string(closer.closed) +
+                " 个窗口），它占着单实例锁"
+            );
+            ::Sleep(500);
+        }
+        const std::vector<DWORD> leftover = sysprepProcessIds();
+        if (!leftover.empty())
+        {
+            result.blocked = true;
+            result.error = "已有 " + std::to_string(leftover.size()) +
+                " 个 sysprep.exe 在运行且没有可关闭的界面（正在进行的一次封装），拒绝再起一个："
+                "两个实例只会互相挡在单实例锁上";
+            return result;
+        }
+    }
 
     // 判定只看 tag 在不在，所以上一轮留下的 tag 必须先清掉 ——
     // 留着它，这一轮即便失败也会被读成成功，那是伪造结果，比直接失败更糟。

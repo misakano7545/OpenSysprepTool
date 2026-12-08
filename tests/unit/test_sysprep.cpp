@@ -554,6 +554,60 @@ TEST_CASE("sysprep: run 退出码 0 但没有 tag 时按失败处理")
     CHECK(hasNote(outcome, "未生成成功标记"));
 }
 
+TEST_CASE("sysprep: 已有 sysprep.exe 在跑时拒绝再起一个")
+{
+    // 审核模式常驻的 sysprep 界面占着单实例锁：再起一个只会弹
+    // 「此应用程序的其他副本已经在运行」并卡住（19045 实测）。
+    // 这里造一个没有窗口的 sysprep.exe（真正在跑的封装就是这样），必须被拦下。
+    const std::filesystem::path root = makeTempDir("ospt-sysprep-run-busy");
+    const std::filesystem::path squatter = root / "sysprep.exe";
+
+    wchar_t systemDir[MAX_PATH] = {};
+    REQUIRE(GetSystemDirectoryW(systemDir, MAX_PATH) > 0);
+    const std::filesystem::path cmd = std::filesystem::path(systemDir) / "cmd.exe";
+    std::error_code copyError;
+    std::filesystem::copy_file(cmd, squatter, std::filesystem::copy_options::overwrite_existing, copyError);
+    REQUIRE_FALSE(copyError);
+
+    std::wstring commandLine = L"\"" + squatter.wstring() + L"\" /c ping -n 30 127.0.0.1 > nul";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    REQUIRE(CreateProcessW(
+        nullptr,
+        commandLine.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &startup,
+        &process
+    ));
+    struct Reaper
+    {
+        HANDLE handle = nullptr;
+        ~Reaper()
+        {
+            if (handle != nullptr)
+            {
+                TerminateProcess(handle, 1);
+                WaitForSingleObject(handle, 5000);
+                CloseHandle(handle);
+            }
+        }
+    } reaper{process.hProcess};
+    CloseHandle(process.hThread);
+
+    const sysprep::RunResult outcome =
+        sysprep::run(readyReport(), readyOptions(), false, fakeSysprep(), pathUtf8(root));
+
+    CHECK(outcome.blocked);
+    CHECK_FALSE(outcome.attempted);
+    CHECK(outcome.error.find("已有") != std::string::npos);
+}
+
 TEST_CASE("sysprep: run 启动前先清掉上一轮遗留的成功标记")
 {
     // 这是最容易把失败读成成功的地方：tag 是判定依据，而上一轮留下的 tag
