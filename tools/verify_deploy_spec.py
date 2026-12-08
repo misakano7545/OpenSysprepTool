@@ -43,7 +43,12 @@ SCENE_DEFAULTS = {
             "注册系统组件与服务",
             "完成系统配置并清理",
         ],
-    }
+    },
+    # 模块3 的实测帧里同时开着「快捷键提示」「系统时间」「已用时间」，
+    # 验收也按这个组合渲染 —— 只验条不验字的话，右下那两行画错位置也发现不了。
+    "colorBar": {
+        "fontColor": "#FFFFFF",
+    },
 }
 
 
@@ -58,9 +63,11 @@ def near(actual, expected, tolerance):
 
 
 def near_color(actual, expected, tolerance=10):
-    return actual is not None and expected is not None and all(
-        abs(actual[i] - expected[i]) <= tolerance for i in range(3)
-    )
+    if actual is None or expected is None:
+        return False
+    if len(actual) < 3 or len(expected) < 3:
+        return False
+    return all(abs(actual[i] - expected[i]) <= tolerance for i in range(3))
 
 
 def write_plan(directory, module):
@@ -74,8 +81,15 @@ def write_plan(directory, module):
             "module": module,
             "background": "none",
             "title": "",
-            "showElapsed": False,
-            "showInstallTimer": True,
+            "showElapsed": module == "colorBar",
+            "showInstallTimer": module != "colorBar",
+            "showSystemTime": module == "colorBar",
+            "enableHotkeys": module == "colorBar",
+            "hotkeys": [
+                {"tip": "F1:任务管理器", "key": "F1", "tool": "%windir%\system32\taskmgr.exe"},
+                {"tip": "F2:设备管理器", "key": "F2", "tool": "%windir%\system32\devmgmt.msc"},
+                {"tip": "F3:命令提示符", "key": "F3", "tool": "%windir%\system32\cmd.exe"},
+            ],
             "moduleStyles": [style],
         },
         "phases": [
@@ -96,6 +110,76 @@ def render(osptd, work, module):
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
     )
     return proc, bmp
+
+
+def verify_color_bar(osptd, module, want, work):
+    """多彩进度条模块（模块3）的验收：条是横向渐变，不能用 build_spec 那套
+    「单色同宽带」的判据，所以单独走 build_bar_spec。"""
+    bmp = os.path.join(work, f"{module}.bmp")
+    got, error = sc_frame_measure.build_bar_spec(bmp)
+    if got is None:
+        print(f"RESULT: FAILED（量不出我们自己的画面：{error}）")
+        return 1
+    print(f"  我们 {got['width']}x{got['height']}；SC 规格来自 {want['width']}x{want['height']}")
+
+    gb = got["bar"]
+    wb = want["bar"]
+
+    print("== 进度条 ==")
+    check("条顶位置一致（±1.5% 屏高）", near(gb["topPer10000"], wb["topPer10000"], 150),
+          f"{gb['topPer10000']} vs {wb['topPer10000']}")
+    check("条厚一致（±0.6% 屏高）", near(gb["heightPer10000"], wb["heightPer10000"], 60),
+          f"{gb['heightPer10000']} vs {wb['heightPer10000']}")
+    check("满宽（左右贴边）", gb["fullWidth"] and gb["left"] == 0, f"{gb['left']}..{gb['right']}")
+    check("描边色与 SC 一致（±10）", near_color(gb["borderColor"], wb["borderColor"]),
+          f"{gb['borderColor']} vs {wb['borderColor']}")
+    check("轨道色与 SC 一致（±10）", near_color(gb["trackColor"], wb["trackColor"]),
+          f"{gb['trackColor']} vs {wb['trackColor']}")
+
+    # 渐变：起点、中点、终点三个位置逐字节比。只比端点的话，
+    # 中间画成别的色阶也能蒙过去。
+    for index, name in ((0, "起点"), (len(wb["ramp"]) // 2, "中点"), (len(wb["ramp"]) - 1, "终点")):
+        wst = wb["ramp"][index]
+        gst = gb["ramp"][index] if index < len(gb["ramp"]) else None
+        check(f"渐变{name}色一致（±12）",
+              gst is not None and near_color(gst["rgb"], wst["rgb"], 12),
+              f"{(gst or {}).get('rgb')} vs {wst['rgb']}")
+
+    print("== 文字 ==")
+    wc = want.get("centerText") or {}
+    gc = got.get("centerText") or {}
+    if wc:
+        check("中央状态字在（与模块1 同一位置，±1% 屏高）",
+              gc and near(gc["topPer10000"], wc["topPer10000"], 100),
+              f"{(gc or {}).get('topPer10000')} vs {wc['topPer10000']}")
+        check("中央状态字水平居中", bool(gc and gc.get("centered")), str(gc and gc.get("centered")))
+
+    wl = want.get("rightLines") or []
+    gl = got.get("rightLines") or []
+    check("条下方有快捷键提示与时间两行", len(gl) == len(wl), f"{len(gl)} vs {len(wl)}")
+    for i in range(min(len(gl), len(wl))):
+        check(f"第 {i + 1} 行顶部位置一致（±1% 屏高）",
+              near(gl[i]["topPer10000"], wl[i]["topPer10000"], 100),
+              f"{gl[i]['topPer10000']} vs {wl[i]['topPer10000']}")
+        check(f"第 {i + 1} 行右对齐边距一致（±0.6% 屏宽）",
+              near(gl[i]["rightMarginPer10000"], wl[i]["rightMarginPer10000"], 60),
+              f"{gl[i]['rightMarginPer10000']} vs {wl[i]['rightMarginPer10000']}")
+
+    print("== 底色 ==")
+    bg = got.get("background") or {}
+    # 模块自己不铺底：四个角必须是页面给的底色（预览时是纯黑/纯白由页面决定），
+    # 只要不是模块画的渐变就算过 —— 这里用「四角同色」当判据。
+    corners = [bg.get("topLeft"), bg.get("topRight"), bg.get("bottomLeft"), bg.get("bottomRight")]
+    check("模块自身不铺底（四角同色 = 页面底色）",
+          all(c is not None for c in corners) and all(tuple(c) == tuple(corners[0]) for c in corners),
+          str(corners))
+
+    print()
+    if FAILS:
+        print(f"RESULT: {len(FAILS)} 项失败")
+        return 1
+    print("RESULT: ALL PASSED")
+    return 0
 
 
 def main(argv):
@@ -126,6 +210,9 @@ def main(argv):
     if not os.path.exists(bmp):
         print("RESULT: FAILED（没有生成截图）")
         return 1
+
+    if want.get("module") == "colorBar":
+        return verify_color_bar(osptd, module, want, work)
 
     got, error = sc_frame_measure.build_spec(bmp)
     if got is None:

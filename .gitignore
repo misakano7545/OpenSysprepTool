@@ -34,3 +34,6 @@ evidence.txt
 conclusion.txt
 pr.diff
 *.log
+
+# ---- 取证工作目录（抓的帧、探测日志，不进仓库）----
+work/

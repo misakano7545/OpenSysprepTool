@@ -108,10 +108,15 @@ def main():
             "resolutionY": 0,
             "fontColor": "#F0F0F0",
         }
-        plain = write_plan(os.path.join(work, "plain"), dict(base))
+        # 「换条色画面必须变」这一条挂在模块1 上：SC 的 scset.ini 里只有
+        # [ScProcessBar.exe] 有 ProBarPositionColor / FontHotColor，
+        # 模块3 的 [ScColourPb.exe] 只有 PBType 与 FontColor —— 它的彩虹条本来
+        # 就不是用户能配的颜色，拿它验「换色生效」会验出假红。
+        color_base = dict(base, module="grid")
+        plain = write_plan(os.path.join(work, "plain"), dict(color_base))
         red = write_plan(
             os.path.join(work, "red"),
-            dict(base, moduleStyles=[{"id": "colorBar", "barHotColor": "#FF0000"}]),
+            dict(color_base, moduleStyles=[{"id": "grid", "barHotColor": "#FF0000"}]),
         )
         plain_bmp = os.path.join(work, "plain.bmp")
         red_bmp = os.path.join(work, "red.bmp")

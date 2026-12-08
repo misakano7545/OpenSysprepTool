@@ -420,8 +420,162 @@ def measure_background(pixels, width, height):
         "topLeft": corner,
         "topRight": sample(width - 3, 2),
         "bottomLeft": sample(2, height - 3),
+        "bottomRight": sample(width - 3, height - 3),
         "isGradient": center != corner,
     }
+
+
+def is_vivid(c):
+    """多彩条的填充色：高饱和 + 亮 + 蓝通道不是最大的那个。
+    只判「饱和 + 亮」会把背景也算进来 —— 背景中心 RGB(11,163,249) 的 max-min 也有 238；
+    但背景与条的区别很干脆：背景是蓝通道占优，条的填充是红或绿占优，
+    轨道灰 (93,93,93) 与白字 (255,255,255) 则饱和度为 0。"""
+    return max(c) - min(c) >= 110 and max(c) >= 170 and c[2] < max(c)
+
+
+def find_color_bar(pixels, width, height):
+    """多彩进度条（模块 3）：一条横贯屏幕的细带，填充是横向渐变。
+    先用「高饱和像素占半屏以上」找填充行，再把上下各 1px 的单色描边并进来。"""
+    rows = []
+    step_x = 4
+    need = (width // step_x) * 20 // 100
+    for y in range(height):
+        hits = sum(1 for x in range(0, width, step_x) if is_vivid(pixels[x, y]))
+        if hits >= need:
+            rows.append(y)
+    if not rows:
+        return None
+    top, bottom = rows[0], rows[-1]
+    # 描边：紧邻的上一行 / 下一行若整行是同一个非背景色，算条的边框
+    def uniform_row(y):
+        first = pixels[2, y]
+        for x in range(2, width, 6):
+            if pixels[x, y] != first:
+                return None
+        return first
+
+    # 描边只有 1px，而且是「整行近灰」。上下各查一次，能并进来就并 ——
+    # 不要求上下都有：页面上沿若是渐变背景，上面那行本来就不是单色。
+    border = []
+    for direction in (-1, 1):
+        y = top - 1 if direction < 0 else bottom + 1
+        while 0 <= y < height:
+            c = uniform_row(y)
+            if c is None or max(c) - min(c) > 20 or max(c) < 40:
+                break
+            if not border:
+                border = list(c)
+            if direction < 0:
+                top = y
+            else:
+                bottom = y
+            y += direction
+    return {"top": top, "bottom": bottom, "borderColor": border}
+
+
+def measure_color_bar(pixels, width, height, band):
+    top, bottom = band["top"], band["bottom"]
+    mid = (top + bottom) // 2
+    # 轨道色：右端 1px 是描边（比轨道深一档），不能拿它当轨道。
+    # 判据改成「从这里往右连续 12 个像素同色」——轨道是一整段纯色，渐变段不可能满足。
+    track = None
+    filled = width
+    for x in range(width - 14, 1, -1):
+        c = pixels[x, mid]
+        if all(pixels[x + k, mid] == c for k in range(0, 12)):
+            track = list(c)
+            left = x
+            while left > 1 and pixels[left, mid] == c:
+                left -= 1
+            filled = left + 1
+            break
+
+    # 渐变样本：t = x / filled，与填充百分比无关地铺满整段（实测四个不同进度的帧
+    # 色序完全一致，说明 SC 是把整条彩虹压进已填部分，而不是只露出前面一截）
+    stops = []
+    count = 16
+    for i in range(count + 1):
+        t = i / count
+        x = min(max(1, int(t * (filled - 1))), filled - 1) if filled > 1 else 1
+        stops.append({"t": round(t, 4), "rgb": list(pixels[x, mid])})
+
+    # 竖向剖面：条内部是「顶部一行提亮 + 中间本色 + 下半渐暗」的立体感
+    profile = []
+    for y in range(top, bottom + 1):
+        profile.append(list(pixels[filled // 2 if filled > 2 else 1, y]))
+
+    return {
+        "top": top,
+        "bottom": bottom,
+        "height": bottom - top + 1,
+        "topPer10000": round(top * 10000 / height),
+        "heightPer10000": round((bottom - top + 1) * 10000 / height),
+        "left": 0,
+        "right": width - 1,
+        "fullWidth": True,
+        "squareCorners": True,
+        "borderColor": band["borderColor"],
+        "trackColor": list(track),
+        "fillEnd": filled,
+        "fillPercent": round(filled * 100.0 / width, 2),
+        "ramp": stops,
+        "rampSpansFilled": True,
+        "verticalProfile": profile,
+    }
+
+
+def measure_right_lines(pixels, width, height, bar):
+    """条下方的右对齐文字行（模块 3 是「F1/F2/F3 快捷键提示」+「系统时间/已用时间」两行）。"""
+    lines = []
+    rows = []
+    for y in range(bar["bottom"] + 1, height):
+        if any(is_ink(pixels[x, y], 200) for x in range(0, width, 2)):
+            rows.append(y)
+    if not rows:
+        return lines
+    groups = []
+    current = [rows[0]]
+    for value in rows[1:]:
+        if value - current[-1] <= 6:
+            current.append(value)
+        else:
+            groups.append((current[0], current[-1]))
+            current = [value]
+    groups.append((current[0], current[-1]))
+    for top, bottom in groups:
+        xs = [x for x in range(width) if any(is_ink(pixels[x, y], 200) for y in range(top, bottom + 1))]
+        if not xs:
+            continue
+        lines.append({
+            "top": top,
+            "bottom": bottom,
+            "inkHeight": bottom - top + 1,
+            "left": min(xs),
+            "right": max(xs),
+            "width": max(xs) - min(xs) + 1,
+            "topPer10000": round(top * 10000 / height),
+            "rightMarginPer10000": round((width - 1 - max(xs)) * 10000 / width),
+        })
+    return lines
+
+
+def build_bar_spec(path):
+    """多彩进度条模块（模块 3）的规格。与 build_spec 分开是因为版面结构完全不同：
+    没有分格文字块、没有下划线，条本身是横向渐变。"""
+    image, pixels, width, height = load(path)
+    band = find_color_bar(pixels, width, height)
+    if band is None:
+        return None, "找不到多彩进度条（没有高饱和的横贯细带）"
+    bar = measure_color_bar(pixels, width, height, band)
+    return {
+        "source": path.replace("\\", "/"),
+        "width": width,
+        "height": height,
+        "bar": bar,
+        "rightLines": measure_right_lines(pixels, width, height, bar),
+        "centerText": measure_center_text(pixels, width, height, bar),
+        "background": measure_background(pixels, width, height),
+    }, None
 
 
 def build_spec(path):

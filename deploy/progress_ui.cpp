@@ -100,8 +100,20 @@ std::string formatClock()
 {
     SYSTEMTIME now = {};
     ::GetLocalTime(&now);
-    char buffer[16] = {};
-    std::snprintf(buffer, sizeof(buffer), "%02u:%02u:%02u", now.wHour, now.wMinute, now.wSecond);
+    // SC 实测那一行是「系统时间:2026/12/8 18:54:12」—— 带日期，而且月日不补零。
+    // 只印时分秒的话，屏幕上的信息比 SC 少一截，右对齐后整行还会明显变短。
+    char buffer[32] = {};
+    std::snprintf(
+        buffer,
+        sizeof(buffer),
+        "%u/%u/%u %02u:%02u:%02u",
+        now.wYear,
+        now.wMonth,
+        now.wDay,
+        now.wHour,
+        now.wMinute,
+        now.wSecond
+    );
     return std::string(buffer);
 }
 

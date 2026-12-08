@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -134,7 +135,10 @@ def push_guest_driver(login, vmx, sc_dir, work, commands, step):
         handle.write(source)
 
     cmd_path = os.path.join(work, "sc_driver.cmd")
-    with open(cmd_path, "w", encoding="utf-8", newline="") as handle:
+    # 命令表里带中文（BTN 开始封装 / BTN 确定）。PowerShell 5.1 的 Get-Content 对
+    # 无 BOM 的文件按 ANSI(GBK) 解码，UTF-8 写进去会被读成乱码，
+    # 于是按文字找按钮永远 NOT_FOUND —— 所以这份也要带 BOM。
+    with open(cmd_path, "w", encoding="utf-8-sig", newline="") as handle:
         handle.write("\r\n".join(commands) + "\r\n")
 
     for local, remote in (
@@ -161,6 +165,19 @@ def push_guest_driver(login, vmx, sc_dir, work, commands, step):
             for line in handle:
                 step("    " + line.strip())
     return code == 0
+
+
+def _last_driver_found(work, needle):
+    """驱动结果里最后一条 `<命令> -> ...` 是不是真找到了东西（不是 NOT_FOUND / TIMEOUT）。"""
+    path = os.path.join(work, "sc_win.txt")
+    if not os.path.exists(path):
+        return False
+    last = None
+    with open(path, encoding="utf-8-sig", errors="replace") as handle:
+        for line in handle:
+            if line.strip().startswith(needle):
+                last = line.strip()
+    return bool(last) and "NOT_FOUND" not in last and "TIMEOUT" not in last
 
 
 def looks_like_deploy_screen(bmp):
@@ -268,6 +285,11 @@ def main(argv=None):
     parser.add_argument("--user", default="dev")
     parser.add_argument("--password", default=os.environ.get("SC_PROBE_PASSWORD", ""))
     parser.add_argument("--sc-dir", default=r"C:\sd")
+    parser.add_argument(
+        "--langs",
+        default=r"D:/ScRework/work/rsrc2/LANGS_SCCHS.bin",
+        help="SC 的语言包（缺它会弹 Error: Missing language pack!）；不放进仓库是因为它是 SC 的资源文件",
+    )
     parser.add_argument("--base-ini", default="")
     parser.add_argument("--max-frames", type=int, default=160)
     parser.add_argument(
@@ -313,6 +335,93 @@ def main(argv=None):
     time.sleep(10)
     keep_guest_awake(login, args.vmx, args.sc_dir, args.out, step)
 
+    # 2.5 语言包：还原快照会把它带走，所以每次探测都补一次。
+    #     推完必须回读一次目录 —— copyFileFromHostToGuest 会返回 0 但什么都没写
+    #     （guest 睡着时就是这毛病），不回读就等于在赌。
+    #     SC 按系统 UI 语言挑 LANGS_<tag>，手头只有 SCCHS/SCCHT/SCEN 三个变体，
+    #     三个一起推，省得猜它要哪一个。
+    langs = []
+    if args.langs and os.path.exists(args.langs):
+        langs = sorted(glob.glob(os.path.join(os.path.dirname(args.langs), "LANGS*.bin"))) or [args.langs]
+    if langs:
+        for path in langs:
+            code, out = vmrun(
+                login, "-T", "ws", "copyFileFromHostToGuest", args.vmx, path,
+                args.sc_dir + "\\" + os.path.basename(path), timeout=180,
+            )
+            step(f"补语言包 {os.path.basename(path)} rc={code} {out.strip()[:80]}")
+        listing = os.path.join(args.out, "sd_list.txt")
+        # ── 真正决定成败的一步 ──
+        # SC 自己的日志（`%windir%\Temp\~ScLog\ScDeploy*.log`）把原因写得很清楚：
+        #   [CmdLine] /Deploy
+        #   LangsPath:                       ← 空的
+        #   然后每一条基础信息前面都挂一句 Error: Missing language pack!
+        # 12-02 那次能用的现场留下的是 `apppatch\Scchs.sc`，抓下来是**纯 GBK 文本**；
+        # 而资源里的 LANGS_*.bin 是 UTF-16LE。直接改名丢过去，SC 按 ANSI 读到的
+        # 是一堆 \x00，认定语言包缺失，于是部署界面每句话都变成那句错误。
+        # 所以：先转码成 GBK，再放到 %windir%\AppPatch\Scchs.sc。
+        for path in langs:
+            with open(path, "rb") as handle:
+                raw = handle.read()
+            try:
+                text = raw.decode("utf-16")
+            except UnicodeDecodeError:
+                text = raw.decode("gbk", "replace")
+            text = text.lstrip("\ufeff")
+            stem = os.path.basename(path)[6:-4].capitalize()
+            with open(os.path.join(args.out, stem + ".sc"), "wb") as handle:
+                handle.write(text.encode("gbk", "replace"))
+        for path in langs:
+            stem = os.path.basename(path)[6:-4].capitalize()
+            ansi_src = os.path.join(args.out, stem + ".sc")
+            code, out = vmrun(
+                login, "-T", "ws", "copyFileFromHostToGuest", args.vmx, ansi_src,
+                args.sc_dir + "\\" + stem + ".sc", timeout=180,
+            )
+            step(f"  推 {stem}.sc（GBK）rc={code}")
+        script = "\r\n".join([
+            "@echo off",
+            "if not exist %windir%\\AppPatch md %windir%\\AppPatch",
+        ] + [
+            f"copy /y {args.sc_dir}\\" + os.path.basename(path)[6:-4].capitalize() + ".sc "
+            "%windir%\\AppPatch\\" + os.path.basename(path)[6:-4].capitalize() + ".sc"
+            for path in langs
+        ] + [
+     "dir /b %windir%\\AppPatch\\Sc*.sc > C:\\sd\\langcheck.txt 2>&1",
+     # Scpt 的字符串里 'ScL.ini' 紧挨着 'LangsPath_User:' —— 它先看用户自己放的
+     # 语言包（%windir%\\ScData\\Langs\\ScL.ini），没有再退回 AppPatch\\Scchs.sc。
+     # 部署组件 ScColourPb.exe 读的也正是 `%windir%\\ScData\\Langs\\ScL.ini`，
+     # 所以这条路两头都对得上，两个位置都放一份。
+     "if not exist %windir%\\ScData md %windir%\\ScData",
+     "if not exist %windir%\\ScData\\Langs md %windir%\\ScData\\Langs",
+     "copy /y " + args.sc_dir + "\\Scchs.sc %windir%\\ScData\\Langs\\ScL.ini",
+     "dir /b %windir%\\ScData\\Langs >> C:\\sd\\langcheck.txt 2>&1",
+     "dir /b " + args.sc_dir + " >> C:\\sd\\langcheck.txt 2>&1",
+ ]) + "\r\n"
+        host_bat = os.path.join(args.out, "install_langs.bat")
+        with open(host_bat, "w", encoding="utf-8", newline="") as handle:
+            handle.write(script)
+        vmrun(login, "-T", "ws", "copyFileFromHostToGuest", args.vmx, host_bat,
+              args.sc_dir + r"\install_langs.bat", timeout=180)
+        vmrun(login, "-T", "ws", "runProgramInGuest", args.vmx,
+              r"C:\Windows\System32\cmd.exe",
+              "/c " + args.sc_dir + r"\install_langs.bat", timeout=120)
+        code, out = vmrun(
+            login, "-T", "ws", "copyFileFromGuestToHost", args.vmx,
+            args.sc_dir + r"\langcheck.txt", listing, timeout=180,
+        )
+        if code == 0 and os.path.exists(listing):
+            with open(listing, encoding="gbk", errors="replace") as handle:
+                names = [line.strip() for line in handle if line.strip()]
+            found = [name for name in names if name.upper().endswith(".SC")]
+            has_exe = any(name.lower() == "scpt.exe" for name in names)
+            step(f"  AppPatch 里的语言包 {found or '没有'}；"
+                 f"Scpt.exe {'在' if has_exe else '不在'}")
+        else:
+            step("  !! 没能回读 guest 里的语言包清单")
+    else:
+        step(f"!! 没找到语言包 {args.langs}，SC 点开始封装会弹 Missing language pack")
+
     # 3. 写 scset.ini 并推过去
     base_ini = args.base_ini
     if not base_ini:
@@ -345,91 +454,72 @@ def main(argv=None):
             login, args.vmx, args.sc_dir, args.out, ["FOCUS", "TAB 4", "SLEEP 800"], step
         )
     else:
-        step("切到「系统封装」页签并点「开始封装」(client 710,467)")
-        push_guest_driver(login, args.vmx, args.sc_dir, args.out, ["TAB 4", "SLEEP 1500"], step)
-        push_guest_driver(login, args.vmx, args.sc_dir, args.out, ["FOCUS", "CLICK 710 467"], step)
-        time.sleep(3)
-        # 「封装不可逆，确定立即封装吗？」的自绘确认框：确定(K) 在右半边
-        step("  点确认框的「确定」(client 520,385)")
-        push_guest_driver(login, args.vmx, args.sc_dir, args.out, ["CLICK 520 385"], step)
-
-    # 5. 等封装：两段式（先等 sysprep 起来，再等它退出）
-    #    只等「退出」是不够的 —— 按完开始封装的头几十秒 sysprep 还没起，
-    #    那会儿「不在跑」会被误判成「已经跑完」。
-    def sysprep_running():
-        code, out = vmrun(
-            login, "-T", "ws", "runProgramInGuest", args.vmx,
-            r"C:\Windows\System32\cmd.exe", "/c", "tasklist /fi \"imagename eq sysprep.exe\"",
-            timeout=90,
+        # 按控件文字点，不猜坐标：DUMP 出来「开始封装(&R)」是真实的子窗口
+        # （TMlSkinButton，屏幕 1114,637 110x36），确认框是 TAppMsgForm 480x242，
+        # 里面「确定(&K)」/「取消(&E)」也是真实子窗口，各 240x51。
+        step("切到「系统封装」页签，按文字点「开始封装」")
+        push_guest_driver(
+            login, args.vmx, args.sc_dir, args.out,
+            ["TAB 4", "SLEEP 1500", "FOCUS", "BTN 开始封装", "SLEEP 1200",
+             "WAIT TAppMsgForm 20000", "BTN 确定"],
+            step,
         )
-        return "sysprep.exe" in out
+        time.sleep(3)
 
-    step("等 sysprep 起来（SC 调它干重活）")
+    # 5. 等封装跑完
+    #    实测三次：点完「确定」以后 SC 大约 4 分钟走完 13 步，然后停在
+    #    「关机/重启」那一页等**人**点按钮（自绘按钮 + 此时 guest 工具已废，
+    #    我们点不动）。所以别去判「画面稳没稳」—— 屏幕上一直有动画在动，
+    #    120 秒的静止判据一次都没触发过。直接按时间等，再由宿主硬重启。
+    step("等封装跑完（固定 5 分钟；期间每 30 秒存一张过程帧）")
     started = time.time()
-    appeared = False
-    for attempt in range(24):
-        time.sleep(10)
-        if sysprep_running():
-            appeared = True
-            step(f"  {int(time.time() - started)}s：sysprep 已启动")
-            break
-        if attempt % 2 == 0:
-            step(f"  {int(time.time() - started)}s：还没起，补按 Alt+R")
-            push_guest_driver(
-                login, args.vmx, args.sc_dir, args.out, ["FOCUS", "KEY %r"], step
-            )
-    if not appeared:
-        step("  !! 3 分钟内没等到 sysprep（可能按键没进 SC 窗口），仍然继续尝试重启")
+    index = 0
+    while time.time() - started < 300:
+        time.sleep(30)
+        shot = os.path.join(args.out, f"pack_{index:02d}.png")
+        index += 1
+        screenshot(args.vmx, shot)
+        step(f"  {int(time.time() - started)}s → {os.path.basename(shot)}")
 
-    step("等 sysprep 退出（= 封装跑完）")
-    started = time.time()
-    gone_rounds = 0
-    for attempt in range(180):
-        time.sleep(10)
-        if sysprep_running():
-            gone_rounds = 0
-        else:
-            gone_rounds += 1
-        if attempt % 3 == 0:
-            step(f"  {int(time.time() - started)}s：连续退出 {gone_rounds} 次")
-        if gone_rounds >= 2:
-            break
-    step("封装阶段轮询结束")
+    # 6. 重启（宿主这边硬重启；generalize 已经跑完，起来就是部署阶段）
+    step("重启虚拟机（stop hard → start）")
+    vmrun(login, "-T", "ws", "stop", args.vmx, "hard", timeout=180)
+    time.sleep(8)
+    vmrun_spawn(login, "-T", "ws", "start", args.vmx)
 
-    # 6. 重启 → 等部署画面
-    step("按 Alt+R（重启）")
-    push_guest_driver(login, args.vmx, args.sc_dir, args.out, ["FOCUS", "KEY %r"], step)
-    time.sleep(15)
-    # 重启可能没被点中：以「部署画面是否出现」为准，过一会儿再补一次，最后退回 vmrun 软重启
+    # 6.5 抓部署画面
+    step("盯屏抓部署界面（最长 8 分钟，画面一变就存一帧）")
     frames = []
-    found = None
-    for index in range(args.max_frames):
+    first = None
+    started = time.time()
+    previous = None
+    index = 0
+    while time.time() - started < 480:
         shot = os.path.join(args.out, f"f{index:03d}.png")
         if not screenshot(args.vmx, shot):
-            time.sleep(2)
+            time.sleep(1.0)
             continue
-        ok, spec = looks_like_deploy_screen(shot)
-        if ok:
-            step(f"  第 {index} 帧是部署画面（进度 {spec['bar']['fillPercent']}%）")
-            frames.append(shot)
-            if found is None:
-                found = shot
-        else:
+        index += 1
+        with open(shot, "rb") as handle:
+            digest = hashlib.md5(handle.read()).hexdigest()
+        if digest == previous:
             os.remove(shot)
-        if index == 20 and found is None:
-            step("  还没进部署界面，补按一次 Alt+R")
-            push_guest_driver(login, args.vmx, args.sc_dir, args.out, ["FOCUS", "KEY %r"], step)
-        if index == 45 and found is None:
-            step("  仍未进入，退回 vmrun 软重启")
-            vmrun(login, "-T", "ws", "stop", args.vmx, "soft", timeout=180)
-            time.sleep(10)
-            vmrun(login, "-T", "ws", "start", args.vmx, timeout=180)
-        time.sleep(2)
-        if len(frames) >= 6:
+            time.sleep(1.0)
+            continue
+        previous = digest
+        ok, spec = looks_like_deploy_screen(shot)
+        percent = f"（像部署界面，{spec['bar']['fillPercent']}%）" if ok else ""
+        step(f"  {int(time.time() - started)}s：画面变了{percent} → {os.path.basename(shot)}")
+        if ok:
+            frames.append(shot)
+            if first is None:
+                first = shot
+        if len(frames) >= 12:
             break
+        time.sleep(1.0)
 
-    if found is None:
-        step("!! 没有抓到部署画面")
+    if not frames:
+        step("!! 没抓到被认成部署界面的帧；变过的画面都留在目录里，看 f*.png 判断")
         return 1
 
     # 7. 量成规格

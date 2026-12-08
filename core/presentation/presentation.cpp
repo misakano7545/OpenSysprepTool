@@ -397,27 +397,30 @@ std::string composeTimeLine(
     const std::string& clockText
 )
 {
+    // SC 真机部署帧（模块3）实测的那一行是：
+    //   系统时间:2026/12/8 18:54:12  已用时间:00:51
+    // 顺序是系统时间在前、已用时间在后，标签后面跟冒号，两段之间两个空格。
     std::vector<std::string> parts;
     // 计时与已用时间共用同一个计数器。两个都开时只留带标签的那条，
-    // 否则屏幕上会出现 "00:42    已用时间 00:42" 这种同一件事印两遍。
-    if (installTimer && !elapsed && !elapsedText.empty())
+    // 否则屏幕上会出现 "00:42  已用时间:00:42" 这种同一件事印两遍。
+    if (systemTime && !clockText.empty())
     {
-        parts.push_back(elapsedText);
+        parts.push_back("系统时间:" + clockText);
     }
     if (elapsed && !elapsedText.empty())
     {
-        parts.push_back("已用时间 " + elapsedText);
+        parts.push_back("已用时间:" + elapsedText);
     }
-    if (systemTime && !clockText.empty())
+    if (installTimer && !elapsed && !elapsedText.empty())
     {
-        parts.push_back("系统时间 " + clockText);
+        parts.push_back(elapsedText);
     }
     std::string out;
     for (const std::string& part : parts)
     {
         if (!out.empty())
         {
-            out += "    ";
+            out += "  ";
         }
         out += part;
     }
@@ -436,9 +439,12 @@ std::string composeHotkeyHint(const std::vector<std::string>& keys, const std::v
         }
         if (!out.empty())
         {
-            out += "  ";
+            out += " ";
         }
-        out += keys[i] + ":" + (tips[i].empty() ? std::string("未命名程序") : tips[i]);
+        // SC 的提示文字本身就是「F1:任务管理器」这种整条文案（模块自己只 join，
+        // 不再拼按键名）—— 再补一次 key 会变成「F1:F1任务管理器」。
+        // 只有文案为空时才用按键名兜底，免得那一槽在屏幕上消失。
+        out += tips[i].empty() ? keys[i] : tips[i];
     }
     return out;
 }

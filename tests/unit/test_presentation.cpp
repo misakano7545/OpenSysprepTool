@@ -231,7 +231,16 @@ TEST_CASE("presentation: 四个模块的版面各不相同（不是一套布局�
     CHECK(aero.progress.bottom - aero.progress.top <= 24);
     CHECK(image.progress.bottom - image.progress.top <= 8);
     CHECK(image.progress.top > 720 * 80 / 100);
-    CHECK(color.progress.bottom - color.progress.top >= 48);
+    // 多彩条（模块3）：也是满宽细条，但比模块1 更薄（实测 13px/918 = 1.42%），
+    // 位置略低一点（92.27%），而且条下面还有两行右对齐小字。
+    const int colorBarHeight = color.progress.bottom - color.progress.top;
+    CHECK(colorBarHeight >= 6);
+    CHECK(colorBarHeight <= 720 / 40);
+    CHECK(color.progress.left == 0);
+    CHECK(color.progress.right == 1280);
+    CHECK(color.progress.top > 720 * 90 / 100);
+    CHECK(color.caption.top > color.progress.bottom); // 快捷键提示在条下面
+    CHECK(color.detail.top > color.caption.top);      // 时间行在提示行下面
 
     // 图片模块把标题压到下方：这正是「图占主体」的表现
     CHECK(image.title.top > 720 / 2);
@@ -539,31 +548,39 @@ TEST_CASE("presentation: 时间栏三个开关各自独立，计时与已用时�
     CHECK(osp::deploy::composeTimeLine(true, false, false, "01:05", "12:34:56") == "01:05");
 
     // 只开已用时间（SC 的模块2页）
-    CHECK(osp::deploy::composeTimeLine(false, true, false, "01:05", "12:34:56") == "已用时间 01:05");
+    CHECK(osp::deploy::composeTimeLine(false, true, false, "01:05", "12:34:56") == "已用时间:01:05");
 
     // 只开系统时间
-    CHECK(osp::deploy::composeTimeLine(false, false, true, "01:05", "12:34:56") == "系统时间 12:34:56");
+    CHECK(osp::deploy::composeTimeLine(false, false, true, "01:05", "12:34:56") == "系统时间:12:34:56");
 
     // 三个都开：计时和已用时间是同一个计数器，只留带标签的那条
     CHECK(
         osp::deploy::composeTimeLine(true, true, true, "01:05", "12:34:56") ==
-        "已用时间 01:05    系统时间 12:34:56"
+        "系统时间:12:34:56  已用时间:01:05"
     );
 
     // 文本还没算出来（空串）时不能凭空冒出一个标签
     CHECK(osp::deploy::composeTimeLine(false, true, true, "", "") == "");
-    CHECK(osp::deploy::composeTimeLine(true, true, false, "01:05", "") == "已用时间 01:05");
+    CHECK(osp::deploy::composeTimeLine(true, true, false, "01:05", "") == "已用时间:01:05");
 }
 
 TEST_CASE("presentation: 快捷键提示行按 SC 的 Lab_HotKeyinfo 样子拼")
 {
     const std::vector<std::string> keys = {"F1", "F2", "F3"};
-    const std::vector<std::string> tips = {"任务管理器", "设备管理器", "命令提示符"};
-    // SC 的 DFM 设计期 Caption 就是 "F1:任务管理器 F2:设备管理器 F3:命令提示符"
-    CHECK(osp::deploy::composeHotkeyHint(keys, tips) == "F1:任务管理器  F2:设备管理器  F3:命令提示符");
+    // scset.ini 里 [ScColourPb.exe] 的 Hotkey1tip 就是带前缀的整条文案
+    // （实测 ini：Hotkey1tip=F1:任务管理器），模块只负责把它们 join 起来。
+    const std::vector<std::string> tips = {"F1:任务管理器", "F2:设备管理器", "F3:命令提示符"};
+    CHECK(osp::deploy::composeHotkeyHint(keys, tips) == "F1:任务管理器 F2:设备管理器 F3:命令提示符");
 
-    // 空槽跳过；填了键没填说明时给个占位，不能拼出 "F2:" 这种半截
-    CHECK(osp::deploy::composeHotkeyHint({"F1", "F2"}, {"任务管理器", ""}) == "F1:任务管理器  F2:未命名程序");
+    // 文案里没写按键名时也不替用户补：SC 的提示栏就是照抄这段文字，
+    // 补一次会变成「F1:F1任务管理器」（这个坑是实测帧上发现的）
+    CHECK(
+        osp::deploy::composeHotkeyHint(keys, {"任务管理器", "设备管理器", "命令提示符"}) ==
+        "任务管理器 设备管理器 命令提示符"
+    );
+
+    // 空槽跳过；填了键没填文案时用按键名兜底，不能让那一槽凭空消失
+    CHECK(osp::deploy::composeHotkeyHint({"F1", "F2"}, {"F1:任务管理器", ""}) == "F1:任务管理器 F2");
     CHECK(osp::deploy::composeHotkeyHint({}, {}).empty());
     CHECK(osp::deploy::composeHotkeyHint({"", ""}, {"甲", "乙"}).empty());
 }

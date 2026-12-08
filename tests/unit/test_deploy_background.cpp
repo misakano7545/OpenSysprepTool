@@ -211,9 +211,9 @@ TEST_CASE("presentation: 有背景时模块不许再铺满屏实底（否则背�
         CHECK(GetRValue(top) > 150);
         CHECK(GetRValue(top) > GetGValue(top));
 
-        // 四格模块更进一步：它连下半屏都不许动（SC 的 ScProcessBar 只画条和字，
-        // 渐变底是 ScDeployBG 画的），所以整屏只该有条和字这两处墨
-        if (i == 0)
+        // 模块1 与模块3 更进一步：它们连下半屏都不许动（SC 的 ScProcessBar /
+        // ScColourPb 只画条和字，渐变底是 ScDeployBG 画的），整屏只该有条和字这两处墨
+        if (i == 0 || std::string(ids[i]) == "colorBar")
         {
             const COLORREF mid = canvas.at(640, 300);
             CHECK(GetRValue(mid) == 200);

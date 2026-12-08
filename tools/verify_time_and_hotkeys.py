@@ -19,6 +19,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -157,7 +158,7 @@ def main():
         code, out, elapsed_bmp = preview(osptd, work, "elapsed", dict(base, showElapsed=True))
         elapsed_line = line_value(out, "时间栏：")
         check("只开已用时间退出码 0", code == 0, out[-300:])
-        check("已用时间带前缀", elapsed_line is not None and elapsed_line.startswith("已用时间 "), str(elapsed_line))
+        check("已用时间带前缀", elapsed_line is not None and elapsed_line.startswith("已用时间:"), str(elapsed_line))
         if os.path.exists(timer_bmp) and os.path.exists(elapsed_bmp):
             diff = differing_bytes(timer_bmp, elapsed_bmp)
             check("已用时间与安装计时的画面不同", diff > 0, f"不同字节数={diff}")
@@ -167,7 +168,16 @@ def main():
         )
         clock_line = line_value(out, "时间栏：")
         check("只开系统时间退出码 0", code == 0, out[-300:])
-        check("系统时间带前缀且是 hh:mm:ss", clock_line is not None and clock_line.startswith("系统时间 ") and clock_line.count(":") == 2, str(clock_line))
+        # 冒号不再能当 hh:mm:ss 的计数依据：SC 实测那一行是
+        #   系统时间:2026/12/8 18:54:12
+        # 前缀后面跟冒号，再往后还带日期，数冒号必然算错。改成用正则找时分秒。
+        check(
+            "系统时间带前缀且含 hh:mm:ss",
+            clock_line is not None
+            and clock_line.startswith("系统时间:")
+            and re.search(r"\d{1,2}:\d{2}:\d{2}", clock_line) is not None,
+            str(clock_line),
+        )
         if os.path.exists(plain_bmp) and os.path.exists(clock_bmp):
             diff = differing_bytes(plain_bmp, clock_bmp)
             check("开系统时间后像素不同", diff > 0, f"不同字节数={diff}")
@@ -185,7 +195,7 @@ def main():
             "已用时间只出现一次且带系统时间",
             all_line is not None
             and all_line.count("已用时间") == 1
-            and "系统时间 " in all_line,
+            and "系统时间:" in all_line,
             str(all_line),
         )
         if os.path.exists(all_bmp) and os.path.exists(clock_bmp):
