@@ -22,6 +22,10 @@
     页面内容坐标 = DFM 坐标 + 页控件偏移 107/必须补 `LANGS_SCCHS.bin`/
     确认框 `{ENTER}` 等于取消。带 `--manual-pack` 兜底：人手点「开始封装 + 确定」，
     其余全自动
+- **探测前先关掉 guest 的睡眠**（`keep_guest_awake`）：封装要跑一两分钟，等 sysprep 的
+  间隙里 guest 会按电源计划自己进 S1，宿主侧的表现是「卡死」——`copyFileFromHostToGuest`
+  与 `runProgramInGuest` 全部静默失败（返回码 0 但 guest 里没有文件）。快照还原不带这个
+  设置，所以每次探测都在 guest 就绪后重设一遍，并回读交流电源待机超时确认是 0
 
 ### Changed
 

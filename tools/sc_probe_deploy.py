@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -205,6 +206,59 @@ def looks_like_deploy_screen(bmp):
     return True, spec
 
 
+def keep_guest_awake(login, vmx, sc_dir, work, step):
+    """关掉 guest 的睡眠。
+
+    为什么要做：SC 封装一跑就是一两分钟起步，等 sysprep 的间隙里 guest 会按电源计划
+    自己进 S1（vmware.log 里是 `PACI: PMAccessPM got ACPI S1 request` + `SUSPEND: Start suspend`），
+    从宿主看就是「卡死」——vmrun 的复制与执行全部静默失败。快照还原不会带着这个设置，
+    所以每次探测都在 guest 就绪后重新关一遍，而不是指望上一次改的还在。
+    """
+    bat = os.path.join(work, "nosleep.bat")
+    with open(bat, "w", encoding="utf-8", newline="") as handle:
+        handle.write(
+            "\r\n".join([
+                "@echo off",
+                # 0 = 从不停：待机、休眠、关屏；顺带把「无人参与睡眠」与混合睡眠也关掉，
+                # 否则无人参与睡眠到点仍然会睡。
+                "powercfg /change standby-timeout-ac 0",
+                "powercfg /change hibernate-timeout-ac 0",
+                "powercfg /change monitor-timeout-ac 0",
+                "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP UNATTENDEDSLEEPID 0",
+                "powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP HYBRIDSLEEP 0",
+                "powercfg /setactive SCHEME_CURRENT",
+                # 回读一次，把整段查询结果写进日志：不要去 findstr "AC"，
+                # 中文系统里那一行是「当前交流电源设置索引」，字面上根本没有 AC。
+                'powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE > '
+                + sc_dir + r"\nosleep.txt 2>&1",
+            ]) + "\r\n"
+        )
+    remote = sc_dir + r"\nosleep.bat"
+    code, out = vmrun(login, "-T", "ws", "copyFileFromHostToGuest", vmx, bat, remote, timeout=180)
+    if code != 0:
+        step(f"  推 nosleep.bat 失败 rc={code} {out.strip()[:120]}")
+        return
+    vmrun(login, "-T", "ws", "runProgramInGuest", vmx,
+          r"C:\Windows\System32\cmd.exe", "/c " + remote, timeout=120)
+    readback = os.path.join(work, "nosleep.txt")
+    code, out = vmrun(login, "-T", "ws", "copyFileFromGuestToHost", vmx,
+                      sc_dir + r"\nosleep.txt", readback, timeout=180)
+    if code == 0 and os.path.exists(readback):
+        with open(readback, encoding="gbk", errors="replace") as handle:
+            text = handle.read()
+        # 输出的最后两行是「当前交流电源设置索引 / 当前直流电源设置索引」，
+        # 先把所有 8 位十六进制值捞出来，倒数第二个就是交流（AC）那一项。
+        values = re.findall(r"0x([0-9a-fA-F]{8})", text)
+        if len(values) >= 2:
+            seconds = int(values[-2], 16)
+            step(f"  交流电源待机超时 = {seconds} 秒（{values[-2]}）"
+                 + ("，已从不停机" if seconds == 0 else "，仍然会睡"))
+        else:
+            step("  睡眠设置已发，但回读里没有可用的数值")
+    else:
+        step("  睡眠设置已发，但没回读到当前值")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--module", required=True, choices=sorted(MODULE_SECTIONS))
@@ -257,6 +311,7 @@ def main(argv=None):
     if not ready:
         step("  !! guest 一直没就绪，后面的步骤大概率也要失败")
     time.sleep(10)
+    keep_guest_awake(login, args.vmx, args.sc_dir, args.out, step)
 
     # 3. 写 scset.ini 并推过去
     base_ini = args.base_ini
