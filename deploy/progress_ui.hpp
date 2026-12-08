@@ -89,6 +89,16 @@ public:
     GraphProgressPage(const Presentation& presentation, int totalTasks);
     ~GraphProgressPage() override;
 
+    // 验收用：把进度钉在某个百分比（真机帧是 46.97% 这种数，靠任务计数凑不出来）。
+    void forcePercent(int percent)
+    {
+        forcePercent_ = percent;
+    }
+
+    // 验收用：不依赖 ChangeDisplaySettings，直接把画布钉成真机帧的尺寸。
+    // 无桌面会话里 applyResolution() 会失败，那个时候只有这条能出同尺寸的图。
+    void forceCanvas(int width, int height);
+
     GraphProgressPage(const GraphProgressPage&) = delete;
     GraphProgressPage& operator=(const GraphProgressPage&) = delete;
 
@@ -133,6 +143,7 @@ public:
     // 页面真的渲染了，而不是「窗口建起来了但一片黑」。
     bool saveToBmp(const std::string& utf8Path, std::string& error);
 
+    int forcePercent_ = -1;
 private:
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT handleMessage(UINT message, WPARAM wparam, LPARAM lparam);

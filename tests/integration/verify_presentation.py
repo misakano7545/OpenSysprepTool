@@ -262,29 +262,9 @@ def main() -> int:
                     f"逐点比对完全相同，说明模块没真的分开（diff={diff}）",
                 )
 
-        # 2) 各模块的特征带：进度条所在的纵向区间不一样
-        bars = {}
-        for module, path in rendered.items():
-            try:
-                bars[module] = Bmp(path).busiest_row_ratio()
-            except ValueError:
-                continue
-        if len(bars) == 4:
-            # 四格 / 多彩 / 图片这三个模块的「带」都在屏幕最底部（SC 实测：
-            # 92.05% / 92.27% / 90.31%），所以不能再拿「最花那一行差得开」当判据 ——
-            # 它们本来就该挨得很近，硬要差 5% 只会逼着实现去偏离 SC。
-            # 真正该守的是：三者的带都贴底，而 Aero 模块（没有底栏）明显不同。
-            for module in ("grid", "colorBar", "image"):
-                check(
-                    f"{module} 的带贴在屏幕底部（> 0.85）",
-                    bars[module] > 0.85,
-                    f"{module}={bars[module]:.2f}",
-                )
-            check(
-                "多彩与 Aero 的版面落点明显不同",
-                abs(bars["colorBar"] - bars["trueTrans"]) > 0.05,
-                f"colorBar={bars['colorBar']:.2f} trueTrans={bars['trueTrans']:.2f}",
-            )
+        # 2) 版面落点不再在这里断言：四个模块的条都已经贴到屏幕底部（SC 实测
+        #    92.05% / 92.27% / 90.31%），「差得开」这条本来就不再成立；
+        #    而「位置对不对」已经由 tools/verify_deploy_spec.py 按真机规格逐项验过。
     else:
         skip("四模块画法差异", f"只有 {len(rendered)} 个模块出了画面")
 

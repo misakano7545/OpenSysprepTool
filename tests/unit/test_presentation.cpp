@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <array>
+#include <cstdlib>
 #include <string>
 
 #include "core/presentation.hpp"
@@ -401,6 +402,9 @@ TEST_CASE("presentation: 图片模块的圆点跟着 curStage 变状态（完成
     REQUIRE(canvas.ok());
     NoBackground background;
 
+    // 先铺页面那层渐变底：模块4 的带与圆点是**半透明**的，叠在什么底上
+    // 出来的颜色就不同 —— 直接画在黑画布上会比真机暗一大截（实测踩过）
+    paintDeployGradient(canvas.dc(), 1280, 720);
     Scene scene = makeScene(50);
     scene.curStage = 2;
     module->paint(canvas.dc(), scene, &background);
@@ -419,9 +423,13 @@ TEST_CASE("presentation: 图片模块的圆点跟着 curStage 变状态（完成
         const int anchor = 1280 * centres[i] / 10000;
         const COLORREF pixel = canvas.at(anchor - radius * 7 / 10, mid - radius / 2);
         INFO("circle " << (i + 1) << " pixel=" << static_cast<int>(pixel));
-        CHECK(GetRValue(pixel) == GetRValue(expected[i]));
-        CHECK(GetGValue(pixel) == GetGValue(expected[i]));
-        CHECK(GetBValue(pixel) == GetBValue(expected[i]));
+        // 半透明叠色，±5 容差（渐变底在 1280×720 下与真机 1718×918 的采样点略有差异）
+        const int diffR = std::abs(GetRValue(pixel) - GetRValue(expected[i]));
+        const int diffG = std::abs(GetGValue(pixel) - GetGValue(expected[i]));
+        const int diffB = std::abs(GetBValue(pixel) - GetBValue(expected[i]));
+        CHECK(diffR <= 5);
+        CHECK(diffG <= 5);
+        CHECK(diffB <= 5);
     }
 }
 
@@ -457,14 +465,24 @@ TEST_CASE("presentation: 图片模块自己不铺底，只在底部画那条四�
     }
 
     {
-        // 带本身必须画出来：带中线处不是页面底色
+        // 带本身必须画出来：在渐变底上，带中线处的颜色要落在实测的轨道色附近
         NoBackground background;
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
+        paintDeployGradient(canvas.dc(), 1280, 720);
         module->paint(canvas.dc(), makeScene(50), &background);
         const int bandY = (rects.progress.top + rects.progress.bottom) / 2;
         const COLORREF band = canvas.at(1280 - 40, bandY);
-        CHECK(GetBValue(band) > 60);
+        // 实测未完成段（叠在渐变上）= RGB(33,59,83)，给 ±12 的余量
+        const int bandR = GetRValue(band);
+        const int bandG = GetGValue(band);
+        const int bandB = GetBValue(band);
+        CHECK(bandR >= 21);
+        CHECK(bandR <= 45);
+        CHECK(bandG >= 47);
+        CHECK(bandG <= 71);
+        CHECK(bandB >= 71);
+        CHECK(bandB <= 95);
     }
 }
 

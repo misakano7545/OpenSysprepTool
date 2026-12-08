@@ -35,7 +35,9 @@ constexpr int kCenterHeightPer10000 = 294;
 constexpr int kLabelTopPer10000 = 9129;   // 838/918
 constexpr int kLabelHeightPer10000 = 131; // 12/918
 constexpr int kCenterPtPer1000 = 33;
-constexpr int kLabelPtPer1000 = 14;
+// 实测标签墨高 9px（1718×918 下）；微软雅黑的墨高约 0.72em，换成 1080 高
+// 大约是 10.8pt —— 之前取 14 画出来墨高 17px，比真机粗一倍。
+constexpr int kLabelPtPer1000 = 8;
 
 // 四个阶段的锚点：圆心与文字左边界（实测，占屏宽万分比）。
 // SC 这里是设计期坐标，不随文字长短浮动 —— 我们也按固定锚点排，
@@ -44,12 +46,20 @@ constexpr std::array<int, 4> kCircleCenterPer10000 = {178, 2494, 4968, 7527};
 constexpr std::array<int, 4> kLabelLeftPer10000 = {611, 2934, 5349, 7963};
 
 // 圆环/文字的颜色
-constexpr COLORREF kTrack = RGB(33, 59, 83);      // 未完成段（灰蓝）
-constexpr COLORREF kFill = RGB(2, 105, 195);      // 已完成段（亮蓝）
-constexpr COLORREF kDoneCircle = RGB(1, 94, 177); // 已完成圆：与带同色，只露对勾
-constexpr COLORREF kPendingCircle = RGB(99, 121, 139);
+// 底栏与圆点在真机里是**半透明**的：同一块底色在不同 x 上量到的值不一样
+// （(2,99,183) -> (2,105,195)），正是叠在蓝渐变上的表现。用两点联立解出
+//   F = a*C + (1-a)*B，a = 62.5%
+// 于是「源色」= 下面这几个，绘制时按 63% 叠到已经画好的背景上（doc 11.39）。
+constexpr int kBandAlphaPercent = 63;
+constexpr COLORREF kTrack = RGB(52, 61, 70);            // 未完成段（深石板）
+constexpr COLORREF kFill = RGB(3, 119, 224);            // 已完成段（亮蓝）
+constexpr COLORREF kDoneCircle = RGB(1, 91, 173);       // 已完成圆（叠在已完成段上）
+constexpr COLORREF kPendingCircle = RGB(138, 158, 172); // 未开始圆（叠在未完成段上）
+// 「当前」那个是纯白（255 叠不出来，只能是实心）
 constexpr COLORREF kCurrentCircle = RGB(255, 255, 255);
 constexpr COLORREF kCurrentGlyph = RGB(0, 120, 215);
+// 填充右端落在「下一段圆点左侧」：实测 1227+29 = 1256 = 73.1%，即下一圆 1293-14-23
+constexpr int kFillGapPer10000 = 134;
 
 // SC 语言文件里这一格的四句阶段名（中英双语，实测帧逐字抄）
 constexpr const wchar_t* kDefaultLabels[4] = {
@@ -152,34 +162,43 @@ private:
         const Layout rects = ImageModule().layout(scene.width, scene.height);
         const int height = rects.progress.bottom - rects.progress.top;
         const int radius = std::max<int>(2, height / 2);
-
-        // 整条带先画成「未完成」的灰蓝
-        HBRUSH trackBrush = ::CreateSolidBrush(kTrack);
-        HPEN trackPen = ::CreatePen(PS_SOLID, 1, kTrack);
-        HGDIOBJ oldBrush = ::SelectObject(dc, trackBrush);
-        HGDIOBJ oldPen = ::SelectObject(dc, trackPen);
-        ::RoundRect(
-            dc, 0, rects.progress.top, scene.width + 1, rects.progress.bottom + 1, radius * 2, radius * 2
-        );
-        ::SelectObject(dc, oldBrush);
-        ::SelectObject(dc, oldPen);
-        ::DeleteObject(trackBrush);
-        ::DeleteObject(trackPen);
-
-        // 已完成段：亮蓝，用同一个圆角矩形当裁剪区，切口才不会咬掉圆角
-        const int filled = scene.width * std::max(0, std::min(100, scene.percent)) / 100;
-        if (filled <= 0)
+        if (height <= 0 || radius <= 0)
         {
             return;
         }
+
+        // 圆角区裁剪：叠色只在带内发生，四个角保持背景原样。
+        // blendRectColor 内部走 BitBlt，会尊重目标 DC 的裁剪区。
         const int saved = ::SaveDC(dc);
-        HRGN bandRegion = ::CreateRoundRectRgn(
+        HRGN region = ::CreateRoundRectRgn(
             0, rects.progress.top, scene.width + 1, rects.progress.bottom + 1, radius * 2, radius * 2
         );
-        ::SelectClipRgn(dc, bandRegion);
-        ::DeleteObject(bandRegion);
-        const RECT fillRect = {0, rects.progress.top, filled, rects.progress.bottom};
-        fillRectColor(dc, fillRect, kFill);
+        ::SelectClipRgn(dc, region);
+        ::DeleteObject(region);
+
+        // 已完成段的右端跟的是**阶段**，不是百分比。
+        // 实测第 3 段时到 73.1%（= 下一圆点 1293 - 半径 - 23），第 4 段满宽。
+        const int stage = std::max(0, std::min(3, scene.curStage));
+        int filled = scene.width;
+        if (stage + 1 < 4)
+        {
+            const int nextCircle = scene.width * kCircleCenterPer10000[stage + 1] / 10000;
+            filled = std::max(0, nextCircle - radius - scene.width * kFillGapPer10000 / 10000);
+        }
+
+        // 1) 已填段与未填段是**两块互不重叠的区域**，各自只叠一次背景。
+        //    先叠整条再用填充盖上去会二次合成 —— 那样填出来的颜色比真机暗一档
+        //    （实测我们的 (14,100,177) 对真机 (2,105,195)）。
+        if (filled > 0)
+        {
+            const RECT fillRect = {0, rects.progress.top, filled, rects.progress.bottom};
+            blendRectColor(dc, fillRect, kFill, kBandAlphaPercent);
+        }
+        if (filled < scene.width)
+        {
+            const RECT trackRect = {filled, rects.progress.top, scene.width, rects.progress.bottom};
+            blendRectColor(dc, trackRect, kTrack, kBandAlphaPercent);
+        }
         ::RestoreDC(dc, saved);
     }
 
@@ -196,8 +215,19 @@ private:
             const int cx = scene.width * kCircleCenterPer10000[i] / 10000;
             const bool done = i < scene.curStage;
             const bool current = i == scene.curStage;
-            const COLORREF circleFill = done ? kDoneCircle : (current ? kCurrentCircle : kPendingCircle);
-            drawCircle(dc, cx, centerY, radius, circleFill);
+            // 圆也是半透明的（除了「当前」那个纯白），叠在带上
+            if (done)
+            {
+                blendCircleColor(dc, cx, centerY, radius, kDoneCircle, kBandAlphaPercent);
+            }
+            else if (current)
+            {
+                drawCircle(dc, cx, centerY, radius, kCurrentCircle);
+            }
+            else
+            {
+                blendCircleColor(dc, cx, centerY, radius, kPendingCircle, kBandAlphaPercent);
+            }
             if (done)
             {
                 drawCheck(dc, cx, centerY, radius);

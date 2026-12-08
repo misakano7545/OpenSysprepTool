@@ -107,15 +107,45 @@ def write_plan(directory, module):
     return directory
 
 
+# 验收时钉住的进度：真机帧是 46.97% / 73.2% 这种状态，靠任务计数凑不出来。
+# 值都取自对应真机帧，这样「第几段」也自动对上。
+PERCENT_BY_MODULE = {"grid": 47, "colorBar": 71, "image": 60}
+
+
 def render(osptd, work, module):
     plan = write_plan(os.path.join(work, "plan"), module)
     bmp = os.path.join(work, f"{module}.bmp")
     proc = subprocess.run(
-        [osptd, "--preview-presentation", "--plan", plan, "--seconds", "2", "--screenshot", bmp],
+        [osptd, "--preview-presentation", "--plan", plan, "--seconds", "2",
+         "--percent", str(PERCENT_BY_MODULE.get(module, 50)), "--screenshot", bmp],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
     )
     return proc, bmp
 
+
+GRADIENT_CORNERS = {
+    "topLeft": [1, 28, 55],
+    "topRight": [2, 49, 75],
+    "bottomLeft": [2, 50, 96],
+    "bottomRight": [2, 50, 96],
+}
+
+
+def check_deploy_background(sample, width, height):
+    """页面必须铺 SC 那层蓝渐变（ScDeployBG 的位置），模块不许盖掉。
+
+    数据来自真机帧 f040 的四角（1,28,55）/(2,49,75)/(2,50,96)/(2,50,96)。
+    旧版这里断言「四角同色」，那是纯色底时代的事；现在是渐变，四角本来就不同色。
+    """
+    got = {
+        "topLeft": sample(2, 2),
+        "topRight": sample(width - 3, 2),
+        "bottomLeft": sample(2, height - 3),
+        "bottomRight": sample(width - 3, height - 3),
+    }
+    for key, want in GRADIENT_CORNERS.items():
+        check(f"页面铺了 SC 的渐变底（{key} 与实测一致 ±10）",
+              near_color(got[key], want, 10), f"{got[key]} vs {want}")
 
 def verify_true_trans(osptd, module, want, work):
     """Aero 模块（模块2）的验收。
@@ -267,10 +297,13 @@ def verify_image(osptd, module, want, work):
 
     if found_top is not None and found_bottom is not None:
         mid = (found_top + found_bottom) // 2
-        check("未完成段是灰蓝（±14）", near_color(sample(width - 40, mid), band["trackColor"], 14),
-              f"{sample(width - 40, mid)} vs {band['trackColor']}")
-        check("已完成段是亮蓝（±14）", near_color(sample(width // 8, mid), band["fillColor"], 14),
-              f"{sample(width // 8, mid)} vs {band['fillColor']}")
+        # 采样点要避开圆点与文案：实测这两个「干净列」分别在 45.7% 与 98% 屏宽
+        fill_x = width * 457 // 1000
+        track_x = width * 980 // 1000
+        check("未完成段是灰蓝（±14）", near_color(sample(track_x, mid), band["trackColor"], 14),
+              f"{sample(track_x, mid)} vs {band['trackColor']}")
+        check("已完成段是亮蓝（±14）", near_color(sample(fill_x, mid), band["fillColor"], 14),
+              f"{sample(fill_x, mid)} vs {band['fillColor']}")
 
         print("== 四个阶段的圆点 ==")
         centres = [width * v // 10000 for v in anchors["circleCentersPer10000"]]
@@ -360,9 +393,8 @@ def verify_image(osptd, module, want, work):
               f"{top_ratio} vs {want['centerText']['topPer10000']}")
 
     print("== 底色 ==")
-    corners = [sample(2, 2), sample(width - 3, 2), sample(2, height - 3), sample(width - 3, height - 3)]
-    check("模块自身不铺底（四角同色 = 页面底色）",
-          all(tuple(c) == tuple(corners[0]) for c in corners), str(corners))
+    _img, px, width, height = sc_frame_measure.load(bmp)
+    check_deploy_background(lambda x, y: list(px[x, y]), width, height)
 
     print()
     if FAILS:
@@ -426,13 +458,8 @@ def verify_color_bar(osptd, module, want, work):
               f"{gl[i]['rightMarginPer10000']} vs {wl[i]['rightMarginPer10000']}")
 
     print("== 底色 ==")
-    bg = got.get("background") or {}
-    # 模块自己不铺底：四个角必须是页面给的底色（预览时是纯黑/纯白由页面决定），
-    # 只要不是模块画的渐变就算过 —— 这里用「四角同色」当判据。
-    corners = [bg.get("topLeft"), bg.get("topRight"), bg.get("bottomLeft"), bg.get("bottomRight")]
-    check("模块自身不铺底（四角同色 = 页面底色）",
-          all(c is not None for c in corners) and all(tuple(c) == tuple(corners[0]) for c in corners),
-          str(corners))
+    _img, _px, _w, _h = sc_frame_measure.load(bmp)
+    check_deploy_background(lambda x, y: list(_px[x, y]), _w, _h)
 
     print()
     if FAILS:
@@ -587,12 +614,10 @@ def main(argv):
                   abs(t["rightMargin"] - want["timer"]["rightMargin"]) <= 12,
                   f"{t['rightMargin']} vs {want['timer']['rightMargin']}")
 
-    # ---- 模块自身不铺底 ----
-    print("== 透明底 ==")
+    # ---- 页面铺的是 SC 的渐变底 ----
+    print("== 底色 ==")
     image, px, width, height = sc_frame_measure.load(bmp)
-    corners = [px[2, 2], px[width - 3, 2], px[2, height // 2], px[width // 2, int(height * 0.3)]]
-    check("模块自身不铺底（多处保持同一种窗口底色）",
-          all(c == corners[0] for c in corners), str(corners))
+    check_deploy_background(lambda x, y: list(px[x, y]), width, height)
 
     # ---- 模块1 自己的开关：安装计时（Cb_DM1_Timer）关掉后右上不许有字 ----
     if module == "grid":

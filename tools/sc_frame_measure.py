@@ -438,7 +438,10 @@ def find_color_bar(pixels, width, height):
     先用「高饱和像素占半屏以上」找填充行，再把上下各 1px 的单色描边并进来。"""
     rows = []
     step_x = 4
-    need = (width // step_x) * 20 // 100
+    # 阈值取「8% 屏宽」，不是 20%：验收渲染时进度可能只有 10%，
+    # 已填段只占 10% 就找不到条了（实测踩过）。渐变背景被 is_vivid 的
+    # 「蓝通道不能最大」挡在外面，所以阈值低到这个程度也不会误判。
+    need = max(8, (width // step_x) * 8 // 100)
     for y in range(height):
         hits = sum(1 for x in range(0, width, step_x) if is_vivid(pixels[x, y]))
         if hits >= need:

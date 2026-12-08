@@ -3,6 +3,8 @@
 #include "core/presentation_internal.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 
 namespace osp::deploy {
@@ -372,6 +374,281 @@ HFONT makeFont(HDC dc, int pointSize, int weight, const wchar_t* face)
         DEFAULT_PITCH,
         face
     );
+}
+
+// ---- SC 部署页的默认渐变底（对标 ScDeployBG） ----
+//
+// 做法：不猜「径向渐变」的公式，直接**在真机帧上量一张 9×9 的格点表**，
+// 中间用双线性插值。这样无论 SC 那层是径向、椭圆还是叠加了第二层光，
+// 都能被数据本身覆盖 —— 我按径向模型拟合过一版，底部行偏暗 10~20，格点表不会。
+//
+// 数据来源：work/probe_cb5/dep_10.png（1718×918 的模块3 部署帧）。取样时把
+// 「非背景」像素（红通道 ≥ 40 或蓝通道 < 40，即白字与进度条）剔掉，
+// 命中污染点时向四周最多搜 24px 取第一个干净像素。
+namespace {
+
+// 行 = y 的 0,1/8..1；列 = x 的 0,1/8..1
+constexpr COLORREF kDeployLattice[9][9] = {
+    {RGB(1, 29, 53),
+     RGB(2, 39, 68),
+     RGB(1, 46, 77),
+     RGB(1, 49, 85),
+     RGB(2, 57, 96),
+     RGB(1, 54, 88),
+     RGB(1, 46, 77),
+     RGB(1, 47, 73),
+     RGB(2, 49, 75)},
+    {RGB(1, 39, 76),
+     RGB(2, 51, 91),
+     RGB(3, 67, 113),
+     RGB(1, 72, 126),
+     RGB(1, 86, 141),
+     RGB(2, 85, 135),
+     RGB(2, 71, 113),
+     RGB(2, 58, 95),
+     RGB(1, 49, 85)},
+    {RGB(2, 56, 100),
+     RGB(1, 69, 118),
+     RGB(5, 89, 151),
+     RGB(4, 111, 181),
+     RGB(6, 122, 195),
+     RGB(3, 118, 183),
+     RGB(2, 84, 142),
+     RGB(1, 67, 115),
+     RGB(1, 60, 104)},
+    {RGB(1, 63, 110),
+     RGB(2, 85, 137),
+     RGB(1, 98, 166),
+     RGB(13, 147, 220),
+     RGB(14, 161, 238),
+     RGB(11, 143, 217),
+     RGB(12, 107, 175),
+     RGB(3, 72, 127),
+     RGB(2, 60, 106)},
+    {RGB(1, 63, 110),
+     RGB(1, 82, 135),
+     RGB(3, 108, 176),
+     RGB(4, 140, 226),
+     RGB(11, 163, 249),
+     RGB(17, 153, 231),
+     RGB(14, 115, 183),
+     RGB(3, 68, 124),
+     RGB(1, 55, 102)},
+    {RGB(1, 62, 107),
+     RGB(1, 70, 125),
+     RGB(1, 92, 162),
+     RGB(1, 130, 214),
+     RGB(12, 152, 239),
+     RGB(8, 130, 213),
+     RGB(2, 89, 158),
+     RGB(2, 63, 118),
+     RGB(2, 56, 103)},
+    {RGB(1, 58, 103),
+     RGB(2, 64, 115),
+     RGB(0, 80, 143),
+     RGB(1, 107, 181),
+     RGB(8, 125, 202),
+     RGB(1, 101, 177),
+     RGB(2, 78, 140),
+     RGB(2, 59, 112),
+     RGB(1, 53, 101)},
+    {RGB(0, 52, 99),
+     RGB(2, 60, 108),
+     RGB(1, 70, 125),
+     RGB(1, 81, 144),
+     RGB(2, 87, 154),
+     RGB(1, 79, 143),
+     RGB(2, 65, 119),
+     RGB(2, 56, 103),
+     RGB(0, 50, 97)},
+    {RGB(2, 50, 96),
+     RGB(2, 56, 103),
+     RGB(0, 62, 111),
+     RGB(1, 68, 123),
+     RGB(0, 69, 126),
+     RGB(2, 64, 121),
+     RGB(1, 59, 109),
+     RGB(1, 51, 100),
+     RGB(2, 50, 96)},
+};
+
+// 缓存上一张渐变：页面每帧都要这一层，逐像素算 1.5M 次会拖慢绘制。
+// shortcut: 只缓存最后一种尺寸，改分辨率会重建一次。
+struct GradientCache
+{
+    int width = 0;
+    int height = 0;
+    HBITMAP bitmap = nullptr;
+};
+
+GradientCache& gradientCache()
+{
+    static GradientCache cache;
+    return cache;
+}
+
+int lerpChannel(int a, int b, int percent)
+{
+    return a + (b - a) * percent / 100;
+}
+
+} // namespace
+
+void paintDeployGradient(HDC dc, int width, int height)
+{
+    if (width <= 0 || height <= 0)
+    {
+        return;
+    }
+    GradientCache& cache = gradientCache();
+    if (cache.bitmap == nullptr || cache.width != width || cache.height != height)
+    {
+        if (cache.bitmap != nullptr)
+        {
+            ::DeleteObject(cache.bitmap);
+        }
+        BITMAPINFO info = {};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height; // 自上而下
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HDC screen = ::GetDC(nullptr);
+        cache.bitmap = ::CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        ::ReleaseDC(nullptr, screen);
+        cache.width = width;
+        cache.height = height;
+        if (cache.bitmap == nullptr || bits == nullptr)
+        {
+            cache.bitmap = nullptr;
+            return;
+        }
+
+        auto* pixels = static_cast<std::uint8_t*>(bits);
+        for (int y = 0; y < height; ++y)
+        {
+            // 格点：9 行等分，行号向下取整，余量按百分之插
+            const int gy = y * 8 * 100 / std::max(1, height - 1);
+            const int row = std::min(7, gy / 100);
+            const int fy = gy - row * 100;
+            std::uint8_t* line = pixels + static_cast<std::size_t>(y) * width * 4;
+            for (int x = 0; x < width; ++x)
+            {
+                const int gx = x * 8 * 100 / std::max(1, width - 1);
+                const int col = std::min(7, gx / 100);
+                const int fx = gx - col * 100;
+
+                const COLORREF a = kDeployLattice[row][col];
+                const COLORREF b = kDeployLattice[row][col + 1];
+                const COLORREF c = kDeployLattice[row + 1][col];
+                const COLORREF d = kDeployLattice[row + 1][col + 1];
+                const int topR = lerpChannel(GetRValue(a), GetRValue(b), fx);
+                const int topG = lerpChannel(GetGValue(a), GetGValue(b), fx);
+                const int topB = lerpChannel(GetBValue(a), GetBValue(b), fx);
+                const int bottomR = lerpChannel(GetRValue(c), GetRValue(d), fx);
+                const int bottomG = lerpChannel(GetGValue(c), GetGValue(d), fx);
+                const int bottomB = lerpChannel(GetBValue(c), GetBValue(d), fx);
+
+                std::uint8_t* px = line + static_cast<std::size_t>(x) * 4;
+                px[0] = static_cast<std::uint8_t>(lerpChannel(topB, bottomB, fy));
+                px[1] = static_cast<std::uint8_t>(lerpChannel(topG, bottomG, fy));
+                px[2] = static_cast<std::uint8_t>(lerpChannel(topR, bottomR, fy));
+                px[3] = 255;
+            }
+        }
+    }
+
+    HDC memory = ::CreateCompatibleDC(dc);
+    HGDIOBJ previous = ::SelectObject(memory, cache.bitmap);
+    ::BitBlt(dc, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+    ::SelectObject(memory, previous);
+    ::DeleteDC(memory);
+}
+
+void blendRectColor(HDC dc, const RECT& rect, COLORREF color, int alphaPercent)
+{
+    const int width = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0)
+    {
+        return;
+    }
+    const int alpha = std::max(0, std::min(100, alphaPercent));
+
+    // 走 DIB 而不是 GetPixel/SetPixel：一条满宽底栏有 4 万像素，
+    // 逐个 GetPixel 慢到肉眼可见。
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bitmap = ::CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (bitmap == nullptr || bits == nullptr)
+    {
+        fillRectColor(dc, rect, color);
+        return;
+    }
+    HDC memory = ::CreateCompatibleDC(dc);
+    HGDIOBJ previous = ::SelectObject(memory, bitmap);
+    ::BitBlt(memory, 0, 0, width, height, dc, rect.left, rect.top, SRCCOPY);
+
+    auto* pixels = static_cast<std::uint8_t*>(bits);
+    const int cr = GetRValue(color);
+    const int cg = GetGValue(color);
+    const int cb = GetBValue(color);
+    for (int y = 0; y < height; ++y)
+    {
+        std::uint8_t* line = pixels + static_cast<std::size_t>(y) * width * 4;
+        for (int x = 0; x < width; ++x)
+        {
+            std::uint8_t* px = line + static_cast<std::size_t>(x) * 4;
+            px[0] = static_cast<std::uint8_t>((px[0] * (100 - alpha) + cb * alpha) / 100);
+            px[1] = static_cast<std::uint8_t>((px[1] * (100 - alpha) + cg * alpha) / 100);
+            px[2] = static_cast<std::uint8_t>((px[2] * (100 - alpha) + cr * alpha) / 100);
+            px[3] = 255;
+        }
+    }
+    ::BitBlt(dc, rect.left, rect.top, width, height, memory, 0, 0, SRCCOPY);
+    ::SelectObject(memory, previous);
+    ::DeleteDC(memory);
+    ::DeleteObject(bitmap);
+}
+
+void blendCircleColor(HDC dc, int centerX, int centerY, int radius, COLORREF color, int alphaPercent)
+{
+    if (radius <= 0)
+    {
+        return;
+    }
+    const int alpha = std::max(0, std::min(100, alphaPercent));
+    const RECT box = {centerX - radius, centerY - radius, centerX + radius + 1, centerY + radius + 1};
+    // 圆只有 28px 见方，逐点 GetPixel/SetPixel 的量级可以接受
+    for (int y = box.top; y < box.bottom; ++y)
+    {
+        for (int x = box.left; x < box.right; ++x)
+        {
+            const int dx = x - centerX;
+            const int dy = y - centerY;
+            if (dx * dx + dy * dy > radius * radius)
+            {
+                continue;
+            }
+            const COLORREF pixel = ::GetPixel(dc, x, y);
+            if (pixel == CLR_INVALID)
+            {
+                continue;
+            }
+            const int r = (GetRValue(pixel) * (100 - alpha) + GetRValue(color) * alpha) / 100;
+            const int g = (GetGValue(pixel) * (100 - alpha) + GetGValue(color) * alpha) / 100;
+            const int b = (GetBValue(pixel) * (100 - alpha) + GetBValue(color) * alpha) / 100;
+            ::SetPixel(dc, x, y, RGB(r, g, b));
+        }
+    }
 }
 
 std::wstring toWideText(const std::string& text)

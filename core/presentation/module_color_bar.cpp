@@ -91,12 +91,14 @@ COLORREF rampColor(int permille)
     return RGB(kRamp[count - 1].r, kRamp[count - 1].g, kRamp[count - 1].b);
 }
 
-// 竖向装饰：实测 13 行里第 2 行「饱和度降到 0.77」（等价于把每个通道向行内最大值靠拢），
-// 下半 5 行按 0.767→0.965 压暗。h 变化时按比例摊到内层行上。
-BYTE desaturate(BYTE value, BYTE peak, int amountPercent)
-{
-    return static_cast<BYTE>(value + (peak - value) * amountPercent / 100);
-}
+// 竖向装饰：13 行实测剖面（dep_10，x=已填段中点）
+//   row 0 .. 12，其中 0 与 12 是 1px 描边 (91,91,91)
+//   row 1         = 本色向白混 22%（(253,191,0) → (253,205,56)）
+//   row 2..6      = 本色
+//   row 7..11     = 本色乘 [0.767, 0.802, 0.854, 0.913, 0.964]
+// 高度不是 13 时按比例摊到内层：提亮 1 行、本色若干、压暗 5 行。
+constexpr int kDarkenRows = 5;
+constexpr int kDarkenFactors[kDarkenRows] = {767, 802, 854, 913, 964};
 
 COLORREF decorateRow(COLORREF base, int row, int height)
 {
@@ -108,32 +110,27 @@ COLORREF decorateRow(COLORREF base, int row, int height)
     {
         return RGB(kBorderGray, kBorderGray, kBorderGray);
     }
-    const int inner = height - 2;
-    const int index = row - 1; // 0..inner-1
-    const BYTE r = GetRValue(base);
-    const BYTE g = GetGValue(base);
-    const BYTE b = GetBValue(base);
-    const BYTE peak = std::max({r, g, b});
+    const int inner = height - 2; // 内层行数
+    const int index = row - 1;    // 0 .. inner-1
+    const int lightenRow = 0;
+    const int darkenStart = std::max(1, inner - kDarkenRows);
 
-    if (index == 0)
+    if (index == lightenRow)
     {
-        // 顶部提亮：S 从 1.0 降到 0.77
-        return RGB(desaturate(r, peak, 23), desaturate(g, peak, 23), desaturate(b, peak, 23));
+        // 向白混 22%
+        return blendColor(base, RGB(255, 255, 255), 22);
     }
-    const int half = inner / 2;
-    if (index <= half)
+    if (index >= darkenStart)
     {
-        return base;
+        const int slot = std::min(kDarkenRows - 1, index - darkenStart);
+        const int factor = kDarkenFactors[slot];
+        return RGB(
+            static_cast<BYTE>(GetRValue(base) * factor / 1000),
+            static_cast<BYTE>(GetGValue(base) * factor / 1000),
+            static_cast<BYTE>(GetBValue(base) * factor / 1000)
+        );
     }
-    // 下半渐暗：0.767 → 0.965
-    const int span = inner - half;
-    const int local = span <= 1 ? 100 : (index - half - 1) * 100 / (span - 1);
-    const int factor = 767 + (965 - 767) * local / 100;
-    return RGB(
-        static_cast<BYTE>(r * factor / 1000),
-        static_cast<BYTE>(g * factor / 1000),
-        static_cast<BYTE>(b * factor / 1000)
-    );
+    return base;
 }
 
 class ColorBarModule final : public PresentationModule
@@ -279,7 +276,9 @@ private:
                 // 所以上下两行先按整行描边画，再看填充段做提亮/压暗；
                 // 轨道本身是一整段纯灰，不参与竖向装饰。
                 COLORREF color;
-                if (y == 0 || y == height - 1)
+                // 描边是四边各 1px：上下两行整行，左右两列整列（实测 x=0 与
+                // x=1717 在条中线处也是 (91,91,91)）
+                if (y == 0 || y == height - 1 || x == 0 || x == width - 1)
                 {
                     color = RGB(kBorderGray, kBorderGray, kBorderGray);
                 }

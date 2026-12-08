@@ -29,6 +29,19 @@
 
 ### Changed
 
+- **补上 SC 部署页那层蓝渐变底（ScDeployBG 的位置），并让模块3/4 与真机逐像素对齐**。
+  之前页面铺的是纯 `RGB(24,32,44)`，四个模块又都不调 `background->paint()` —— 没配背景图
+  时渲染出来是全黑，这是「不像 SC」的主因。现在页面先铺底再交给模块；底本身不猜径向公式，
+  而是从真机帧上量一张 9×9 格点表做双线性插值
+- **模块4 的底栏/圆点改成半透明**：解出 alpha≈62.5%，源色见 `docs/sc_specs/image.json`；
+  已填段与未填段改为两块互不重叠的区域各自叠一次（否则二次合成会暗一档）；
+  填充右端改成跟「阶段」而不是百分比（实测第 3 段 73.1%）
+- **模块4 的标签字号按墨高对齐**（8~9px，之前 14pt 画出来 17px，比真机粗一倍）
+- **新增 `tools/sc_frame_diff.py`**：真机帧 vs 同分辨率同进度的渲染，逐像素比并出并排图/差分图
+- `verify_deploy_spec.py` 的底色断言从「四角同色」改成「四角与实测渐变一致 ±10」，
+  并给各模块钉住验收用的进度（47% / 71% / 60%）
+
+
 - **模块2（Aero 风格 / TrueTrans）按真机证据重做：它不是一个全屏部署页，而是一个有边框的 Aero 玻璃小窗**。
   资源 `FUNZ` 解开是 `TrueTransparency.exe` + hook dll + `skin\Win7_Aero`，`config.ini` 里
   `Skin=Win7_Aero / AeroShake=Yes / AeroSnap=Yes / BlurUpdateInterval=100`；真跑时 `ScDeploy`

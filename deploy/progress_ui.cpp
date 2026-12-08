@@ -600,6 +600,43 @@ bool GraphProgressPage::createWindow()
     return true;
 }
 
+void GraphProgressPage::forceCanvas(int width, int height)
+{
+    if (width <= 0 || height <= 0 || hwnd_ == nullptr)
+    {
+        return;
+    }
+    width_ = width;
+    height_ = height;
+    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, width, height, SWP_SHOWWINDOW);
+
+    // 后备缓冲按新尺寸重建（与 createWindow 里那段同一套动作）
+    if (oldBitmap_ != nullptr && memoryDc_ != nullptr)
+    {
+        SelectObject(memoryDc_, oldBitmap_);
+        oldBitmap_ = nullptr;
+    }
+    if (backBuffer_ != nullptr)
+    {
+        DeleteObject(backBuffer_);
+        backBuffer_ = nullptr;
+    }
+    HDC screenDc = GetDC(hwnd_);
+    if (screenDc != nullptr)
+    {
+        if (memoryDc_ == nullptr)
+        {
+            memoryDc_ = CreateCompatibleDC(screenDc);
+        }
+        backBuffer_ = CreateCompatibleBitmap(screenDc, width_, height_);
+        ReleaseDC(hwnd_, screenDc);
+        if (backBuffer_ != nullptr && memoryDc_ != nullptr)
+        {
+            oldBitmap_ = SelectObject(memoryDc_, backBuffer_);
+        }
+    }
+}
+
 bool GraphProgressPage::applyResolution()
 {
     if (presentation_.resolutionX <= 0 || presentation_.resolutionY <= 0)
@@ -926,8 +963,10 @@ private:
 
 void GraphProgressPage::paintBackground(HDC dc)
 {
-    RECT full = {0, 0, width_, height_};
-    fillRectColor(dc, full, RGB(24, 32, 44));
+    // SC 的默认底是蓝径向渐变（ScDeployBG 画的），不是一块深灰。
+    // 之前这里是纯 RGB(24,32,44)，模块3/4 那种「半透明底栏」叠上去必然偏色，
+    // 也是它们看着不像 SC 的主要来源（§11.39）。
+    paintDeployGradient(dc, width_, height_);
 
     if (gdiplusImage_ != nullptr)
     {
@@ -972,6 +1011,11 @@ void GraphProgressPage::paint(HDC dc)
     scene.width = width_;
     scene.height = height_;
     scene.percent = totalTasks_ <= 0 ? 0 : std::min(100, doneTasks_ * 100 / totalTasks_);
+    if (forcePercent_ >= 0)
+    {
+        // 验收用：按真机帧的百分比渲染，才能逐像素比
+        scene.percent = std::max(0, std::min(100, forcePercent_));
+    }
     scene.doneTasks = totalTasks_ > 0 ? std::min(doneTasks_, totalTasks_) : doneTasks_;
     scene.totalTasks = totalTasks_;
     scene.failedTasks = failedTasks_;
@@ -1005,7 +1049,13 @@ void GraphProgressPage::paint(HDC dc)
         }
     }
     // 当前在第几段：相位序号优先（SC 也是按阶段推进），还没进相位就按百分比推。
-    if (phaseTotal_ > 0 && phaseOrdinal_ > 0)
+    if (forcePercent_ >= 0)
+    {
+        // 验收用：钉了百分比就按百分比推段号 —— 真机帧就是「46.97% 时第 2 段」
+        // 这种状态，靠相位序号凑不出来
+        scene.curStage = std::min(3, std::max(0, scene.percent * 4 / 100));
+    }
+    else if (phaseTotal_ > 0 && phaseOrdinal_ > 0)
     {
         scene.curStage = std::min(4, phaseOrdinal_) - 1;
     }
@@ -1065,6 +1115,9 @@ void GraphProgressPage::paint(HDC dc)
     // 背景是页面级图层（SC 的 ScDeployBG 就在这里）：先铺背景，再让模块往上画。
     // 模块通过 scene.hasBackground 知道自己不该再铺满屏实底。
     scene.hasBackground = background.hasImage() && background.paint(dc, width_, height_);
+    // 页面先铺底：SC 的部署页永远有 ScDeployBG 那一层（蓝径向渐变，或用户配的背景图）。
+    // 模块只画自己的条和字，四个模块都不负责铺底 —— 之前没人铺，画面就是全黑。
+    paintBackground(dc);
     module_->paint(dc, scene, &background);
 }
 

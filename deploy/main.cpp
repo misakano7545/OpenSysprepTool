@@ -215,7 +215,10 @@ int runPreviewPresentation(int argc, char** argv)
     const char* planDir = nullptr;
     int seconds = 4;
     std::string screenshotPath;
-    int fireHotkey = -1; // 验收用：直接触发第 n 个快捷键槽的动作
+    int fireHotkey = -1;   // 验收用：直接触发第 n 个快捷键槽的动作
+    int forcePercent = -1; // 验收用：把进度钉在真机帧的百分比上（逐像素比要用）
+    int canvasWidth = 0;   // 验收用：把画布钉成真机帧的尺寸（无桌面会话里改不了分辨率）
+    int canvasHeight = 0;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -255,6 +258,42 @@ int runPreviewPresentation(int argc, char** argv)
                 return 2;
             }
             screenshotPath = argv[++i];
+        }
+        else if (arg == "--percent")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--percent 需要一个值\n\n");
+                return 2;
+            }
+            forcePercent = std::atoi(argv[++i]);
+            if (forcePercent < 0 || forcePercent > 100)
+            {
+                std::printf("--percent 取值 0..100\n\n");
+                return 2;
+            }
+        }
+        else if (arg == "--canvas")
+        {
+            if (i + 1 >= argc)
+            {
+                std::printf("--canvas 要写成 1718x918\n\n");
+                return 2;
+            }
+            const std::string spec = argv[++i];
+            const std::size_t sep = spec.find('x');
+            if (sep == std::string::npos)
+            {
+                std::printf("--canvas 要写成 1718x918\n\n");
+                return 2;
+            }
+            canvasWidth = std::atoi(spec.substr(0, sep).c_str());
+            canvasHeight = std::atoi(spec.substr(sep + 1).c_str());
+            if (canvasWidth <= 0 || canvasHeight <= 0)
+            {
+                std::printf("--canvas 尺寸必须为正\n\n");
+                return 2;
+            }
         }
         else if (arg == "--fire-hotkey")
         {
@@ -307,6 +346,18 @@ int runPreviewPresentation(int argc, char** argv)
         std::printf("图形进度页创建失败\n");
         std::printf("RESULT: FAILED\n");
         return 1;
+    }
+
+    if (forcePercent >= 0)
+    {
+        page.forcePercent(forcePercent);
+        std::printf("进度已钉在 %d%%\n\n", forcePercent);
+    }
+
+    if (canvasWidth > 0 && canvasHeight > 0)
+    {
+        page.forceCanvas(canvasWidth, canvasHeight);
+        std::printf("画布已钉在 %dx%d\n\n", canvasWidth, canvasHeight);
     }
 
     if (fireHotkey >= 0)

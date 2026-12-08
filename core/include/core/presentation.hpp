@@ -196,6 +196,17 @@ void drawStretchedBitmap(HDC dc, const RECT& rect, HBITMAP bitmap);
 void paintScrim(HDC dc, int width, int height, int topPercent, COLORREF base);
 HFONT makeFont(HDC dc, int pointSize, int weight, const wchar_t* face);
 
+// SC 部署页的默认底：蓝径向渐变（中心 RGB(12,163,245) → 四角 RGB(0,43,83)）。
+// 这是 ScDeployBG（另一个 exe）画的，不是模块画的；页面在没配背景图时用它。
+// 数值是对真机帧 work/probe_cb5/dep_10.png 按椭圆半径分箱平均量出来的（§11.39）。
+void paintDeployGradient(HDC dc, int width, int height);
+
+// 半透明填充：把 color 以 alphaPercent 叠在**已经画好的内容**上。
+// 模块4 的底栏与圆点在 SC 真机里是半透明的（实测同一块底色的颜色随背景位置变化，
+// 解出来的 alpha≈62.5%），不叠的话在渐变底上就偏色。
+void blendRectColor(HDC dc, const RECT& rect, COLORREF color, int alphaPercent);
+void blendCircleColor(HDC dc, int centerX, int centerY, int radius, COLORREF color, int alphaPercent);
+
 // UTF-8 -> UTF-16（模块里所有文案都是 UTF-8 字符串）
 std::wstring toWideText(const std::string& text);
 

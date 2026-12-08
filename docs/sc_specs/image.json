@@ -15,17 +15,22 @@
     "fullWidth": true,
     "cornerRadiusFromHeight": 0.5,
     "trackColor": [
-      33,
-      59,
-      83
+      32,
+      57,
+      80
     ],
     "fillColor": [
-      2,
-      105,
-      195
+      1,
+      104,
+      193
     ],
     "fillPercentAtStage3": 73.2,
-    "fillPercentAtStage4": 99.9
+    "fillPercentAtStage4": 99.9,
+    "colorSamplePoints": {
+      "fillAtWidthPermille": 457,
+      "trackAtWidthPermille": 980
+    },
+    "compositedOver": "页面渐变底（alpha 63%）"
   },
   "stageAnchors": {
     "circleCentersPer10000": [
