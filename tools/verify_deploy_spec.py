@@ -155,12 +155,20 @@ def main(argv):
     check("段数与 SC 一致", got["stageCount"] == want["stageCount"],
           f"{got['stageCount']} vs {want['stageCount']}")
     shared = min(got["stageCount"], want["stageCount"])
+    # 字号是按像素量的：渲染高度太小（CI 的无桌面会话常见 1024×768）时，
+    # 7~10pt 的副标题只有几像素高，标题与副标题会被压成一行，字高就量不出来。
+    # 这种情形显式 SKIP 并打印原因，不静默略过，也不假装通过。
+    font_checks_ok = got["height"] >= 1000
+    if not font_checks_ok:
+        print(f"  SKIP  画面只有 {got['width']}x{got['height']}，字号太小量不准（需要高度 ≥ 1000）")
     for i in range(shared):
         g = got["stages"][i]
         w = want["stages"][i]
         check(f"第 {i + 1} 段左边界一致（±2.5% 屏宽）",
               near(g["leftPer10000"], w["leftPer10000"], 250),
               f"{g['leftPer10000']} vs {w['leftPer10000']}")
+        if not font_checks_ok:
+            continue
         parts = g.get("parts", [])
         digit_h = parts[0]["height"] if parts else None
         check(f"第 {i + 1} 段数字字高一致（±25%）",
