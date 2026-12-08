@@ -23,6 +23,11 @@ import tempfile
 
 FAILS = []
 
+# CI runner 的 stdout 是 cp1252：直接 print 中文会 UnicodeEncodeError。
+# 本地 UTF-8 控制台复现不出来（verify_module_styles.py 踩过一次，这里一步到位）。
+for _stream in (sys.stdout, sys.stderr):
+    _stream.reconfigure(encoding="utf-8", errors="replace")
+
 FILL = (18, 149, 241)
 TRACK = (234, 234, 234)
 HOT = (236, 96, 38)
