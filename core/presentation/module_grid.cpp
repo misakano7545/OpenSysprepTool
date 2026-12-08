@@ -30,7 +30,7 @@ namespace {
 constexpr int kBarTopPer10000 = 9205;        // 845/918
 constexpr int kBarHeightPer10000 = 174;      // 16/918
 constexpr int kStageBlockLeftPer10000 = 809; // 139/1718
-constexpr int kStageTextLeftPer10000 = 165;  // 28/1718（相对块左）
+constexpr int kStageTextLeftPer10000 = 175;  // 30/1718（相对块左）
 constexpr int kDigitTopPer10000 = 9421;      // 实测 875/918，减去字身框顶部留白后的落笔点
 constexpr int kTitleTopPer10000 = 9482;      // 实测 873/918，同上
 constexpr int kSubTopPer10000 = 9723;        // 实测 896/918，同上
@@ -46,7 +46,7 @@ constexpr int kTimerBottomPer10000 = 9074;   // 833/918
 // 数字 33px → 34pt、标题 16px → 14pt、副标题 12px → 11pt、中央 35px → 30pt、计时 19px → 20pt
 constexpr int kDigitPtPer1000 = 37;
 constexpr int kTitlePtPer1000 = 14;
-constexpr int kSubPtPer1000 = 12;
+constexpr int kSubPtPer1000 = 10;
 constexpr int kCenterPtPer1000 = 33;
 constexpr int kTimerPtPer1000 = 22;
 
