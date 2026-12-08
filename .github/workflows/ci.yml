@@ -394,14 +394,14 @@ jobs:
             exit $LASTEXITCODE
           }
           Get-Content 'm10-grid-module.log' | Select-String -Pattern 'RESULT:'
-          python tools\verify_deploy_spec.py '.uildin\Release\osptd.exe' --module colorBar *>&1 |
+          python tools\verify_deploy_spec.py '.\build\bin\Release\osptd.exe' --module colorBar *>&1 |
             Tee-Object -FilePath 'm10-colourbar-module.log'
           if ($LASTEXITCODE -ne 0) {
             Get-Content 'm10-colourbar-module.log' | Select-String -Pattern 'FAIL |Traceback' | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
             exit $LASTEXITCODE
           }
           Get-Content 'm10-colourbar-module.log' | Select-String -Pattern 'RESULT:'
-          python tools\verify_deploy_spec.py '.uildin\Release\osptd.exe' --module image *>&1 |
+          python tools\verify_deploy_spec.py '.\build\bin\Release\osptd.exe' --module image *>&1 |
             Tee-Object -FilePath 'm10-image-module.log'
           if ($LASTEXITCODE -ne 0) {
             Get-Content 'm10-image-module.log' | Select-String -Pattern 'FAIL |Traceback' | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
