@@ -110,15 +110,22 @@ def write_plan(directory, module):
 # 验收时钉住的进度：真机帧是 46.97% / 73.2% 这种状态，靠任务计数凑不出来。
 # 值都取自对应真机帧，这样「第几段」也自动对上。
 PERCENT_BY_MODULE = {"grid": 47, "colorBar": 71, "image": 60}
+# 模块2 是「有边框的小窗」：画布就是窗口本身（640×420），不是整屏。
+# 不钉画布的话，在 1024×768 的会话里会把 640×420 的窗画在 1024×768 画布的左上角。
+CANVAS_BY_MODULE = {"trueTrans": (640, 420)}
 
 
 def render(osptd, work, module):
     plan = write_plan(os.path.join(work, "plan"), module)
     bmp = os.path.join(work, f"{module}.bmp")
+    args = [osptd, "--preview-presentation", "--plan", plan, "--seconds", "2",
+            "--percent", str(PERCENT_BY_MODULE.get(module, 50))]
+    if module in CANVAS_BY_MODULE:
+        canvas_width, canvas_height = CANVAS_BY_MODULE[module]
+        args += ["--canvas", f"{canvas_width}x{canvas_height}"]
+    args += ["--screenshot", bmp]
     proc = subprocess.run(
-        [osptd, "--preview-presentation", "--plan", plan, "--seconds", "2",
-         "--percent", str(PERCENT_BY_MODULE.get(module, 50)), "--screenshot", bmp],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+        args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300
     )
     return proc, bmp
 

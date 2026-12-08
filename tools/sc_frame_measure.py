@@ -478,7 +478,10 @@ def find_color_bar(pixels, width, height):
 
 def measure_color_bar(pixels, width, height, band):
     top, bottom = band["top"], band["bottom"]
-    mid = (top + bottom) // 2
+    # 采样行取「顶部描边下面第 2 行」，不是条中线：条的下半截是压暗装饰
+    # （见 module_color_bar 的竖向剖面），中线在小尺寸下会落在压暗区，
+    # 量出来的颜色比源色暗一档（CI 的 1024×768 就踩过：194 vs 254）。
+    mid = min(bottom - 1, top + 2)
     # 轨道色：右端 1px 是描边（比轨道深一档），不能拿它当轨道。
     # 判据改成「从这里往右连续 12 个像素同色」——轨道是一整段纯色，渐变段不可能满足。
     track = None
