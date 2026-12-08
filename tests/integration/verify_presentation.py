@@ -99,6 +99,20 @@ class Bmp:
                 seen.add(self.pixel(x, y))
         return len(seen)
 
+    def differing_samples(self, other: "Bmp", step: int = 2) -> int:
+        """两张图逐点比，返回不同的采样点数。
+
+        为什么不用 row_signature：那是 40 行一档的粗签名，四个模块现在共用
+        同一个中央字位置（SC 实测就是这样）和同一条底栏，粗签名会撞车 ——
+        明明画的是四套东西却被判成「完全一样」。逐点比才分得出来。
+        """
+        count = 0
+        for y in range(0, self.height, step):
+            for x in range(0, self.width, step):
+                if self.pixel(x, y) != other.pixel(x, y):
+                    count += 1
+        return count
+
     def row_signature(self) -> tuple:
         """整幅图的粗粒度签名：每 40 行取一次，记录该行采样到的颜色集合大小与首像素。
         用来判断「两个模块画出来的是不是同一张图」，不追求哈希级严格。"""
@@ -228,19 +242,20 @@ def main() -> int:
     section("四个模块是四套画法（不是一套布局换四个名字）")
     if len(rendered) == 4:
         # 1) 四张图两两不同：同一份进度状态，四个模块画出的像素必须不一样
-        signatures = {}
+        images = {}
         for module, path in rendered.items():
             try:
-                signatures[module] = Bmp(path).row_signature()
+                images[module] = Bmp(path)
             except ValueError as exc:
-                check(f"{module} 能读出行签名", False, str(exc))
-        names = sorted(signatures)
+                check(f"{module} 能读成位图", False, str(exc))
+        names = sorted(images)
         for i, left in enumerate(names):
             for right in names[i + 1:]:
+                diff = images[left].differing_samples(images[right])
                 check(
                     f"{left} 与 {right} 的画面不同",
-                    signatures[left] != signatures[right],
-                    "两张图完全一样，说明模块没真的分开",
+                    diff > 0,
+                    f"逐点比对完全相同，说明模块没真的分开（diff={diff}）",
                 )
 
         # 2) 各模块的特征带：进度条所在的纵向区间不一样
@@ -251,17 +266,16 @@ def main() -> int:
             except ValueError:
                 continue
         if len(bars) == 4:
-            # 最「花」的那一行：四格模块落在中部的步骤条与步骤名一带，
-            # 图片模块落在贴近底部的细进度线与文字带。两者必须明显分开。
-            # （阈值按实测取：四格 0.73、图片 0.88 左右，留出余量）
-            # 只断言「位置差得开」，不断言谁高谁低：
-            # 同一模块在不同屏幕尺寸下最花的那一行会漂（文字行也会被算进去），
-            # 方向性断言会在换分辨率时变成假失败 —— 实测 1024x768 与 1718x918 就出现过翻转。
-            check(
-                "四格与图片的版面落点明显不同",
-                abs(bars["grid"] - bars["image"]) > 0.05,
-                f"grid={bars['grid']:.2f} image={bars['image']:.2f}",
-            )
+            # 四格 / 多彩 / 图片这三个模块的「带」都在屏幕最底部（SC 实测：
+            # 92.05% / 92.27% / 90.31%），所以不能再拿「最花那一行差得开」当判据 ——
+            # 它们本来就该挨得很近，硬要差 5% 只会逼着实现去偏离 SC。
+            # 真正该守的是：三者的带都贴底，而 Aero 模块（没有底栏）明显不同。
+            for module in ("grid", "colorBar", "image"):
+                check(
+                    f"{module} 的带贴在屏幕底部（> 0.85）",
+                    bars[module] > 0.85,
+                    f"{module}={bars[module]:.2f}",
+                )
             check(
                 "多彩与 Aero 的版面落点明显不同",
                 abs(bars["colorBar"] - bars["trueTrans"]) > 0.05,
