@@ -144,6 +144,7 @@ public:
     bool saveToBmp(const std::string& utf8Path, std::string& error);
 
     int forcePercent_ = -1;
+
 private:
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT handleMessage(UINT message, WPARAM wparam, LPARAM lparam);
