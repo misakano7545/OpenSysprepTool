@@ -10,10 +10,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "core/win7.hpp"
 
 namespace osp::unattend {
 namespace {
@@ -760,7 +763,15 @@ GenResult generate(const osp::config::Config& cfg)
 
 bool writeToFile(const std::string& utf8Path, const std::string& xml, std::string& error)
 {
-    std::ofstream out(utf8Path, std::ios::binary | std::ios::trunc);
+    // 父目录不存在时先建出来：--gen-unattend cfg --out run\unattend.xml 很常见，
+    // --gen-runplan 那边（host 的 writeTextFile）已经是这个语义，两边不能分叉。
+    const std::filesystem::path path = osp::win7::pathFromUtf8(utf8Path);
+    if (path.has_parent_path())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out)
     {
         error = "cannot open for writing: " + utf8Path;
