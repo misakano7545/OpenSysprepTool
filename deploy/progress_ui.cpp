@@ -959,6 +959,40 @@ void GraphProgressPage::paint(HDC dc)
     scene.title = presentation_.title;
     scene.stageTitle = stageTitle_;
     scene.stageText = stageText_;
+    // 模块1 的四段步骤条：模块页填了就用模块页，没填用 SC 的设计期文案。
+    // 与 SC 的模块1设置页（Text1~4_DM1_Tilte/Text）同一批字符串，逐字不差。
+    static const char* const kStageTitles[4] = {"开始信息", "安装系统", "注册组件", "完成安装"};
+    static const char* const kStageTexts[4] = {
+        "收集信息与初始化安装", "最小化安装Windows", "注册系统组件与服务", "完成系统配置并清理"
+    };
+    for (std::size_t i = 0; i < scene.stageTitles.size(); ++i)
+    {
+        scene.stageTitles[i] =
+            presentation_.hasModuleStages ? presentation_.moduleStageTitles[i] : kStageTitles[i];
+        scene.stageTexts[i] =
+            presentation_.hasModuleStages ? presentation_.moduleStageTexts[i] : kStageTexts[i];
+        if (scene.stageTitles[i].empty())
+        {
+            scene.stageTitles[i] = kStageTitles[i];
+        }
+        if (scene.stageTexts[i].empty())
+        {
+            scene.stageTexts[i] = kStageTexts[i];
+        }
+    }
+    // 当前在第几段：相位序号优先（SC 也是按阶段推进），还没进相位就按百分比推。
+    if (phaseTotal_ > 0 && phaseOrdinal_ > 0)
+    {
+        scene.curStage = std::min(4, phaseOrdinal_) - 1;
+    }
+    else
+    {
+        scene.curStage = std::min(3, std::max(0, scene.percent * 4 / 100));
+    }
+    // 中央那行短状态：SC 部署画面里是「准备就绪」这种一句话。
+    // 不把 taskText_（"任务 2/2 cmd.exe /c …"）搬上去 —— 那是给日志看的，
+    // 屏幕上摆一条命令行既不是 SC 的样子，也不是给人看的。
+    scene.centerText = statusLine_.empty() ? phaseLabel_ : statusLine_;
     scene.phaseLabel = phaseLabel_;
     scene.phaseOrdinal = phaseOrdinal_;
     scene.phaseTotal = phaseTotal_;

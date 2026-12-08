@@ -206,18 +206,30 @@ TEST_CASE("presentation: 有背景时模块不许再铺满屏实底（否则背�
 
         deploy::createPresentationModule(ids[i])->paint(canvas.dc(), scene, &nothing);
 
-        // 取两个点：最顶上一行，以及压暗带开始之后的一行。
-        // 上半屏必须还是背景原图（红），下半屏必须已经压暗 —— 一块实心暗带会把图整片盖掉。
+        // 上半屏必须还是背景原图（红）—— 一块实心暗带会把图整片盖掉
         const COLORREF top = canvas.at(640, 8);
         CHECK(GetRValue(top) > 150);
         CHECK(GetRValue(top) > GetGValue(top));
 
-        const COLORREF low = canvas.at(640, 700);
-        CHECK(GetRValue(low) < GetRValue(top));
+        // 四格模块更进一步：它连下半屏都不许动（SC 的 ScProcessBar 只画条和字，
+        // 渐变底是 ScDeployBG 画的），所以整屏只该有条和字这两处墨
+        if (i == 0)
+        {
+            const COLORREF mid = canvas.at(640, 300);
+            CHECK(GetRValue(mid) == 200);
+            CHECK(GetGValue(mid) == 60);
+            const COLORREF low = canvas.at(300, 700);
+            CHECK(GetRValue(low) == 200);
+        }
+        else
+        {
+            const COLORREF low = canvas.at(640, 700);
+            CHECK(GetRValue(low) < GetRValue(top));
+        }
     }
 }
 
-TEST_CASE("presentation: 没有背景时模块照旧铺自己的底（不会变成透底黑）")
+TEST_CASE("presentation: 没有背景时四格模块保持透底（底色由页面决定）")
 {
     deploy::Scene scene;
     scene.width = 1280;
@@ -229,6 +241,13 @@ TEST_CASE("presentation: 没有背景时模块照旧铺自己的底（不会变�
     Canvas canvas(1280, 720);
     REQUIRE(canvas.ok());
     deploy::createPresentationModule("grid")->paint(canvas.dc(), scene, &nothing);
+
+    // SC 的模块1 自己没有底：一帧里只有进度条和那几行字
     const COLORREF top = canvas.at(640, 8);
-    CHECK(GetRValue(top) < 80);
+    CHECK(top == 0);
+    const COLORREF mid = canvas.at(640, 360);
+    CHECK(mid == 0);
+    // 但条必须画出来（不然就成了「什么都没画」）
+    const deploy::Layout bar = deploy::createPresentationModule("grid")->layout(1280, 720);
+    CHECK(canvas.at(300, (bar.progress.top + bar.progress.bottom) / 2) != 0);
 }

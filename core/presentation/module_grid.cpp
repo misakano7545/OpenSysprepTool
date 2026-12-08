@@ -1,16 +1,54 @@
-// 四格进度部署模块 —— 对标 SC 的 ScProcessBar.exe（Items_Line11/12：
+// 四格进度部署模块 —— 对标 SC 的 ScProcessBar.exe（Items_Line11：
 // 「四格进度部署模块 / 一款以四个步骤带进度条显示的安装界面」）
 //
-// 这一格的本质是「步骤条」而不是「进度条」：四格分别代表部署前 / 部署中 / 部署后 / 完成，
-// 格子填满到哪一格，就是进行到哪一步。所以布局必须给格子足够的高度（110px），
-// 并且每格下面要有自己的步骤名 —— 只画一条会变成和别的模块没区别。
+// 这一格的版面不是猜的：在虚拟机里真跑一遍 SC 封装、等它重启进入部署阶段后
+// **逐像素量出来的**（1718×918 全屏，见 docs/SC行为对照.md §11.34）：
+//
+//   中央大字       「准备就绪」白色，字高 35px，水平居中，位于进度条上方约 35px 处
+//   右上计时       「00:26」白色，右对齐到 W-8
+//   进度条         满宽 0..W，y 845..860（16px 高），无圆角、无分格：
+//                  已完成 RGB(18,149,241) = $00F19512，未完成 RGB(234,234,234) = $00EAEAEA
+//   四段步骤条     4 等分列（pitch = W/4），每列「大数字 + 标题 + 副标题」，块左边界 = W*0.0809，
+//                  标题/副标题左对齐到 块左 + W*0.0165
+//   当前段标记     该段整体变 RGB(236,96,38) = $002660EC，并在该段下方画 2px 高的横线，
+//                  线宽 W*0.089、贴屏幕底边
+//
+// 两点刻意不照抄：
+//   1. 自身不铺任何底色。SC 的渐变底是 ScDeployBG（另一个 exe）画的，模块只管自己的条和字；
+//      跟着做，于是没配背景图时这一页就是透明的（底色由页面决定）。
+//   2. 不再写「完成 12/40 失败 0」那类统计行 —— 那行是我们自己加的，SC 模块1 里没有。
 
+#include <algorithm>
 #include <cstdio>
 
 #include "core/presentation_internal.hpp"
 
 namespace osp::deploy {
 namespace {
+
+// 实测几何，按屏高/屏宽的比例存，换分辨率不变形（分母 10000 = 万分比）
+constexpr int kBarTopPer10000 = 9205;        // 845/918
+constexpr int kBarHeightPer10000 = 174;      // 16/918
+constexpr int kStageBlockLeftPer10000 = 809; // 139/1718
+constexpr int kStageTextLeftPer10000 = 165;  // 28/1718（相对块左）
+constexpr int kDigitTopPer10000 = 9421;      // 实测 875/918，减去字身框顶部留白后的落笔点
+constexpr int kTitleTopPer10000 = 9482;      // 实测 873/918，同上
+constexpr int kSubTopPer10000 = 9723;        // 实测 896/918，同上
+constexpr int kUnderlineTopPer10000 = 9978;  // 916/918
+constexpr int kUnderlineHeightPer10000 = 22; // 2/918
+constexpr int kUnderlineWidthPer1000 = 89;   // 153/1718
+constexpr int kCenterTopPer10000 = 8420;     // 773/918
+constexpr int kCenterBottomPer10000 = 8834;  // 811/918
+constexpr int kTimerTopPer10000 = 8856;      // 813/918
+constexpr int kTimerBottomPer10000 = 9074;   // 833/918
+
+// 字号（磅，96dpi 下 1pt = 4/3 px）由实测字高反推：
+// 数字 33px → 34pt、标题 16px → 14pt、副标题 12px → 11pt、中央 35px → 30pt、计时 19px → 20pt
+constexpr int kDigitPtPer1000 = 37;
+constexpr int kTitlePtPer1000 = 14;
+constexpr int kSubPtPer1000 = 12;
+constexpr int kCenterPtPer1000 = 33;
+constexpr int kTimerPtPer1000 = 22;
 
 class GridModule final : public PresentationModule
 {
@@ -28,196 +66,152 @@ public:
     Layout layout(int width, int height) const override
     {
         Layout out;
-        // 标题在上方 10%，四格在 40% 处、高 110（步骤条要有体量）
-        out.title = {80, height * 10 / 100, width - 80, height * 10 / 100 + 60};
-        out.progress = {80, height * 40 / 100, width - 160, height * 40 / 100 + 110};
-        out.caption = {80, height * 40 / 100 + 130, width - 160, height * 40 / 100 + 200};
-        out.detail = {80, height * 40 / 100 + 205, width - 160, height * 40 / 100 + 300};
-        out.stats = {80, height - 56, width - 80, height - 20};
+        const int barTop = height * kBarTopPer10000 / 10000;
+        const int barHeight = std::max(4, height * kBarHeightPer10000 / 10000);
+        out.progress = {0, barTop, width, barTop + barHeight};
+        // 中央状态行
+        out.title = {0, height * kCenterTopPer10000 / 10000, width, height * kCenterBottomPer10000 / 10000};
+        // 四段的标题行 / 副标题行（整条带；每个字块在 paint 里按列算）
+        out.caption = {0, height * kTitleTopPer10000 / 10000, width, height * kSubTopPer10000 / 10000};
+        out.detail = {0, height * kSubTopPer10000 / 10000, width, height};
+        // 右上计时
+        out.stats = {0, height * kTimerTopPer10000 / 10000, width, height * kTimerBottomPer10000 / 10000};
         return out;
     }
 
     void paint(HDC dc, const Scene& scene, BackgroundSource* background) const override
     {
-        (void)background; // 背景由页面统一铺（ScDeployBG 的位置），模块只压自己的暗带
-        paintBase(dc, scene);
-        paintCells(dc, scene);
-        paintTexts(dc, scene);
+        // 背景归页面（ScDeployBG 的位置）：模块一个像素底色都不铺。
+        (void)background;
+        paintBar(dc, scene);
+        paintStages(dc, scene);
+        paintCenterText(dc, scene);
+        paintTimer(dc, scene);
     }
 
 private:
-    static void paintBase(HDC dc, const Scene& scene)
+    static void paintBar(HDC dc, const Scene& scene)
     {
-        if (scene.hasBackground)
+        if (scene.width <= 0 || scene.height <= 0)
         {
-            // 背景图已经铺好：从上 1/3 开始渐变压暗，上半屏仍看得见图
-            paintScrim(dc, scene.width, scene.height, 32, RGB(18, 24, 32));
             return;
         }
-        const RECT full = {0, 0, scene.width, scene.height};
-        fillRectColor(dc, full, RGB(22, 28, 38));
-        // 顶部到 30% 一段稍亮的渐变，撑出层次，但不做成图片
-        for (int y = 0; y < scene.height * 30 / 100; ++y)
+        const Layout rects = GridModule().layout(scene.width, scene.height);
+        const ModuleColor colors = resolveColors(scene, gridColors());
+
+        fillRectColor(dc, rects.progress, colors.track);
+        const int percent = std::max(0, std::min(100, scene.percent));
+        if (percent > 0)
         {
-            const RECT line = {0, y, scene.width, y + 1};
-            fillRectColor(
-                dc,
-                line,
-                blendColor(RGB(30, 40, 56), RGB(22, 28, 38), y * 100 / (scene.height * 30 / 100 + 1))
-            );
+            RECT done = rects.progress;
+            done.right = rects.progress.left + (rects.progress.right - rects.progress.left) * percent / 100;
+            if (done.right > done.left)
+            {
+                fillRectColor(dc, done, colors.fill);
+            }
         }
     }
 
-    static void paintCells(HDC dc, const Scene& scene)
+    static void paintStages(HDC dc, const Scene& scene)
     {
-        const Layout rects = GridModule().layout(scene.width, scene.height);
-        const ModuleColor colors = resolveColors(scene, gridColors());
-        const int gap = 14;
-        const int cellWidth = (rects.progress.right - rects.progress.left - gap * 3) / 4;
-        // 100% 时才填满四格；0% 时一格都不填
-        const int filled = (scene.percent * 4 + 99) / 100;
+        if (scene.width <= 0 || scene.height <= 0)
+        {
+            return;
+        }
+        const int width = scene.width;
+        const COLORREF normal = scene.hasFontColor ? scene.fontColor : RGB(255, 255, 255);
+        const COLORREF hot = resolveHotColor(scene, RGB(236, 96, 38));
+        const int current = std::max(0, std::min(3, scene.curStage));
 
-        static const wchar_t* kSteps[4] = {L"① 部署前", L"② 部署中", L"③ 部署后", L"④ 完成"};
-        HFONT stepFont = makeFont(dc, 15, FW_NORMAL, L"Microsoft YaHei");
+        HFONT digitFont =
+            makeFont(dc, std::max(8, scene.height * kDigitPtPer1000 / 1000), FW_NORMAL, L"Microsoft YaHei");
+        HFONT titleFont =
+            makeFont(dc, std::max(6, scene.height * kTitlePtPer1000 / 1000), FW_NORMAL, L"Microsoft YaHei");
+        HFONT subFont =
+            makeFont(dc, std::max(5, scene.height * kSubPtPer1000 / 1000), FW_NORMAL, L"Microsoft YaHei");
+
+        const int pitch = width / 4;
+        const int blockBase = width * kStageBlockLeftPer10000 / 10000;
+        const int textOffset = width * kStageTextLeftPer10000 / 10000;
+        const int digitTop = scene.height * kDigitTopPer10000 / 10000;
+        const int titleTop = scene.height * kTitleTopPer10000 / 10000;
+        const int subTop = scene.height * kSubTopPer10000 / 10000;
+        const int underlineTop = scene.height * kUnderlineTopPer10000 / 10000;
+        const int underlineWidth = width * kUnderlineWidthPer1000 / 1000;
 
         for (int i = 0; i < 4; ++i)
         {
-            const int left = rects.progress.left + i * (cellWidth + gap);
-            const RECT cell = {left, rects.progress.top, left + cellWidth, rects.progress.bottom};
-            fillRectColor(dc, cell, i < filled ? colors.fill : colors.track);
+            const bool active = i == current;
+            const COLORREF color = active ? hot : normal;
+            const int blockLeft = blockBase + i * pitch;
 
-            // 已完成的格子加一道顶部高光，和「多彩」模块的横向渐变刻意区分开
-            if (i < filled)
+            drawTextLeft(dc, blockLeft, digitTop, toWideText(std::to_string(i + 1)), color, digitFont);
+
+            // 标题与副标题左对齐同一列（实测四列都是同一个 x）
+            const int textLeft = blockLeft + textOffset;
+            drawTextLeft(dc, textLeft, titleTop, toWideText(scene.stageTitles[i]), color, titleFont);
+            drawTextLeft(dc, textLeft, subTop, toWideText(scene.stageTexts[i]), color, subFont);
+
+            if (active)
             {
-                const RECT shine = {cell.left, cell.top, cell.right, cell.top + 10};
-                fillRectColor(dc, shine, blendColor(colors.fill, RGB(255, 255, 255), 35));
+                const RECT line = {
+                    blockLeft,
+                    underlineTop,
+                    blockLeft + underlineWidth,
+                    underlineTop + scene.height * kUnderlineHeightPer10000 / 10000
+                };
+                fillRectColor(dc, line, hot);
             }
-
-            RECT stepArea = {cell.left, cell.bottom + 12, cell.right, cell.bottom + 40};
-            drawTextAligned(
-                dc,
-                stepArea,
-                kSteps[i],
-                i < filled ? RGB(226, 232, 240) : RGB(120, 132, 148),
-                stepFont,
-                DT_CENTER | DT_SINGLELINE | DT_VCENTER
-            );
         }
-        ::DeleteObject(stepFont);
 
-        char percent[16] = {};
-        std::snprintf(percent, sizeof(percent), "%d%%", scene.percent);
-        HFONT big = makeFont(dc, 26, FW_SEMIBOLD, L"Microsoft YaHei");
-        RECT percentArea = {
-            rects.progress.right + 20, rects.progress.top, rects.progress.right + 140, rects.progress.bottom
-        };
-        drawTextAligned(
-            dc,
-            percentArea,
-            toWideText(percent),
-            RGB(230, 236, 245),
-            big,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER
-        );
-        ::DeleteObject(big);
+        ::DeleteObject(digitFont);
+        ::DeleteObject(titleFont);
+        ::DeleteObject(subFont);
     }
 
-    static void paintTexts(HDC dc, const Scene& scene)
+    static void paintCenterText(HDC dc, const Scene& scene)
     {
+        if (scene.centerText.empty())
+        {
+            return;
+        }
         const Layout rects = GridModule().layout(scene.width, scene.height);
-        const COLORREF color = scene.hasFontColor ? scene.fontColor : RGB(226, 232, 240);
-        HFONT titleFont = makeFont(dc, 30, FW_SEMIBOLD, L"Microsoft YaHei");
-        HFONT body = makeFont(dc, 16, FW_NORMAL, L"Microsoft YaHei");
-        HFONT mono = makeFont(dc, 14, FW_NORMAL, L"Consolas");
-
-        const std::string title = scene.title.empty() ? "正在部署系统，请稍候…" : scene.title;
+        const COLORREF color = scene.hasFontColor ? scene.fontColor : RGB(255, 255, 255);
+        HFONT font =
+            makeFont(dc, std::max(8, scene.height * kCenterPtPer1000 / 1000), FW_NORMAL, L"Microsoft YaHei");
         drawTextAligned(
-            dc, rects.title, toWideText(title), color, titleFont, DT_CENTER | DT_SINGLELINE | DT_VCENTER
+            dc, rects.title, toWideText(scene.centerText), color, font, DT_CENTER | DT_SINGLELINE | DT_VCENTER
         );
+        ::DeleteObject(font);
+    }
 
-        int y = rects.caption.top;
-        if (!scene.stageTitle.empty())
+    static void paintTimer(HDC dc, const Scene& scene)
+    {
+        // SC 的模块1 只有「安装计时」一个时间（scset.ini 的 InstallTimer），显示裸 mm:ss；
+        // 已用时间/系统时间是模块2 的开关，这里不画。
+        const std::string text = scene.showElapsed ? scene.elapsed : std::string();
+        if (text.empty())
         {
-            drawTextLeft(dc, rects.caption.left, y, toWideText(scene.stageTitle), color, body);
-            y += 30;
+            return;
         }
-        if (!scene.stageText.empty())
-        {
-            drawTextLeft(
-                dc,
-                rects.caption.left,
-                y,
-                toWideText(scene.stageText),
-                blendColor(color, RGB(22, 28, 38), 40),
-                body
-            );
-        }
-
-        int detailY = rects.detail.top;
-        if (!scene.phaseLabel.empty())
-        {
-            drawTextLeft(
-                dc,
-                rects.detail.left,
-                detailY,
-                toWideText(
-                    "阶段 " + std::to_string(scene.phaseOrdinal) + "/" + std::to_string(scene.phaseTotal) +
-                    "  " + scene.phaseLabel
-                ),
-                color,
-                body
-            );
-            detailY += 28;
-        }
-        if (!scene.taskText.empty())
-        {
-            drawTextLeft(
-                dc,
-                rects.detail.left,
-                detailY,
-                toWideText(scene.taskText),
-                blendColor(color, RGB(22, 28, 38), 30),
-                body
-            );
-            detailY += 26;
-        }
-
-        std::string stats = "完成 " + std::to_string(scene.doneTasks) + " / " +
-            std::to_string(scene.totalTasks) + "    失败 " + std::to_string(scene.failedTasks);
-        if (!scene.timeLine.empty())
-        {
-            stats += "    " + scene.timeLine;
-        }
-        if (!scene.hotkeyHint.empty())
-        {
-            stats += "    " + scene.hotkeyHint;
-        }
-        drawTextLeft(dc, rects.stats.left, rects.stats.top, toWideText(stats), RGB(180, 190, 205), mono);
-
-        if (scene.hotkeyRegistered)
-        {
-            RECT hint = {scene.width - 420, rects.stats.top, scene.width - 80, rects.stats.bottom};
-            drawTextAligned(
-                dc,
-                hint,
-                L"显示异常按 Ctrl+F11 恢复",
-                RGB(130, 142, 158),
-                mono,
-                DT_RIGHT | DT_SINGLELINE | DT_VCENTER
-            );
-        }
-
-        ::DeleteObject(titleFont);
-        ::DeleteObject(body);
-        ::DeleteObject(mono);
+        const Layout rects = GridModule().layout(scene.width, scene.height);
+        const COLORREF color = scene.hasFontColor ? scene.fontColor : RGB(255, 255, 255);
+        HFONT font =
+            makeFont(dc, std::max(6, scene.height * kTimerPtPer1000 / 1000), FW_NORMAL, L"Microsoft YaHei");
+        RECT area = rects.stats;
+        area.right = scene.width - 8;
+        drawTextAligned(dc, area, toWideText(text), color, font, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        ::DeleteObject(font);
     }
 };
 
 } // namespace
 
+// 模块1 的默认两色就是实测取到的两个值（scset.ini 的 ProBarBackgroundColor /
+// ProBarPositionColor，逐字节一致）
 ModuleColor gridColors()
 {
-    return ModuleColor{RGB(58, 150, 240), RGB(52, 62, 78)};
+    return ModuleColor{RGB(18, 149, 241), RGB(234, 234, 234)};
 }
 
 PresentationModule* createGridModule()

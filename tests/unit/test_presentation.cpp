@@ -220,8 +220,14 @@ TEST_CASE("presentation: 四个模块的版面各不相同（不是一套布局�
         }
     }
 
-    // 四格的进度区是有体量的步骤条；Aero 是细条；图片模块极细且贴近底部
-    CHECK(grid.progress.bottom - grid.progress.top >= 100);
+    // 四格（步骤条）：进度条是一条满宽细条，四段文字块在它下面 —— 这是 SC 实测的样子
+    const int barHeight = grid.progress.bottom - grid.progress.top;
+    CHECK(barHeight <= 720 / 40);   // 720 高时约 13px，不再是 110px 的格子条
+    CHECK(grid.progress.left == 0); // 满宽，左右不留边
+    CHECK(grid.progress.right == 1280);
+    CHECK(grid.progress.top > 720 * 85 / 100);      // 贴底（92%）
+    CHECK(grid.caption.top > grid.progress.bottom); // 四段文字在条下面
+    CHECK(grid.title.top < grid.progress.top);      // 中央状态文字在条上面
     CHECK(aero.progress.bottom - aero.progress.top <= 24);
     CHECK(image.progress.bottom - image.progress.top <= 8);
     CHECK(image.progress.top > 720 * 80 / 100);
@@ -229,40 +235,110 @@ TEST_CASE("presentation: 四个模块的版面各不相同（不是一套布局�
 
     // 图片模块把标题压到下方：这正是「图占主体」的表现
     CHECK(image.title.top > 720 / 2);
-    CHECK(grid.title.top < 720 / 4);
 }
 
-TEST_CASE("presentation: 四格模块在 0/50/100% 时填的格子数不同")
+TEST_CASE("presentation: 四格模块的条按百分比连续填充，当前段换色并带下划线")
 {
     NoBackground background;
     PresentationModule* module = createPresentationModule("grid");
+    const Layout rects = module->layout(1280, 720);
+    const int barY = (rects.progress.top + rects.progress.bottom) / 2;
+    const int barWidth = rects.progress.right - rects.progress.left;
 
-    const auto filledCells = [&](int percent) -> int {
+    // 1) 填充宽度跟着百分比走（SC 实测：条是一条连续的，不是四格填色）
+    const auto fillRatio = [&](int percent) -> int {
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
         Scene scene = makeScene(percent);
         module->paint(canvas.dc(), scene, &background);
-
-        const Layout rects = module->layout(1280, 720);
-        const int gap = 14;
-        const int cellWidth = (rects.progress.right - rects.progress.left - gap * 3) / 4;
-        int count = 0;
-        for (int i = 0; i < 4; ++i)
+        int last = -1;
+        for (int x = 0; x < barWidth; ++x)
         {
-            const int left = rects.progress.left + i * (cellWidth + gap);
-            // 取格子中心偏下的像素：顶部 10px 是完成态的高光，那里颜色更亮
-            const COLORREF color = canvas.at(left + cellWidth / 2, rects.progress.bottom - 10);
-            if (GetRValue(color) > 40 && GetBValue(color) > 100)
+            const COLORREF color = canvas.at(x, barY);
+            // 填充色是 Blue 分量高的那种，未填充是浅灰（三通道接近）
+            if (GetBValue(color) > 200 && GetBValue(color) - GetRValue(color) > 150)
             {
-                ++count;
+                last = x;
             }
         }
-        return count;
+        return (last + 1) * 100 / barWidth;
     };
+    CHECK(fillRatio(0) == 0);
+    CHECK(std::abs(fillRatio(50) - 50) <= 2);
+    CHECK(std::abs(fillRatio(100) - 100) <= 1);
 
-    CHECK(filledCells(0) == 0);
-    CHECK(filledCells(50) == 2);
-    CHECK(filledCells(100) == 4);
+    // 2) 自身不铺底色：没背景图时整屏保持画布原值（透明，底色归页面）
+    {
+        Canvas canvas(1280, 720);
+        REQUIRE(canvas.ok());
+        Scene scene = makeScene(40);
+        module->paint(canvas.dc(), scene, &background);
+        CHECK(canvas.at(10, 10) == 0);   // 左上角
+        CHECK(canvas.at(640, 200) == 0); // 屏幕中部
+    }
+
+    // 3) 当前段标记会跟着 curStage 走：该段文字变高亮色，并在它下方压一条线
+    const auto hotColumns = [&](int stage) -> int {
+        Canvas canvas(1280, 720);
+        REQUIRE(canvas.ok());
+        Scene scene = makeScene(60);
+        scene.curStage = stage;
+        module->paint(canvas.dc(), scene, &background);
+        // 下划线所在行：贴着屏幕底边
+        const int lineY = 720 - 2;
+        int column = -1;
+        for (int i = 0; i < 4; ++i)
+        {
+            const int left = 1280 * 809 / 10000 + i * (1280 / 4);
+            const COLORREF color = canvas.at(left + 40, lineY);
+            if (GetRValue(color) > 150 && GetGValue(color) < 180 && GetBValue(color) < 120)
+            {
+                column = i;
+            }
+        }
+        return column;
+    };
+    for (int stage = 0; stage < 4; ++stage)
+    {
+        INFO(stage);
+        CHECK(hotColumns(stage) == stage);
+    }
+}
+
+TEST_CASE("presentation: 四格模块画出四段自己的标题与副标题")
+{
+    // SC 模块1 一屏有四个字块，四段的字来自 Text1~4_DM1_Tilte/Text。
+    // 只画当前那段是不够的：另外三段也得有字，否则底部三条空缺。
+    NoBackground background;
+    Canvas canvas(1280, 720);
+    REQUIRE(canvas.ok());
+    Scene scene = makeScene(30);
+    scene.stageTitles[0] = "开始信息";
+    scene.stageTitles[1] = "安装系统";
+    scene.stageTitles[2] = "注册组件";
+    scene.stageTitles[3] = "完成安装";
+    createPresentationModule("grid")->paint(canvas.dc(), scene, &background);
+
+    const int titleBandTop = 720 * 9509 / 10000;
+    const int titleBandBottom = 720 * 9760 / 10000;
+    for (int i = 0; i < 4; ++i)
+    {
+        const int left = 1280 * 809 / 10000 + i * (1280 / 4) + 1280 * 165 / 10000;
+        int ink = 0;
+        for (int y = titleBandTop; y < titleBandBottom; ++y)
+        {
+            for (int x = left; x < left + 120 && x < 1280; ++x)
+            {
+                const COLORREF color = canvas.at(x, y);
+                if (GetRValue(color) > 120 || GetGValue(color) > 120 || GetBValue(color) > 120)
+                {
+                    ++ink;
+                }
+            }
+        }
+        INFO(i);
+        CHECK(ink > 20); // 这一段真画了字
+    }
 }
 
 TEST_CASE("presentation: 多彩模块的条从暖色走到冷色")
@@ -339,9 +415,13 @@ TEST_CASE("presentation: 同一份状态在四个模块里画出的像素互不�
     {
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
-        createPresentationModule(ids[i])->paint(canvas.dc(), scene, &background);
-        // 取屏幕中线偏右一点：四格的填色、Aero 的条、多彩的渐变、图片的细线在这里都不同
-        samples[i] = canvas.at(760, 720 / 2);
+        PresentationModule* module = createPresentationModule(ids[i]);
+        module->paint(canvas.dc(), scene, &background);
+        // 每个模块取自己那条进度条的中间：四格是满宽细条、Aero 是细条、
+        // 多彩是厚条、图片是贴底细线 —— 这个点上四者颜色必然不同
+        const Layout rects = module->layout(1280, 720);
+        const int y = (rects.progress.top + rects.progress.bottom) / 2;
+        samples[i] = canvas.at(760, y);
     }
 
     for (int i = 0; i < 4; ++i)

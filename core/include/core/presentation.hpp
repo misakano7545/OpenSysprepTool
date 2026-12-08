@@ -16,6 +16,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,13 @@ struct Scene
     std::string title;      // 顶部标题（空 = 模块自己给默认文案）
     std::string stageTitle; // 三段文案的标题（SC 的 Text1/2/4）
     std::string stageText;
+    // 四段步骤条（SC 模块1 的 Text1~4_DM1_Tilte / Text1~4_DM1_Text）：
+    // 模块1 一屏就把四段全画出来，当前到哪一段靠 curStage 挑颜色和下划线，
+    // 所以四段都必须传进 Scene —— 只有当前那段的话，另外三段就没字可画。
+    std::array<std::string, 4> stageTitles;
+    std::array<std::string, 4> stageTexts;
+    int curStage = 0;       // 0..3：当前在哪一段（SC 用高亮色 + 下划线标它）
+    std::string centerText; // 屏幕中央的状态行（SC 部署画面里的「准备就绪」）
     std::string phaseLabel;
     int phaseOrdinal = 0;
     int phaseTotal = 0;
