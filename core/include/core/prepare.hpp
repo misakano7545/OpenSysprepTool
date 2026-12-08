@@ -143,6 +143,10 @@ struct Options
     // -1 = 现场查询（GetDiskFreeSpaceExW）；单测注入固定值，断言才与机器无关。
     int pageFileFreeMb = -1;
 
+    // 决定 sfc 是否支持 /purgecache 的系统主版本号。0 = 现场 RtlGetVersion；
+    // 单测注入 5（XP/2003）或 10（Win10+）就能覆盖两个分支，不依赖跑测试那台机器。
+    int osMajor = 0;
+
     // 工序 2「卸载本机驱动」用的设备表。空 = 现场用 SetupAPI 枚举；
     // 单测注入一份固定的设备表，才能钉住「按 HWID 归包 / 跳存储类 / 跳 boot-start」这几条规则，
     // 否则断言会随跑测试那台机器的硬件变化。

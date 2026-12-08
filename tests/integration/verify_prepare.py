@@ -230,10 +230,20 @@ def main() -> int:
         "sysprep.transferDesktopFiles",
         "sysprep.cleanTemp.user",
         "sysprep.cleanTemp.windows",
-        "sysprep.cleanDllCache",
     }
     for expected in sorted(expected_ids):
         check(f"动作存在: {expected}", expected in ids)
+
+    # sfc /purgecache 只在 XP/2003 上成立：Vista 起 dllcache 由 WinSxS 接管，本机 sfc 见到它
+    # 只打用法并返回 1（19045 实测），会把整次 --execute 判成失败 —— 下发与跳过二者必居其一。
+    if "sysprep.cleanDllCache" in ids:
+        check("cleanDllCache 动作带 /purgecache", "/purgecache" in str(plan.get("actions")))
+    else:
+        check(
+            "cleanDllCache 跳过时有说明",
+            any("已跳过清理 DLLCache" in item for item in plan.get("warnings", [])),
+            str(plan.get("warnings")),
+        )
 
     check("动作总数与 actionCount 一致", plan.get("actionCount") == len(actions), f"{plan.get('actionCount')} vs {len(actions)}")
     # ------------------------------------------------------------ OEM 页（注册姓名/单位、IE 标题与底部、开始菜单）

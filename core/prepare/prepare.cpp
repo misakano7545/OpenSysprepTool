@@ -3245,9 +3245,19 @@ Plan build(const config::Config& cfg, const Options& options)
 
     if (cfg.sysprep.cleanDllCache)
     {
+        // sfc /purgecache 是 XP/2003 的开关：Vista 起 dllcache 由 WinSxS 接管，
+        // Win10 的 sfc 见到它只打用法并返回 1，会把整次 --execute 判成失败（19045 实测）。
+        const int osMajor = opt.osMajor != 0 ? opt.osMajor : static_cast<int>(win7::osVersion().major);
         if (opt.windowsDir.empty())
         {
             plan.warnings.push_back("无法确定 %SystemRoot%，已跳过清理 DLLCache");
+        }
+        else if (osMajor >= 6)
+        {
+            plan.warnings.push_back(
+                "已跳过清理 DLLCache：sfc /purgecache 是 XP/2003 的开关，Vista 起 dllcache 由 "
+                "WinSxS 接管，本机 sfc 不支持它"
+            );
         }
         else
         {

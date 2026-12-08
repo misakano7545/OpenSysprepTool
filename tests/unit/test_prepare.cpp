@@ -292,7 +292,10 @@ TEST_CASE("prepare: cleanup fields become file and command actions")
     cfg.sysprep.cleanTemp = true;
     cfg.sysprep.cleanDllCache = true;
 
-    const osp::prepare::Plan plan = osp::prepare::build(cfg, testOptions());
+    // Vista 起 sfc 不再支持 /purgecache，按注入的 XP 版本号走老分支
+    osp::prepare::Options options = testOptions();
+    options.osMajor = 5;
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
     REQUIRE(plan.ok);
 
     const osp::prepare::Action* admin = findAction(plan, "deploy.enableAdministrator");
@@ -316,6 +319,30 @@ TEST_CASE("prepare: cleanup fields become file and command actions")
     REQUIRE(sfc != nullptr);
     CHECK(sfc->arguments == "/purgecache");
     CHECK(sfc->irreversible);
+}
+
+TEST_CASE("prepare: cleanDllCache is skipped where sfc has no /purgecache")
+{
+    osp::config::Config cfg;
+    cfg.sysprep.cleanDllCache = true;
+
+    // Win10 上 sfc 不认 /purgecache（实测 19045：退出码 1 + 打用法），
+    // 照旧下发会把整次 --execute 判成失败 —— 只能跳过并说明原因。
+    osp::prepare::Options options = testOptions();
+    options.osMajor = 10;
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, options);
+    REQUIRE(plan.ok);
+    CHECK(findAction(plan, "sysprep.cleanDllCache") == nullptr);
+
+    bool explained = false;
+    for (const std::string& warning : plan.warnings)
+    {
+        if (warning.find("已跳过清理 DLLCache") != std::string::npos)
+        {
+            explained = true;
+        }
+    }
+    CHECK(explained);
 }
 
 TEST_CASE("prepare: plan JSON and dry-run report contain the actions")
