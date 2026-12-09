@@ -70,7 +70,7 @@ struct Plan
     int taskCount = 0;
     std::vector<Phase> phases;
     // 部署过程的呈现设置（由 --gen-runplan 从配置写进计划文件）
-    std::string presentationModule; // grid / trueTrans / colorBar / image
+    std::string presentationModule; // grid / colorBar / image
     std::string presentationBackground;
     std::string presentationTitle;
     std::string presentationImage;

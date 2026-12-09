@@ -615,10 +615,20 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
     // 呈现设置：模块与背景取值来自《功能规格》§四，非法值直接拒绝而不是静默退回默认
     const auto& deploy = cfg.deploy;
     plan.presentation.module = deploy.module.empty() ? "grid" : deploy.module;
-    if (plan.presentation.module != "grid" && plan.presentation.module != "trueTrans" &&
-        plan.presentation.module != "colorBar" && plan.presentation.module != "image")
+    if (plan.presentation.module != "grid" && plan.presentation.module != "colorBar" &&
+        plan.presentation.module != "image")
     {
-        plan.error = "未知部署模块: \"" + deploy.module + "\"（允许: grid/trueTrans/colorBar/image）";
+        // SC 的第四格是 TrueTrans（给窗体套 Aero 边框的钩子程序）。它在 Win10 上
+        // 钩子进不了任何进程，取不到活体证据，本版不实现 —— 单独给一句提示，
+        // 不要让用户拿着 SC 的配置摸不着头脑。
+        if (plan.presentation.module == "trueTrans")
+        {
+            plan.error = "Aero 风格部署模块（TrueTrans）本版不提供，请改用 grid / colorBar / image";
+        }
+        else
+        {
+            plan.error = "未知部署模块: \"" + deploy.module + "\"（允许: grid/colorBar/image）";
+        }
         return plan;
     }
     plan.presentation.background = deploy.background.empty() ? "systemDefault" : deploy.background;

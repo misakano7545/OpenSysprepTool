@@ -6,7 +6,7 @@
 
 为什么需要它：图形进度页最容易出的问题是「窗口建起来了，但一片黑 / 没有文字」，
 只看进程退出码发现不了。这里让 osptd 自己把画面存成 BMP，再读像素做断言：
-    - 四种模块各画一遍，画面必须**不是单色**（证明真的画了进度条和文字）
+    - 三种模块各画一遍，画面必须**不是单色**（证明真的画了进度条和文字）
     - 背景图路径配错时不能崩，必须仍然画出来
     - 分辨率配置成非法值不能崩
     - 页面在 3 秒内正常退出（不卡死、不阻塞）
@@ -102,12 +102,12 @@ class Bmp:
     def differing_samples(self, other: "Bmp", step: int = 2) -> int:
         """两张图逐点比，返回不同的采样点数。
 
-        为什么不用 row_signature：那是 40 行一档的粗签名，四个模块现在共用
+        为什么不用 row_signature：那是 40 行一档的粗签名，几个模块现在共用
         同一个中央字位置（SC 实测就是这样）和同一条底栏，粗签名会撞车 ——
-        明明画的是四套东西却被判成「完全一样」。逐点比才分得出来。
+        明明画的是几套东西却被判成「完全一样」。逐点比才分得出来。
         """
-        # 两张图尺寸可能不同（TrueTrans 是 640x420 的窗，其余是满屏页），
-        # 只比两块共同覆盖的区域 —— 尺寸本身不同就已经说明是两套画法了。
+        # 两张图尺寸可能不同（模块可以自己决定画布），只比两块共同覆盖的区域
+        # —— 尺寸本身不同就已经说明是两套画法了。
         width = min(self.width, other.width)
         height = min(self.height, other.height)
         count = 1 if (self.width, self.height) != (other.width, other.height) else 0
@@ -202,11 +202,10 @@ def main() -> int:
     check("--help 退出码 0", code == 0, f"exit={code}")
     check("--help 列出 --preview-presentation", "--preview-presentation" in output)
 
-#-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 四种模块
-    section("四种部署模块各画一遍")
+#-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 三种模块
+    section("三种部署模块各画一遍")
     modules = [
         ("grid", "四格进度"),
-        ("trueTrans", "Aero 风格"),
         ("colorBar", "多彩进度条"),
         ("image", "图片控件"),
     ]
@@ -243,9 +242,9 @@ def main() -> int:
         check(f"{module} 画面有内容", ok, detail)
         rendered[module] = bmp
 
-    section("四个模块是四套画法（不是一套布局换四个名字）")
-    if len(rendered) == 4:
-        # 1) 四张图两两不同：同一份进度状态，四个模块画出的像素必须不一样
+    section("三个模块是三套画法（不是一套布局换三个名字）")
+    if len(rendered) == 3:
+        # 1) 三张图两两不同：同一份进度状态，三个模块画出的像素必须不一样
         images = {}
         for module, path in rendered.items():
             try:
@@ -262,17 +261,17 @@ def main() -> int:
                     f"逐点比对完全相同，说明模块没真的分开（diff={diff}）",
                 )
 
-        # 2) 版面落点不再在这里断言：四个模块的条都已经贴到屏幕底部（SC 实测
+        # 2) 版面落点不再在这里断言：三个模块的条都已经贴到屏幕底部（SC 实测
         #    92.05% / 92.27% / 90.31%），「差得开」这条本来就不再成立；
         #    而「位置对不对」已经由 tools/verify_deploy_spec.py 按真机规格逐项验过。
     else:
-        skip("四模块画法差异", f"只有 {len(rendered)} 个模块出了画面")
+        skip("三模块画法差异", f"只有 {len(rendered)} 个模块出了画面")
 
 #-- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- 异常配置
     section("异常配置不能崩")
     # 注意：下面三个用例的**产物文件名是中文**，这是故意的。
     # CI runner 的 ANSI 代码页是 1252，中文会变成 '?'，而 '?' 是非法文件名字符，
-    # 写截图就会失败并返回 1 —— 曾经在 CI 上就是这三条挂、四个 ASCII 名的模块用例全过。
+    # 写截图就会失败并返回 1 —— 曾经在 CI 上就是这三条挂、ASCII 名的模块用例全过。
     # 保留中文名等于每次都回归一遍「argv 必须是 UTF-8」这条链路，别改成 ASCII。
     cases = [
         (
@@ -285,7 +284,7 @@ def main() -> int:
         ),
         (
             "非法颜色回退默认",
-            {"module": "trueTrans", "background": "systemDefault", "fontColor": "not-a-color"},
+            {"module": "colorBar", "background": "systemDefault", "fontColor": "not-a-color"},
         ),
     ]
     for label, presentation in cases:

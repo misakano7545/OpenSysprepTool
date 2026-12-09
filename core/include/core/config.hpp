@@ -145,7 +145,7 @@ struct RunPlanTask
 
 struct DeploySettings
 {
-    std::string module;     // grid / trueTrans / colorBar / image
+    std::string module;     // grid / colorBar / image
     std::string background; // single / multi / systemDefault
     std::string titleText;
     // 部署画面顶部标题的开关（DFM 的 Cb_DeployTitle）。titleText 非空不等于要显示：
@@ -217,7 +217,7 @@ struct DeploySettings
         std::array<std::string, 4> stageTitles;
         std::array<std::string, 4> stageTexts;
     };
-    // key = 模块 id（grid / trueTrans / colorBar / image）。缺项时用上面的全局字段与模块默认色。
+    // key = 模块 id（grid / colorBar / image）。缺项时用上面的全局字段与模块默认色。
     std::map<std::string, ModuleStyle> moduleStyles;
     // 进度条样式（SC 的 Pbtype_*，在「模块2设置」页）：straight 直角彩色 /
     // fillet 圆角彩色 / diy 自定义（用下面两张图）。空 = straight。

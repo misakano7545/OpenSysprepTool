@@ -27,6 +27,20 @@
   与 `runProgramInGuest` 全部静默失败（返回码 0 但 guest 里没有文件）。快照还原不带这个
   设置，所以每次探测都在 guest 就绪后重设一遍，并回读交流电源待机超时确认是 0
 
+### Removed
+
+- **删掉模块2（`trueTrans` / Aero 风格）**：它是 SC 的第四格，本质是 2011 年的 32 位钩子
+  程序（`TrueTransparency.exe` + `TrueTransparencyHook.dll`），给部署期间别人的窗体套
+  Win7 Aero 边框。在 Win10 上钩子 DLL 进不了任何进程——会话 0 直跑、会话 1 用 UserInit
+  拉起、钩子后再新建 `cabinetwclass`/Notepad 三种方式都实测过，三个目标进程的模块列表里
+  始终没有那个 DLL，标题栏一直是系统原生样式。活体证据取不到，只剩 SC 设置页里一张
+  654×295 的缩放预览图，逐像素复刻的代价与收益不成比例。
+  连带删除：`module_true_trans.cpp`、生成头 `tt_skin.hpp`、量图工具
+  `sc_measure_true_trans.py`、规格 `trueTrans.json`，以及
+  `usesGlassFrame` / `wantsFramedWindow` / `windowRect` / `onWindowCreated` 四个只为它存在的
+  接口（部署页恢复成固定的全屏窗口）。配置里写 `trueTrans` 现在得到一条明确的拒绝，
+  而不是静默回落（`runplan.cpp`）
+
 ### Changed
 
 - **补上 SC 部署页那层蓝渐变底（ScDeployBG 的位置），并让模块3/4 与真机逐像素对齐**。

@@ -545,21 +545,16 @@ bool GraphProgressPage::createWindow()
 
     const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
     const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-
-    // 模块可以要求「有边框的小窗」而不是全屏页（SC 的 TrueTrans 就是窗口，
-    // 真机日志 [Deploy.Modular] ...\TrueTrans.exe），尺寸与位置由模块给。
-    const RECT frame = module_ != nullptr ? module_->windowRect(screenWidth, screenHeight)
-                                          : RECT{0, 0, screenWidth, screenHeight};
-    const int width = std::max(1, static_cast<int>(frame.right - frame.left));
-    const int height = std::max(1, static_cast<int>(frame.bottom - frame.top));
+    const int width = std::max(1, screenWidth);
+    const int height = std::max(1, screenHeight);
 
     hwnd_ = CreateWindowExW(
         module_ != nullptr ? module_->windowExStyle() : WS_EX_TOPMOST,
         kWindowClass,
         L"OpenSysprepTool 部署",
         WS_POPUP,
-        frame.left,
-        frame.top,
+        0,
+        0,
         width,
         height,
         nullptr,
@@ -574,12 +569,6 @@ bool GraphProgressPage::createWindow()
 
     width_ = width;
     height_ = height;
-
-    // Aero 模块在这里把客户区扩成玻璃；其余模块是空实现
-    if (module_ != nullptr)
-    {
-        module_->onWindowCreated(hwnd_);
-    }
 
     HDC screenDc = GetDC(hwnd_);
     memoryDc_ = CreateCompatibleDC(screenDc);

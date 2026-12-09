@@ -179,7 +179,7 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 
 | 项 | SC 键名 | 状态 |
 |---|---|---|
-| 四格进度 / TrueTrans / 多彩进度条 / 图片控件 | `Items_Line11~42` | 🟡 模块1 已按 SC 真机实测帧重画（§11.34）；2/3/4 仍待逐个封装取证 |
+| 四格进度 / TrueTrans / 多彩进度条 / 图片控件 | `Items_Line11~42` | 🟡 模块1/3/4 已按 SC 真机实测帧重画（§11.34/§11.36/§11.37）；**模块2 TrueTrans 本版不做**（§11.38 头部：Win10 上钩子注入不进任何进程，取不到活体证据） |
 | 单图 / 多图（切换速度）/ 系统默认 | `BackgroundType_0..2` / `Lab_PicSpeed` | ✅ |
 | 顶部文字标题 / 部署分辨率 / 文字颜色 | `Cb_DeployTitle` / `Lab_DeployResolution` / `Lab_DeployFontcolour` | ✅ |
 | 跳过 OOBE / 自动新增用户 / 开启 Administrator | `Cb_Skipoobe` / `Cb_AddUser` / `Cb_Admin` | ✅ |

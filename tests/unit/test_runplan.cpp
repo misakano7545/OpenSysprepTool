@@ -541,7 +541,7 @@ TEST_CASE("drive table parsing accepts an array or an object with drives")
 TEST_CASE("runplan: presentation settings flow into runplan.json")
 {
     osp::config::Config cfg;
-    cfg.deploy.module = "trueTrans";
+    cfg.deploy.module = "colorBar";
     cfg.deploy.background = "single";
     cfg.deploy.titleText = "正在部署，请稍候";
     cfg.deploy.backgroundImage = "D:\bg\a.jpg";
@@ -552,13 +552,13 @@ TEST_CASE("runplan: presentation settings flow into runplan.json")
 
     const auto plan = osp::runplan::build(cfg, sampleDrives());
     REQUIRE(plan.ok);
-    CHECK(plan.presentation.module == "trueTrans");
+    CHECK(plan.presentation.module == "colorBar");
     CHECK(plan.presentation.imageSwitchSeconds == 7);
 
     const std::string text = osp::runplan::toJson(plan);
     const auto root = nlohmann::json::parse(text);
     REQUIRE(root.contains("presentation"));
-    CHECK(root["presentation"]["module"] == "trueTrans");
+    CHECK(root["presentation"]["module"] == "colorBar");
     CHECK(root["presentation"]["backgroundImage"] == "D:\bg\a.jpg");
     CHECK(root["presentation"]["resolutionX"] == 1920);
     CHECK(root["presentation"]["fontColor"] == "#F0F0F0");

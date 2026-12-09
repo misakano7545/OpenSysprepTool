@@ -122,7 +122,7 @@ def full_config() -> dict:
         },
         "runPlan": [],
         "deploy": {
-            "module": "trueTrans",
+            "module": "colorBar",
             "background": "systemDefault",
             "titleText": "正在部署系统，请稍候…",
             "skipOobe": True,

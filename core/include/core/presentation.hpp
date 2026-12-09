@@ -1,13 +1,16 @@
 #pragma once
 
-// 部署画面的四个呈现模块（对标 SC 的四个独立 exe）
+// 部署画面的三个呈现模块（对标 SC 的三个独立 exe）
 //
-// SC 把「部署时屏幕上长什么样」做成了四个互相独立的程序：
+// SC 把「部署时屏幕上长什么样」做成了几个互相独立的程序：
 //   ScProcessBar.exe  —— Items_Line11「四格进度部署模块」
 //   ScColourPb.exe    —— Items_Line31「多彩进度条部署模块」
 //   Scpicm.exe        —— Items_Line41「图片控件部署模块」
-//   TrueTrans         —— Items_Line22「让部署中所有窗体拥有 Aero 风格的控件」
-// 之前我们只有一个 paint() 里的 switch：四个分支共用同一套布局，只有进度条那一条
+//   （SC 还有第四格 TrueTrans —— Items_Line22「让部署中所有窗体拥有 Aero 风格的
+//     控件」。那一格是个 2011 年的 32 位钩子程序，Win10 上钩子进不了任何进程，
+//     我们没有可取的活体证据，只凭 SC 设置页里一张预览图复刻代价过大、收益不明，
+//     故不做；它的 id 保留在配置校验里按 grid 处理，见 runplan.cpp。）
+// 之前我们只有一个 paint() 里的 switch：几个分支共用同一套布局，只有进度条那一条
 // 画法不同，等于只有一个模块。这里把它们拆成真模块：**布局、配色、窗口样式各自决定**，
 // 页面只负责开窗、缓冲、背景图轮换与把状态喂进来。
 //
@@ -87,7 +90,7 @@ struct Scene
     // 已用时间/系统时间是模块2 的开关（OpenUseTime/OpenSysTime），别混用。
     bool showInstallTimer = false;
     // 部署页右上角的时间栏（SC 的 Lab_Time_Text）整行文本。
-    // 由 composeTimeLine() 按三个开关拼好，模块只负责画 —— 四个模块各拼一遍
+    // 由 composeTimeLine() 按三个开关拼好，模块只负责画 —— 每个模块各拼一遍
     // 迟早会拼出四种样子。
     std::string timeLine;
     // 快捷键提示（SC 的 Lab_HotKeyinfo）："F1:任务管理器  F2:设备管理器"
@@ -99,7 +102,7 @@ struct Scene
     bool hasFontColor = false;
     COLORREF fontColor = RGB(226, 232, 240);
     // 模块自己的配色（SC 的 Lab_DM1_FontHotColor / ProBarColor / ProBarHotColor）。
-    // 没配置时保持 has* = false，模块用自己那套默认色 —— 四个模块的默认色本来就不同，
+    // 没配置时保持 has* = false，模块用自己那套默认色 —— 三个模块的默认色本来就不同，
     // 这正是「真的拆开了」的可见证据。
     bool hasFontHotColor = false;
     COLORREF fontHotColor = RGB(255, 200, 96);
@@ -114,7 +117,7 @@ struct Scene
     BarImageSource* barFill = nullptr;
 };
 
-// 模块决定的版面。单测拿它断言「四个模块的布局确实不一样」，
+// 模块决定的版面。单测拿它断言「三个模块的布局确实不一样」，
 // 而不是只断言「都画了东西」。
 struct Layout
 {
@@ -145,20 +148,8 @@ public:
 
     virtual Layout layout(int width, int height) const = 0;
 
-    // 窗口扩展样式：TrueTrans 要分层/玻璃窗体，其余用 WS_EX_TOPMOST
+    // 窗口扩展样式：模块默认置顶无边框
     virtual DWORD windowExStyle() const;
-    // TrueTrans 用 DWM 把客户区扩到边框，形成 Aero 玻璃
-    virtual bool usesGlassFrame() const;
-    // 是不是「有边框的小窗」而不是全屏页。
-    // SC 的 TrueTrans 就是这样：它不是画一屏部署页，而是给部署期间的所有窗体套
-    // Win7 Aero 边框（资源里那份是 TrueTransparency.exe + skin\Win7_Aero）。
-    // 真机上 ScDeploy 日志写的是 `[Deploy.Modular] C:\Windows\ScData\TrueTrans.exe`，
-    // 也就是说这一格跑的是个窗口，不是铺满屏幕的页面。
-    virtual bool wantsFramedWindow() const;
-    // 有边框小窗的尺寸与位置（居中）。默认全屏。
-    virtual RECT windowRect(int screenWidth, int screenHeight) const;
-    // DWM 合成是否可用（Win7 起一直可用；服务会话里可能是关的）
-    virtual void onWindowCreated(HWND hwnd) const;
 
     virtual void paint(HDC dc, const Scene& scene, BackgroundSource* background) const = 0;
 };
@@ -172,7 +163,7 @@ struct ModuleInfo
 // id 未知时返回 grid 模块（与 runplan 的校验口径一致：非法值按默认处理）
 PresentationModule* createPresentationModule(const std::string& id);
 
-// 四个模块的 id 与标签，界面下拉与验收脚本共用这一份
+// 三个模块的 id 与标签，界面下拉与验收脚本共用这一份
 const std::vector<ModuleInfo>& presentationModules();
 
 // ---- 供模块与页面共用的绘制原语（单测也用） ----

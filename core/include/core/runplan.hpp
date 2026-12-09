@@ -185,7 +185,7 @@ struct DeployChecks
 
 struct Presentation
 {
-    std::string module;     // grid / trueTrans / colorBar / image
+    std::string module;     // grid / colorBar / image
     std::string background; // single / multi / systemDefault
     std::string titleText;
     std::string backgroundImage; // 单图/多图时的图片路径或目录
@@ -208,7 +208,7 @@ struct Presentation
     // 一条对应一套模块；运行时按 module 取自己那条，取不到就用上面的全局字段。
     struct ModuleStyle
     {
-        std::string id; // grid / trueTrans / colorBar / image
+        std::string id; // grid / colorBar / image
         std::string fontColor;
         std::string fontHotColor;
         std::string barColor;

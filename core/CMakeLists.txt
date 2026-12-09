@@ -11,12 +11,17 @@ add_library(osp_core STATIC
   unattend/unattend.cpp
   # M5 新增：Windows 7 兼容层与部署运行时内核
   win7/win7compat.cpp
-  deploy/deploy.cpp
-  deploy/deploy_screen.cpp
-  presentation/presentation.cpp
-  presentation/module_grid.cpp
-  presentation/module_true_trans.cpp
-  presentation/module_color_bar.cpp
+  deploy/deploy.cpp
+
+  deploy/deploy_screen.cpp
+
+  presentation/presentation.cpp
+
+  presentation/module_grid.cpp
+
+
+  presentation/module_color_bar.cpp
+
   presentation/module_image.cpp
   deploy/preflight.cpp
   # M10 新增：部署进度的结构化解析（osptd -> ospt 的进度行）
@@ -43,7 +48,8 @@ add_library(osp_core STATIC
   # 一键修复：体检 → 可修项 → 执行（界面与 --repair 共用）
   repair/repair.cpp
   # 工序 12：把部署组件（osptd + 运行计划）铺到目标机并验证能拉起
-  runtime/deploy_install.cpp
+  runtime/deploy_install.cpp
+
   runtime/deploy_register.cpp
   # M10 新增：OEM 信息识别（读 BIOS 标识 + 导入 SC 的 nt6/nt5.ini）
   oem/oem.cpp

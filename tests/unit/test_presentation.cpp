@@ -1,9 +1,8 @@
-// 四个部署呈现模块的离屏渲染测试
+// 三个部署呈现模块的离屏渲染测试
 //
-// 为什么必须逐模块断言像素与版面：这四格原本是同一个 paint() 里的 switch，
-// 只有进度条那一笔不同、布局完全共用 —— 等于「有四个名字，只有一个模块」。
-// 拆开之后要能证明它们真的不一样：版面矩形不同、同一份状态画出的像素不同、
-// 窗口样式（Aero 玻璃）只有 TrueTrans 有。
+// 为什么必须逐模块断言像素与版面：这几格原本是同一个 paint() 里的 switch，
+// 只有进度条那一笔不同、布局完全共用 —— 等于「有多个名字，只有一个模块」。
+// 拆开之后要能证明它们真的不一样：版面矩形不同、同一份状态画出的像素不同。
 
 #include <doctest/doctest.h>
 
@@ -166,18 +165,16 @@ bool sameRect(const RECT& a, const RECT& b)
 
 } // namespace
 
-TEST_CASE("presentation: 四个模块的 id 与 SC 语言文件的模块名一一对应")
+TEST_CASE("presentation: 三个模块的 id 与 SC 语言文件的模块名一一对应")
 {
     const std::vector<ModuleInfo>& modules = presentationModules();
-    REQUIRE(modules.size() == 4);
+    REQUIRE(modules.size() == 3);
     CHECK(modules[0].id == "grid");
     CHECK(modules[0].label == "四格进度部署模块");
-    CHECK(modules[1].id == "trueTrans");
-    CHECK(modules[1].label.find("Aero") != std::string::npos);
-    CHECK(modules[2].id == "colorBar");
-    CHECK(modules[2].label == "多彩进度条部署模块");
-    CHECK(modules[3].id == "image");
-    CHECK(modules[3].label == "图片控件部署模块");
+    CHECK(modules[1].id == "colorBar");
+    CHECK(modules[1].label == "多彩进度条部署模块");
+    CHECK(modules[2].id == "image");
+    CHECK(modules[2].label == "图片控件部署模块");
 
     // 每个 id 都能创建出对应的模块，且模块自报的 id 与工厂入参一致
     for (const ModuleInfo& info : modules)
@@ -187,34 +184,24 @@ TEST_CASE("presentation: 四个模块的 id 与 SC 语言文件的模块名一�
         CHECK(std::string(module->id()) == info.id);
     }
 
-    // 未知 id 回落四格（与 runplan 的「非法值按默认处理」口径一致）
+    // 未知 id 回落四格（与 runplan 的「非法值按默认处理」口径一致）；
+    // SC 的第四格 trueTrans 本版不实现，同样落回四格。
     PresentationModule* fallback = createPresentationModule("nonsense");
     REQUIRE(fallback != nullptr);
     CHECK(std::string(fallback->id()) == "grid");
+    CHECK(std::string(createPresentationModule("trueTrans")->id()) == "grid");
 }
 
-TEST_CASE("presentation: 只有 Aero 模块声明玻璃窗体")
-{
-    CHECK_FALSE(createPresentationModule("grid")->usesGlassFrame());
-    CHECK(createPresentationModule("trueTrans")->usesGlassFrame());
-    CHECK_FALSE(createPresentationModule("colorBar")->usesGlassFrame());
-    CHECK_FALSE(createPresentationModule("image")->usesGlassFrame());
-
-    // 玻璃窗体也必须仍是置顶无边框，否则会盖不住桌面
-    CHECK((createPresentationModule("trueTrans")->windowExStyle() & WS_EX_TOPMOST) != 0);
-}
-
-TEST_CASE("presentation: 四个模块的版面各不相同（不是一套布局换四个名字）")
+TEST_CASE("presentation: 三个模块的版面各不相同（不是一套布局换三个名字）")
 {
     const Layout grid = createPresentationModule("grid")->layout(1280, 720);
-    const Layout aero = createPresentationModule("trueTrans")->layout(1280, 720);
     const Layout color = createPresentationModule("colorBar")->layout(1280, 720);
     const Layout image = createPresentationModule("image")->layout(1280, 720);
 
-    const Layout all[4] = {grid, aero, color, image};
-    for (int i = 0; i < 4; ++i)
+    const Layout all[3] = {grid, color, image};
+    for (int i = 0; i < 3; ++i)
     {
-        for (int j = i + 1; j < 4; ++j)
+        for (int j = i + 1; j < 3; ++j)
         {
             const bool identical = sameRect(all[i].progress, all[j].progress) &&
                 sameRect(all[i].title, all[j].title) && sameRect(all[i].caption, all[j].caption);
@@ -230,7 +217,6 @@ TEST_CASE("presentation: 四个模块的版面各不相同（不是一套布局�
     CHECK(grid.progress.top > 720 * 85 / 100);      // 贴底（92%）
     CHECK(grid.caption.top > grid.progress.bottom); // 四段文字在条下面
     CHECK(grid.title.top < grid.progress.top);      // 中央状态文字在条上面
-    CHECK(aero.progress.bottom - aero.progress.top <= 24);
     // 图片模块（模块4）不是「细条」而是一条四阶段带：实测 28px/918 ≈ 3%，
     // 位置更低（90.3%），带里排四个圆点 + 一句中英双语文案
     const int imageBandHeight = image.progress.bottom - image.progress.top;
@@ -376,23 +362,6 @@ TEST_CASE("presentation: 多彩模块的条从暖色走到冷色")
     CHECK(GetBValue(right) > GetRValue(right));
 }
 
-TEST_CASE("presentation: Aero 模块的填充段上半截比下半截亮")
-{
-    NoBackground background;
-    PresentationModule* module = createPresentationModule("trueTrans");
-    Canvas canvas(1280, 720);
-    REQUIRE(canvas.ok());
-
-    module->paint(canvas.dc(), makeScene(100), &background);
-    const Layout rects = module->layout(1280, 720);
-    const int x = rects.progress.left + 40;
-    const COLORREF upper = canvas.at(x, rects.progress.top + 4);
-    const int lowerY = rects.progress.bottom - 6;
-    const COLORREF lower = canvas.at(x, lowerY);
-    CHECK(GetBValue(upper) >= GetBValue(lower));
-    CHECK(GetGValue(upper) > GetGValue(lower));
-}
-
 TEST_CASE("presentation: 图片模块的圆点跟着 curStage 变状态（完成/当前/未开始）")
 {
     // SC 实测三种状态的颜色：已完成 (1,94,177) + 白勾、当前 白圆 + 蓝箭头、
@@ -486,29 +455,29 @@ TEST_CASE("presentation: 图片模块自己不铺底，只在底部画那条四�
     }
 }
 
-TEST_CASE("presentation: 同一份状态在四个模块里画出的像素互不相同")
+TEST_CASE("presentation: 同一份状态在三个模块里画出的像素互不相同")
 {
     NoBackground background;
     Scene scene = makeScene(60);
-    const char* ids[4] = {"grid", "trueTrans", "colorBar", "image"};
+    const char* ids[3] = {"grid", "colorBar", "image"};
 
-    COLORREF samples[4] = {};
-    for (int i = 0; i < 4; ++i)
+    COLORREF samples[3] = {};
+    for (int i = 0; i < 3; ++i)
     {
         Canvas canvas(1280, 720);
         REQUIRE(canvas.ok());
         PresentationModule* module = createPresentationModule(ids[i]);
         module->paint(canvas.dc(), scene, &background);
-        // 每个模块取自己那条进度条的中间：四格是满宽细条、Aero 是细条、
-        // 多彩是厚条、图片是贴底细线 —— 这个点上四者颜色必然不同
+        // 每个模块取自己那条进度条的中间：四格是满宽细条、多彩是厚条、
+        // 图片是贴底细线 —— 这个点上三者颜色必然不同
         const Layout rects = module->layout(1280, 720);
         const int y = (rects.progress.top + rects.progress.bottom) / 2;
         samples[i] = canvas.at(760, y);
     }
 
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 3; ++i)
     {
-        for (int j = i + 1; j < 4; ++j)
+        for (int j = i + 1; j < 3; ++j)
         {
             CHECK(samples[i] != samples[j]);
         }

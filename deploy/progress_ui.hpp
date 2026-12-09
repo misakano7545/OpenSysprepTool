@@ -2,7 +2,7 @@
 
 // 图形化部署进度页（M10）
 //
-// 对标 SC 的四种部署模块：四格进度 / TrueTrans（Aero 风格）/ 多彩进度条 / 图片控件。
+// 对标 SC 的部署模块：四格进度 / 多彩进度条 / 图片控件。
 // 与 ConsoleProgressPage 的关系：同一个 Sink 接口的两种实现，由 osptd 按
 // runplan.json 的 presentation 段和当前会话能不能开窗口来选。
 //
@@ -27,7 +27,7 @@ namespace osp::deploy {
 // 呈现设置的解析结果（来自 runplan.json 的 presentation 段）
 struct Presentation
 {
-    std::string module = "grid";              // grid / trueTrans / colorBar / image
+    std::string module = "grid";              // grid / colorBar / image
     std::string background = "systemDefault"; // single / multi / systemDefault
     std::string title;
     std::string imagePath; // 单图路径，或多图目录

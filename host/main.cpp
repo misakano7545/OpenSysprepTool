@@ -340,7 +340,7 @@ osp::config::Config makeSampleConfig()
     cfg.runPlan.push_back(t1);
     cfg.runPlan.push_back(t2);
 
-    cfg.deploy.module = "trueTrans";
+    cfg.deploy.module = "colorBar";
     cfg.deploy.background = "systemDefault";
     cfg.deploy.titleText = "正在部署系统，请稍候…";
     cfg.deploy.skipOobe = true;

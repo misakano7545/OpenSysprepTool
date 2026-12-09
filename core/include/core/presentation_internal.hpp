@@ -23,12 +23,10 @@ ModuleColor resolveColors(const Scene& scene, ModuleColor defaults);
 COLORREF resolveHotColor(const Scene& scene, COLORREF fallback);
 
 ModuleColor gridColors();
-ModuleColor trueTransColors();
 ModuleColor colorBarColors();
 ModuleColor imageColors();
 
 PresentationModule* createGridModule();
-PresentationModule* createTrueTransModule();
 PresentationModule* createColorBarModule();
 PresentationModule* createImageModule();
 

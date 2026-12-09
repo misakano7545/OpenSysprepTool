@@ -108,7 +108,7 @@
     }
   ],
   "deploy": {
-    "module": "trueTrans",
+    "module": "colorBar",
     "background": "systemDefault",
     "skipOobe": true,
     "autoCreateUser": true,
