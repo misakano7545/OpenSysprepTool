@@ -1887,6 +1887,26 @@ Plan build(const config::Config& cfg, const Options& options)
         plan.actions.push_back(std::move(action));
     }
 
+    if (cfg.optimization.autoNetworkLocation || !cfg.optimization.networkLocation.empty())
+    {
+        // Win7 首次连到网络会弹「设置网络位置」向导，把无人值守卡住；应答文件的
+        // NetworkLocation 只在 OOBE 生效，实测拦不住它（Win7 实测）。
+        // 关掉的是「键」本身：Control\Network\NewNetworkWindowOff 存在即可，不看值。
+        Action action = makeRegistryAction(
+            ActionKind::RegistrySet,
+            "optimization.networkLocation",
+            "系统优化",
+            "关闭「设置网络位置」向导",
+            "optimization.networkLocation",
+            "HKLM",
+            "SYSTEM\\CurrentControlSet\\Control\\Network\\NewNetworkWindowOff",
+            "",
+            "dword"
+        );
+        action.dword = 1;
+        plan.actions.push_back(std::move(action));
+    }
+
     if (cfg.optimization.enableHibernate)
     {
         if (opt.windowsDir.empty())

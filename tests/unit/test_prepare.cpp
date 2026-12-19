@@ -1064,6 +1064,20 @@ TEST_CASE("prepare: 开始菜单五项各落到 CLSID 对应位置，图标落�
     CHECK(defaultIcon->text == "%SystemRoot%\\system32\\OemLink.ico");
 }
 
+TEST_CASE("prepare: networkLocation 关闭 Win7「设置网络位置」向导")
+{
+    osp::config::Config cfg;
+    cfg.optimization.networkLocation = "work";
+    const osp::prepare::Plan plan = osp::prepare::build(cfg, testOptions());
+    REQUIRE(plan.ok);
+    const osp::prepare::Action* action = findAction(plan, "optimization.networkLocation");
+    REQUIRE(action != nullptr);
+    CHECK(action->hive == "HKLM");
+    CHECK(action->key == "SYSTEM\\CurrentControlSet\\Control\\Network\\NewNetworkWindowOff");
+    CHECK(action->valueName.empty());
+    CHECK(action->dword == 1);
+}
+
 TEST_CASE("prepare: 菜单名称或链接动作缺一个时给出告警，而不是静默生成半截项")
 {
     osp::config::Config cfg;
