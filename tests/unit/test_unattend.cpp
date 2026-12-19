@@ -302,6 +302,37 @@ TEST_CASE("unattend: RegisteredOrganization 取用户值，不写死厂商名")
     }
 }
 
+TEST_CASE("unattend: 占位序列号不写成 ProductKey，真密钥照写")
+{
+    SUBCASE("全零占位键整项不出现")
+    {
+        osp::config::Config cfg = sampleConfig();
+        REQUIRE(cfg.systemInfo.serialNumber == "00000-00000-00000-00000");
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        CHECK_FALSE(component.child("ProductKey"));
+    }
+
+    SUBCASE("真密钥照写")
+    {
+        osp::config::Config cfg = sampleConfig();
+        cfg.systemInfo.serialNumber = "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE";
+        const auto generated = osp::unattend::generate(cfg);
+        REQUIRE(generated.ok);
+        pugi::xml_document doc = parseOk(generated.xml);
+        pugi::xml_node component =
+            settingsFor(doc.child("unattend"), "specialize", "Microsoft-Windows-Shell-Setup");
+        REQUIRE(component);
+        pugi::xml_node productKey = component.child("ProductKey");
+        REQUIRE(productKey);
+        CHECK(std::string(productKey.child_value("Key")) == "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE");
+    }
+}
+
 TEST_CASE("unattend: skipOobe writes SkipMachineOOBE and SkipUserOOBE")
 {
     SUBCASE("skipOobe enabled")

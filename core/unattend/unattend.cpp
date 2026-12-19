@@ -37,6 +37,20 @@ bool isForbiddenNameChar(char c)
     return std::strchr(kForbiddenNameChars, c) != nullptr;
 }
 
+// 全零序列号（00000-00000-…）是示例配置的占位值，不是真密钥。写成 ProductKey 会让
+// Win10 specialize 拒绝整份应答文件（2026-12-19 实测：值超出可接受范围），必须跳过。
+bool isPlaceholderProductKey(const std::string& key)
+{
+    for (char c : key)
+    {
+        if (c != '-' && c != '0')
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::uint32_t fnv1a(const std::string& text)
 {
     std::uint32_t hash = 2166136261u;
@@ -420,7 +434,7 @@ GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& target
         // 与它界面上的复选框无关，所以我们也不绑任何开关，直接照写。
         addTextChild(component, "CopyProfile", true);
 
-        if (!cfg.systemInfo.serialNumber.empty())
+        if (!cfg.systemInfo.serialNumber.empty() && !isPlaceholderProductKey(cfg.systemInfo.serialNumber))
         {
             pugi::xml_node productKey = addChild(component, "ProductKey");
             addTextChild(productKey, "Key", cfg.systemInfo.serialNumber);
