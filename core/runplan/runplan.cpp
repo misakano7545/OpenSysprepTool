@@ -1153,6 +1153,16 @@ bool writeUtf8File(const std::string& utf8Path, const std::string& text, std::st
 
 } // namespace
 
+std::string controllerFileNameFor(const std::string& osptFileName)
+{
+    // ospt.exe -> osptd.exe；发布包改名后同样成立：ospt-x64.exe -> osptd-x64.exe
+    if (osptFileName.size() >= 4 && _strnicmp(osptFileName.c_str(), "ospt", 4) == 0)
+    {
+        return "osptd" + osptFileName.substr(4);
+    }
+    return "osptd.exe";
+}
+
 bool writePlanDirectory(const PlanResult& plan, const std::string& utf8Dir, std::string& error)
 {
     if (!plan.ok)

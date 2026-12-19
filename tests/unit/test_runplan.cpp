@@ -585,3 +585,12 @@ TEST_CASE("runplan: presentation rejects unknown values instead of silently defa
     CHECK_FALSE(osp::runplan::build(cfg, sampleDrives()).ok);
     CHECK(osp::runplan::build(cfg, sampleDrives()).error.find("分辨率") != std::string::npos);
 }
+
+TEST_CASE("runplan: 部署主控文件名跟着主程序名走（发布包改名后仍能算摘要）")
+{
+    CHECK(osp::runplan::controllerFileNameFor("ospt.exe") == "osptd.exe");
+    CHECK(osp::runplan::controllerFileNameFor("ospt-x64.exe") == "osptd-x64.exe");
+    CHECK(osp::runplan::controllerFileNameFor("ospt-x86.exe") == "osptd-x86.exe");
+    CHECK(osp::runplan::controllerFileNameFor("ospt_x86.exe") == "osptd_x86.exe");
+    CHECK(osp::runplan::controllerFileNameFor("renamed.exe") == "osptd.exe");
+}

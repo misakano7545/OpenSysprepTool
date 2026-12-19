@@ -735,10 +735,21 @@ int runGenRunplan(int argc, char** argv)
     // 找不到 osptd.exe 不阻断生成，只告警 —— 生成计划与部署可能不在同一台机器上。
     if (plan.checks.controllerMd5.empty())
     {
-        // 优先同目录（发布包里 ospt.exe 与 osptd.exe 并排）
-        const std::filesystem::path candidate = std::filesystem::path(argv[0]).parent_path() / "osptd.exe";
+        // 发布包里的产物叫 ospt-x64.exe / osptd-x64.exe，不能写死找 osptd.exe：
+        // 按主程序文件名推同目录的部署主控名，推出来的不在再退回 osptd.exe。
+        const std::filesystem::path self = std::filesystem::path(argv[0]);
+        const std::string derivedName = osp::runplan::controllerFileNameFor(toUtf8(self.filename()));
+        const std::string candidates[2] = {derivedName, std::string("osptd.exe")};
         std::string md5Error;
-        plan.checks.controllerMd5 = osp::crypto::md5File(osp::win7::toUtf8Path(candidate), md5Error);
+        for (const std::string& name : candidates)
+        {
+            const std::filesystem::path candidate = self.parent_path() / osp::win7::pathFromUtf8(name);
+            plan.checks.controllerMd5 = osp::crypto::md5File(osp::win7::toUtf8Path(candidate), md5Error);
+            if (!plan.checks.controllerMd5.empty())
+            {
+                break;
+            }
+        }
         if (plan.checks.controllerMd5.empty())
         {
             std::printf("warning: 算不出 osptd.exe 的摘要（%s），部署端将跳过主控校验\n", md5Error.c_str());
