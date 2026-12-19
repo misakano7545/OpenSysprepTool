@@ -249,6 +249,12 @@ def main() -> int:
     # ------------------------------------------------------------ OEM 页（注册姓名/单位、IE 标题与底部、开始菜单）
     # 依据 Scpt 的 OEM 页加载函数：这些值就是从下列键读回来的，所以写入位置必须相同。
     by_id = {item.get("id"): item for item in actions}
+    # Win7 首次连网会弹「设置网络位置」向导；配置了 networkLocation 时必须建
+    # NewNetworkWindowOff 子键压住它（应答文件的 NetworkLocation 拦不住）
+    net = by_id.get("optimization.networkLocation")
+    check("networkLocation 动作创建 NewNetworkWindowOff 子键",
+          net is not None and str(net.get("key", "")).endswith("Control\\Network\\NewNetworkWindowOff"),
+          str(net))
     check("OEM 注册姓名写 HKLM 的 RegisteredOwner",
           by_id.get("oem.registeredName", {}).get("valueName") == "RegisteredOwner" and
           "Windows NT" in str(by_id.get("oem.registeredName", {}).get("key", "")),

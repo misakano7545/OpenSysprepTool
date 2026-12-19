@@ -481,6 +481,43 @@ def verify_skip_oobe(components: list[tuple[str, str, ET.Element]], cfg: dict | 
             check(f"skipOobe=false 时不写 {tag}", node is None)
 
 
+def verify_local_account(components: list[tuple[str, str, ET.Element]], cfg: dict | None) -> None:
+    section("验收：自动创建用户与密码")
+    component = None
+    for pass_name, name, node in components:
+        if name == "Microsoft-Windows-Shell-Setup" and pass_name == "oobeSystem":
+            component = node
+            break
+    if not check("oobeSystem 中存在 Shell-Setup 组件", component is not None):
+        return
+    if cfg is None:
+        skip("LocalAccount 与输入配置一致", "未提供 cfg.json")
+        return
+
+    deploy = cfg.get("deploy", {})
+    local_account = component.find(f"{{{NS}}}UserAccounts/{{{NS}}}LocalAccounts/{{{NS}}}LocalAccount")
+    if not deploy.get("autoCreateUser") or not deploy.get("userName"):
+        check("配置未开启 autoCreateUser 时不生成 LocalAccount", local_account is None)
+        return
+    if local_account is None:
+        check("配置开启 autoCreateUser 时生成 LocalAccount", False)
+        return
+    check("配置开启 autoCreateUser 时生成 LocalAccount", True)
+
+    password = local_account.find(f"{{{NS}}}Password")
+    if password is None:
+        check("LocalAccount 显式写 <Password>（省略时 Win7 会要求首次登录改密）", False)
+        return
+    check("LocalAccount 显式写 <Password>（省略时 Win7 会要求首次登录改密）", True)
+    value = password.findtext(f"{{{NS}}}Value")
+    plain = password.findtext(f"{{{NS}}}PlainText")
+    pw = str(deploy.get("userPassword") or "")
+    expected = base64.b64encode((pw + "Password").encode("utf-16-le")).decode("ascii")
+    check("LocalAccount Password 按 base64(UTF-16LE(pw+Password)) 编码", value == expected,
+          f"xml={value} 期望={expected}")
+    check("LocalAccount Password/PlainText 为 false", (plain or "").strip() == "false", str(plain))
+
+
 def verify_autologon(components: list[tuple[str, str, ET.Element]], cfg: dict | None) -> None:
     section("验收：AutoLogon 次数")
     component = None
@@ -826,6 +863,7 @@ def main(argv: list[str]) -> int:
     verify_skip_oobe(components, cfg)
     verify_computer_name(components, cfg)
     verify_autologon(components, cfg)
+    verify_local_account(components, cfg)
     verify_autologon_known_vector()
     verify_logon_landing(components, cfg)
     verify_run_synchronous(components, cfg)
