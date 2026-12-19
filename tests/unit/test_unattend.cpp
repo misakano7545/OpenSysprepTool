@@ -339,6 +339,66 @@ TEST_CASE("unattend: skipOobe writes SkipMachineOOBE and SkipUserOOBE")
     }
 }
 
+TEST_CASE("unattend: HideOnlineAccountScreens only on Win8+")
+{
+    // Win7 的 Shell-Setup 清单没有这个元素，写了 OOBE 会整份拒收（Win7 实测）
+    osp::config::Config cfg = sampleConfig();
+    cfg.deploy.skipOobe = true;
+
+    osp::win7::OsVersion win7;
+    win7.major = 6;
+    win7.minor = 1;
+    const auto on7 = osp::unattend::generate(cfg, win7);
+    REQUIRE(on7.ok);
+    CHECK(on7.xml.find("HideOnlineAccountScreens") == std::string::npos);
+    CHECK(on7.xml.find("<HideEULAPage>true</HideEULAPage>") != std::string::npos);
+
+    osp::win7::OsVersion win10;
+    win10.major = 10;
+    const auto on10 = osp::unattend::generate(cfg, win10);
+    REQUIRE(on10.ok);
+    CHECK(on10.xml.find("<HideOnlineAccountScreens>true</HideOnlineAccountScreens>") != std::string::npos);
+}
+
+TEST_CASE("unattend: local account password is written when configured")
+{
+    osp::config::Config cfg = sampleConfig();
+    cfg.deploy.autoCreateUser = true;
+    cfg.deploy.userName = "User";
+    cfg.deploy.userPassword = "Aa112233";
+    const auto generated = osp::unattend::generate(cfg);
+    REQUIRE(generated.ok);
+    pugi::xml_document doc = parseOk(generated.xml);
+    pugi::xml_node component =
+        settingsFor(doc.child("unattend"), "oobeSystem", "Microsoft-Windows-Shell-Setup");
+    pugi::xml_node account = component.child("UserAccounts").child("LocalAccounts").child("LocalAccount");
+    REQUIRE(account);
+    CHECK(
+        std::string(account.child("Password").child("Value").text().get()) ==
+        "QQBhADEAMQAyADIAMwAzAFAAYQBzAHMAdwBvAHIAZAA="
+    );
+    CHECK(std::string(account.child("Password").child("PlainText").text().get()) == "false");
+}
+
+TEST_CASE("unattend: blank local account password is written explicitly")
+{
+    // 省略 <Password> 时 Win7 会要求首次登录改密码；空密码也必须显式写出来
+    osp::config::Config cfg = sampleConfig();
+    cfg.deploy.autoCreateUser = true;
+    cfg.deploy.userName = "User";
+    cfg.deploy.userPassword.clear();
+    const auto generated = osp::unattend::generate(cfg);
+    REQUIRE(generated.ok);
+    pugi::xml_document doc = parseOk(generated.xml);
+    pugi::xml_node component =
+        settingsFor(doc.child("unattend"), "oobeSystem", "Microsoft-Windows-Shell-Setup");
+    pugi::xml_node account = component.child("UserAccounts").child("LocalAccounts").child("LocalAccount");
+    REQUIRE(account);
+    REQUIRE(account.child("Password"));
+    CHECK(std::string(account.child("Password").child("Value").text().get()) == "UABhAHMAcwB3AG8AcgBkAA==");
+    CHECK(std::string(account.child("Password").child("PlainText").text().get()) == "false");
+}
+
 TEST_CASE("OEM 信息：有内容才生成 <OEMInformation>，且子元素按文档顺序")
 {
     // 默认配置的 oem 段全空：不能凭空生成一个空的 OEM 段
@@ -753,9 +813,17 @@ TEST_CASE("unattend: blank AutoLogon password falls back to the Winlogon registr
     cfg.sysprep.autoLogonPassword.clear();
     cfg.deploy.userName = "User";
 
-    const std::string xml = osp::unattend::generate(cfg).xml;
-    // 空密码时不写 <Password>，改在 specialize 的 RunSynchronous 里写注册表
-    CHECK(xml.find("<Password>") == std::string::npos);
+    const auto generated = osp::unattend::generate(cfg);
+    REQUIRE(generated.ok);
+    pugi::xml_document doc = parseOk(generated.xml);
+    pugi::xml_node component =
+        settingsFor(doc.child("unattend"), "oobeSystem", "Microsoft-Windows-Shell-Setup");
+    REQUIRE(component);
+    // 空密码时 <AutoLogon> 里不写 <Password>，改在 specialize 的 RunSynchronous 里写注册表
+    pugi::xml_node autoLogon = component.child("AutoLogon");
+    REQUIRE(autoLogon);
+    CHECK_FALSE(autoLogon.child("Password"));
+    const std::string xml = generated.xml;
     CHECK(xml.find("AutoAdminLogon") != std::string::npos);
     CHECK(xml.find("DefaultUserName") != std::string::npos);
     CHECK(xml.find("DefaultPassword") != std::string::npos);

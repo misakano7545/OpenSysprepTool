@@ -360,9 +360,13 @@ bool resolveComputerName(const osp::config::SystemInfo& info, std::string& out, 
     return validateComputerName(out, error);
 }
 
-GenResult generate(const osp::config::Config& cfg)
+GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& targetOs)
 {
     GenResult result;
+
+    // Win8（6.2）起 OOBE 才有 HideOnlineAccountScreens；Win7 写了会被 OOBE 整份拒收
+    const win7::OsVersion os = targetOs.major != 0 ? targetOs : win7::osVersion();
+    const bool hideOnlineAccountSupported = os.major > 6 || (os.major == 6 && os.minor >= 2);
 
     std::string computerName;
     if (!resolveComputerName(cfg.systemInfo, computerName, result.error))
@@ -722,7 +726,10 @@ GenResult generate(const osp::config::Config& cfg)
             if (cfg.deploy.skipOobe)
             {
                 addTextChild(oobe, "HideEULAPage", true);
-                addTextChild(oobe, "HideOnlineAccountScreens", true);
+                if (hideOnlineAccountSupported)
+                {
+                    addTextChild(oobe, "HideOnlineAccountScreens", true);
+                }
                 addTextChild(oobe, "HideWirelessSetupInOOBE", true);
             }
             if (location != nullptr)
@@ -751,6 +758,11 @@ GenResult generate(const osp::config::Config& cfg)
                 addTextChild(account, "Group", cfg.deploy.userGroup);
             }
             addTextChild(account, "Name", cfg.deploy.userName);
+            // 密码空也显式写 <Password>：省略密码时 Win7 会给账户挂上「首次登录必须改密码」，
+            // 自动登录就卡在对话框上（实测）。空密码与其他密码同样按 base64(UTF-16LE(pw+"Password")) 编码。
+            pugi::xml_node password = addChild(account, "Password");
+            addTextChild(password, "Value", encodeAutoLogonPassword(cfg.deploy.userPassword));
+            addTextChild(password, "PlainText", false);
         }
     }
 

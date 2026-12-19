@@ -154,6 +154,7 @@ struct DeploySettings
     bool skipOobe = false;
     bool autoCreateUser = false;
     std::string userName;
+    std::string userPassword; // 自动创建用户的密码；空 = 空密码（仍显式写 <Password>，避免首次登录强制改密）
     std::string userGroup;
     bool blockVirtualMachine = false;
     // M7b 新增（可选，默认值不变）：部署过程页的「部署设置」组。

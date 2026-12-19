@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/config.hpp"
+#include "core/win7.hpp"
 
 namespace osp::unattend {
 
@@ -24,7 +25,11 @@ struct GenResult
 // 元素顺序依据 ADK 附带的离线参考 Unattend.chm（1155 个页面）中各组件的
 // "Child Elements" 列表顺序。该参考里唯一写明强制顺序的位置是
 // Microsoft-Windows-TCPIP | Interfaces | Interface，本模块不生成该组件。
-GenResult generate(const osp::config::Config& cfg);
+//
+// targetOs.major == 0 时按本机版本（RtlGetVersion）判断；按版本分叉的是 OOBE 的
+// HideOnlineAccountScreens —— Win7 的 Shell-Setup 清单里没有它（Win8+ 才有），
+// 写进去整个 oobeSystem 会被 OOBE 拒收（Win7 实测：「指定的组件或设置不存在」）。
+GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& targetOs = {});
 
 // 写入文件，路径按 UTF-8 解释；失败时填 error
 bool writeToFile(const std::string& utf8Path, const std::string& xml, std::string& error);

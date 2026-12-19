@@ -93,6 +93,7 @@ json encode(const Config& cfg)
         {"skipOobe", dp.skipOobe},
         {"autoCreateUser", dp.autoCreateUser},
         {"userName", dp.userName},
+        {"userPassword", dp.userPassword},
         {"userGroup", dp.userGroup},
         {"blockVirtualMachine", dp.blockVirtualMachine},
         {"backgroundImage", dp.backgroundImage},
@@ -377,6 +378,7 @@ ParseResult fromJson(const std::string& text)
             cfg.deploy.skipOobe = dp.value("skipOobe", false);
             cfg.deploy.autoCreateUser = dp.value("autoCreateUser", false);
             cfg.deploy.userName = dp.value("userName", std::string{});
+            cfg.deploy.userPassword = dp.value("userPassword", std::string{});
             cfg.deploy.userGroup = dp.value("userGroup", std::string{});
             cfg.deploy.blockVirtualMachine = dp.value("blockVirtualMachine", false);
             cfg.deploy.backgroundImage = dp.value("backgroundImage", std::string{});
