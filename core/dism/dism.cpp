@@ -197,7 +197,9 @@ std::string dismPath()
 std::string
 buildAddDriverCommandLine(const std::string& program, const std::string& image, const std::string& infPath)
 {
-    // 逐字对齐微软文档：dism /image:<挂载点> /add-driver:<inf> /recurse
+    // 微软文档：dism /image:<挂载点> /add-driver:<inf>
+    // 不能带 /recurse：它只对「目录」参数有效，配 .inf 用时 19041 的 dism 直接报
+    // 错误 87（2026-12-19 实测）；而且这里已经逐个 .inf 列了命令，不需要递归。
     // 路径一律加引号 —— 驱动目录名带空格是常态。
     std::string line;
     line += '"';
@@ -206,7 +208,7 @@ buildAddDriverCommandLine(const std::string& program, const std::string& image, 
     line += normalizeImage(image);
     line += "\" /add-driver:\"";
     line += infPath;
-    line += "\" /recurse";
+    line += '"';
     return line;
 }
 

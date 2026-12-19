@@ -227,7 +227,7 @@ def main(argv: list[str]) -> int:
     code, output = run([ospt, "--inject-drivers", "--image", fixtures["image"],
                         "--driver", fixtures["vmd"], "--dry-run", "--report", report_a])
     check("退出码 0", code == 0, output.strip().splitlines()[-1] if output else "")
-    check("打印了完整命令行", '/image:' in output and '/add-driver:' in output and '/recurse' in output)
+    check("打印了完整命令行", '/image:' in output and '/add-driver:' in output)
     check("声明不链接 DismApi.dll", "DismApi.dll" in output)
 
     plan_a = json.load(open(report_a, encoding="utf-8-sig"))
@@ -236,9 +236,10 @@ def main(argv: list[str]) -> int:
     check("每个 .inf 生成一条 dism 命令", len(commands) == 1, str(len(commands)))
     if commands:
         line = commands[0]["commandLine"]
-        # 与微软文档一致：dism /image:<挂载点> /add-driver:<inf> /recurse
+        # 微软文档：dism /image:<挂载点> /add-driver:<inf>
+        # 不带 /recurse：它只对目录参数有效，配 .inf 时 dism 报错误 87（实测）
         check("命令行形状与文档一致",
-              '/image:"' in line and '/add-driver:"' in line and line.rstrip().endswith("/recurse"),
+              '/image:"' in line and '/add-driver:"' in line and '/recurse' not in line,
               line)
         check("命令行用了绝对 .inf 路径",
               commands[0]["infPath"].lower().endswith(".inf"), commands[0]["infPath"])

@@ -46,11 +46,12 @@ TEST_CASE("dism 命令行与微软文档一致")
     CHECK(
         line ==
         "\"C:\\Windows\\System32\\Dism.exe\" /image:\"W:\\Win7\" "
-        "/add-driver:\"D:\\drivers\\a\\x.inf\" /recurse"
+        "/add-driver:\"D:\\drivers\\a\\x.inf\""
     );
-    // 尾部反斜杠要归一化，否则 /image:"W:\Win7\" 里的反斜杠会转义掉收尾引号
+    // 尾部反斜杠要归一化，否则 /image:"W:\Win7" 里的反斜杠会转义掉收尾引号
     CHECK(line.find("/image:\"W:\\Win7\"") != std::string::npos);
-    CHECK(line.find("/recurse") != std::string::npos);
+    // /recurse 只对目录参数有效；配 .inf 用时 dism 19041 报错误 87（实测）
+    CHECK(line.find("/recurse") == std::string::npos);
 }
 
 TEST_CASE("dism.exe 的路径指向 64 位本体，不是同名目录")

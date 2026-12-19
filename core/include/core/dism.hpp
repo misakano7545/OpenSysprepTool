@@ -42,7 +42,7 @@ std::vector<DriverPackage> scan(const std::string& utf8Dir, std::string& error);
 // 所以必须关掉重定向再探（win7::probeFileNative 内部就是这么做的）。
 std::string dismPath();
 
-// 与微软文档一致：dism /image:<挂载点> /add-driver:<inf> /recurse
+// 微软文档：dism /image:<挂载点> /add-driver:<inf>（不带 /recurse：对 .inf 用它报错误 87）
 // 返回的命令行已经带好引号，可直接交给 CreateProcess。
 std::string
 buildAddDriverCommandLine(const std::string& program, const std::string& image, const std::string& infPath);

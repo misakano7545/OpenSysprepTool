@@ -515,7 +515,7 @@ CI  run #19（1178515）failure → #20（3e6357c）success → #21（30b630b）
 
 | 模式 | 输入形态 | 实现路径 |
 |---|---|---|
-| A 标准驱动包 | `.inf` + `.sys` + `.cat` | `dism /image:<挂载点> /add-driver:<inf> /recurse` |
+| A 标准驱动包 | `.inf` + `.sys` + `.cat` | `dism /image:<挂载点> /add-driver:<inf>`（不带 `/recurse`：只对目录有效，配 `.inf` 报错误 87） |
 | B SRS 注册表绑定 | 裸 `.sys` + `Drv.reg` / `Drv.pesrs`（**无 .inf/.cat**） | 离线 hive 注入 |
 
 模式 B 是 SC 驱动集的实际形态，**DISM 用不上**。步骤：
