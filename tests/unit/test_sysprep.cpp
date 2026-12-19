@@ -67,23 +67,29 @@ TEST_CASE("命令行按微软文档的语法行拼装")
     CHECK(line.find("\"C:\\Windows\\System32\\Sysprep\\sysprep.exe\"") == 0);
     CHECK(line.find("/generalize") != std::string::npos);
     CHECK(line.find("/oobe") != std::string::npos);
-    CHECK(line.find("/shutdown") != std::string::npos);
+    // 不管 afterAction 填什么，sysprep 一律 /quit：收尾（报告、退出码）写完后
+    // 由本工具自己关机/重启，不让 sysprep 直接 /shutdown 把进程掐断。
+    CHECK(line.find("/quit") != std::string::npos);
+    CHECK(line.find("/shutdown") == std::string::npos);
+    CHECK(line.find("/reboot") == std::string::npos);
     CHECK(line.find("/quiet") != std::string::npos);
     CHECK(line.find("/unattend:\"D:\\out\\unattend.xml\"") != std::string::npos);
-    // 顺序：generalize -> oobe -> 收尾动作 -> quiet -> unattend
+    // 顺序：generalize -> oobe -> /quit -> quiet -> unattend
     CHECK(line.find("/generalize") < line.find("/oobe"));
-    CHECK(line.find("/oobe") < line.find("/shutdown"));
-    CHECK(line.find("/shutdown") < line.find("/quiet"));
+    CHECK(line.find("/oobe") < line.find("/quit"));
+    CHECK(line.find("/quit") < line.find("/quiet"));
     CHECK(line.find("/quiet") < line.find("/unattend:"));
 }
 
-TEST_CASE("三种封装后动作各对应一个开关")
+TEST_CASE("三种封装后动作都固定 /quit，不再交给 sysprep 关机或重启")
 {
     const std::string program = "sysprep.exe";
 
     sysprep::Options reboot;
     reboot.afterAction = "reboot";
-    CHECK(sysprep::buildCommandLine(reboot, program).find("/reboot") != std::string::npos);
+    const std::string rebootLine = sysprep::buildCommandLine(reboot, program);
+    CHECK(rebootLine.find("/quit") != std::string::npos);
+    CHECK(rebootLine.find("/reboot") == std::string::npos);
 
     sysprep::Options quit;
     quit.afterAction = "quit";
@@ -91,7 +97,9 @@ TEST_CASE("三种封装后动作各对应一个开关")
 
     sysprep::Options shutdown;
     shutdown.afterAction = "shutdown";
-    CHECK(sysprep::buildCommandLine(shutdown, program).find("/shutdown") != std::string::npos);
+    const std::string shutdownLine = sysprep::buildCommandLine(shutdown, program);
+    CHECK(shutdownLine.find("/quit") != std::string::npos);
+    CHECK(shutdownLine.find("/shutdown") == std::string::npos);
 
     // 审计模式用 /audit，与 /oobe 互斥
     sysprep::Options audit;
@@ -108,7 +116,7 @@ TEST_CASE("命令行与步骤必须基于同一份默认值，不能自相矛盾
     const sysprep::Report report = sysprep::plan(options);
 
     CHECK(report.error.empty());
-    CHECK(report.commandLine.find("/shutdown") != std::string::npos);
+    CHECK(report.commandLine.find("/quit") != std::string::npos);
 
     bool sawShutdownStep = false;
     bool sawQuitStep = false;
@@ -140,9 +148,16 @@ TEST_CASE("参数逐条列出，便于与文档核对")
         report.parameters.end()
     );
     CHECK(std::find(report.parameters.begin(), report.parameters.end(), "/oobe") != report.parameters.end());
-    CHECK(
-        std::find(report.parameters.begin(), report.parameters.end(), "/reboot") != report.parameters.end()
-    );
+    CHECK(std::find(report.parameters.begin(), report.parameters.end(), "/quit") != report.parameters.end());
+}
+
+TEST_CASE("封装后动作只认 shutdown / reboot 才动电源")
+{
+    std::string error;
+    // quit / stay / 空 不得触发任何电源动作（真跑会关机，所以只能验“不动作”这几支）
+    CHECK(sysprep::performAfterAction("quit", error));
+    CHECK(sysprep::performAfterAction("stay", error));
+    CHECK(sysprep::performAfterAction("", error));
 }
 
 TEST_CASE("没有 --image 时不判定 SHA-2 支持，而不是笼统说「否」")

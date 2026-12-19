@@ -235,18 +235,10 @@ std::string buildCommandLine(const Options& options, const std::string& program)
     }
     line += options.oobe ? " /oobe" : " /audit";
 
-    if (options.afterAction == "reboot")
-    {
-        line += " /reboot";
-    }
-    else if (options.afterAction == "quit")
-    {
-        line += " /quit";
-    }
-    else
-    {
-        line += " /shutdown";
-    }
+    // 一律 /quit：SC 实测也是 /quit（docs/SC行为对照.md §9.2），且 /shutdown 会在
+    // sysprep 返回前开始关机，退出码与 --report 都来不及落盘（Win7 实测）。
+    // 收尾写完结果后，由调用方按 afterAction 自己关机/重启。
+    line += " /quit";
 
     if (options.quiet)
     {
@@ -505,11 +497,11 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedC
     report.steps.push_back("3. 执行封装      " + report.commandLine);
     if (effective.afterAction == "shutdown")
     {
-        report.steps.push_back("4. 封装后        关机（/shutdown）");
+        report.steps.push_back("4. 封装后        关机（收尾后由本工具执行）");
     }
     else if (effective.afterAction == "reboot")
     {
-        report.steps.push_back("4. 封装后        重启（/reboot）");
+        report.steps.push_back("4. 封装后        重启（收尾后由本工具执行）");
     }
     else
     {
@@ -927,6 +919,19 @@ std::vector<Step> sequence()
         {12, "addDeployFiles", "正在加载部署组件", "AddDeployfiles", "partial", ""},
         {13, "clearJunkFiles", "正在清理系统临时文件", "ClearJunkfiles", "done", ""},
     };
+}
+
+bool performAfterAction(const std::string& afterAction, std::string& error)
+{
+    if (afterAction == "reboot")
+    {
+        return win7::requestSystemPowerAction(true, error);
+    }
+    if (afterAction == "shutdown")
+    {
+        return win7::requestSystemPowerAction(false, error);
+    }
+    return true;
 }
 
 std::string runResultJson(const RunResult& result)

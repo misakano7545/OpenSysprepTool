@@ -127,6 +127,10 @@ run(const Report& report,
     const std::string& programOverride = std::string(),
     const std::string& systemRoot = std::string());
 
+// sysprep 固定以 /quit 返回；收尾（校验、写报告）结束后按 afterAction 关机/重启。
+// quit / stay / 空 不动电源。失败时 error 写明 Win32 原因。
+bool performAfterAction(const std::string& afterAction, std::string& error);
+
 // ---- 工序序列（1:1 对标 SC 的 13 步） ----
 //
 // 顺序与命名取自 SC 自己的进度文案（厂商语言文件 [Word] 节）与它自己的日志节名，

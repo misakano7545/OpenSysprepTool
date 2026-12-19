@@ -120,6 +120,9 @@ struct Report
     std::string unattendText;
     std::string pantherPath; // %SystemRoot%\Panther 下的副本
     std::string commandLine;
+    // 封装后动作（quit / reboot / shutdown / stay）。sysprep 命令行固定 /quit，
+    // 关机/重启由调用方在写完成果后执行；这里是算好的有效值，调用方照它办。
+    std::string afterAction;
 
     sysinfo::CheckupReport checkup;
     prepare::Plan preparePlan;

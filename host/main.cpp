@@ -1222,6 +1222,24 @@ int runSysprep(int argc, char** argv)
             }
         }
     }
+
+    if (outcome.ok)
+    {
+        // sysprep 固定 /quit 返回（结果已打印，报告与镜像也落盘），现在按 --after
+        // 自己关机/重启；不给 --after 时默认 shutdown，与 sysprep::plan 的默认一致。
+        const std::string after = options.afterAction.empty() ? "shutdown" : options.afterAction;
+        if (after == "shutdown" || after == "reboot")
+        {
+            std::printf("封装完成，按配置执行%s\n", after == "reboot" ? "重启" : "关机");
+            std::fflush(stdout);
+            std::string powerError;
+            if (!osp::sysprep::performAfterAction(after, powerError))
+            {
+                std::printf("电源动作失败：%s\n", powerError.c_str());
+                std::fflush(stdout);
+            }
+        }
+    }
     return outcome.ok ? 0 : 1;
 }
 

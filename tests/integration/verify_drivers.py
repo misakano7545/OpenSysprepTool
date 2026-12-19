@@ -319,13 +319,15 @@ def main(argv: list[str]) -> int:
     line = plan_c.get("commandLine", "")
     check("命令行含 /generalize", "/generalize" in line, line)
     check("命令行含 /oobe", "/oobe" in line, line)
-    check("命令行含 /shutdown", "/shutdown" in line, line)
+    # 一律 /quit：写完成果后由本工具按 afterAction 关机/重启，不让 sysprep 直接关机
+    check("命令行含 /quit", "/quit" in line, line)
+    check("命令行不含 /shutdown", "/shutdown" not in line, line)
     check("命令行含 /quiet", "/quiet" in line, line)
     check("命令行含 /unattend:", "/unattend:" in line, line)
     check("程序是 sysprep.exe", plan_c.get("program", "").lower().endswith("sysprep.exe"),
           plan_c.get("program"))
     check("参数逐条列出",
-          {"/generalize", "/oobe", "/shutdown", "/quiet"}.issubset(set(plan_c.get("parameters", []))),
+          {"/generalize", "/oobe", "/quit", "/quiet"}.issubset(set(plan_c.get("parameters", []))),
           str(plan_c.get("parameters")))
 
     sha2 = plan_c.get("sha2", {})

@@ -2922,9 +2922,25 @@ LRESULT MainFrame::OnPackFinish(UINT, WPARAM, LPARAM lParam, BOOL&)
 
     if (report->ok)
     {
-        // 成功后 sysprep 自己会关机（/shutdown）；这里把结果落到完成页，
-        // 来不及看见也不要紧，成功标记已经在盘上了。
-        setStatus("封装成功，系统即将关机");
+        // sysprep 固定 /quit：关机/重启由本工具在结果落盘后执行。
+        // 重启沿用完成页的 10 秒倒计时（可点「返回」取消）；关机直接关。
+        const std::string after = report->afterAction;
+        if (after == "reboot")
+        {
+            // report->afterAction 在界面路径下就取自 cfg（未传 --after），
+            // enterDonePage 自己会按 cfg 起倒计时，不必也不该改内存配置。
+            setStatus("封装成功，系统即将重启");
+            enterDonePage(true, std::string());
+            return 0;
+        }
+        if (after == "shutdown")
+        {
+            setStatus("封装成功，系统即将关机");
+            enterDonePage(true, std::string());
+            requestPowerAction(false);
+            return 0;
+        }
+        setStatus("封装成功");
         enterDonePage(true, std::string());
         return 0;
     }

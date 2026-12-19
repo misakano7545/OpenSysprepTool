@@ -569,6 +569,7 @@ Report plan(const Options& options)
 
     const std::string program = sysprep::sysprepPath();
     report.commandLine = sysprep::buildCommandLine(sp, program);
+    report.afterAction = defaultAfterAction(options);
     if (program.empty() || !win7::probeFileNative(toWide(program)).exists)
     {
         report.blockers.push_back(
@@ -1594,6 +1595,7 @@ std::string toJson(const Report& report)
     root["unattendPath"] = report.unattendPath;
     root["pantherPath"] = report.pantherPath;
     root["commandLine"] = report.commandLine;
+    root["afterAction"] = report.afterAction;
     root["journalPath"] = report.journalPath;
 
     json stages = json::array();

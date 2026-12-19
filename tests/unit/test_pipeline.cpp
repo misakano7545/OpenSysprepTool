@@ -305,6 +305,10 @@ TEST_CASE("没有阻塞时按阶段推进，应答文件真的落到指定位置
     CHECK(report.pantherPath == target);
     CHECK(report.commandLine.find("/unattend:") != std::string::npos);
     CHECK(report.commandLine.find("/generalize") != std::string::npos);
+    // 配置没写 afterAction → 有效值默认 shutdown；sysprep 命令行仍是 /quit
+    CHECK(report.afterAction == "shutdown");
+    CHECK(report.commandLine.find("/quit") != std::string::npos);
+    CHECK(report.commandLine.find("/shutdown") == std::string::npos);
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

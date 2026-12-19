@@ -340,6 +340,21 @@ int runPackCommandLine(int argc, char** argv)
         return 1;
     }
     std::printf("RESULT: OK  （%s）\n", result.sysprep.successTag.c_str());
+
+    // sysprep 用 /quit 返回；结果已写完，现在按封装后动作自己关机/重启。
+    // 先冲 stdout：关机把进程带走时，重定向到文件的输出不能丢。
+    if (result.afterAction == "shutdown" || result.afterAction == "reboot")
+    {
+        const bool reboot = result.afterAction == "reboot";
+        std::printf("封装完成，按配置执行%s\n", reboot ? "重启" : "关机");
+        std::fflush(stdout);
+        std::string powerError;
+        if (!osp::sysprep::performAfterAction(result.afterAction, powerError))
+        {
+            std::printf("电源动作失败：%s\n", powerError.c_str());
+            std::fflush(stdout);
+        }
+    }
     return 0;
 }
 

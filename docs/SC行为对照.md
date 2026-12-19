@@ -542,6 +542,14 @@ SC 的操作形态是「点一次 `开始封装(&R)`，13 道工序自己跑完�
 先把「到这一步为止」的完整报告写到 `--report` 指定的位置；界面里同时把回滚日志
 （`%TEMP%\ospt-journal.json`）写出去 —— 万一封装失败，工序 7 改过的注册表还能退。
 
+**2026-12-19 更正（Win7 实测）**：以前 `afterAction=shutdown/reboot` 时命令行直接写
+`/shutdown` `/reboot`，sysprep 在返回前就开始关机，进程被打断，stdout、`--report`
+与镜像全拿不到（`--after shutdown` 的 `pack3.txt` 实测 0 字节）。现改为 sysprep
+一律 `/quit`（与 SC 实测一致，§9.2），结果写完、报告落盘后再由本工具按
+`afterAction` 自己调 `ExitWindowsEx` 关机/重启（`--after shutdown` 复测：stdout
+5,117 字节、`rc=0`、报告 13,196 字节、`RESULT: OK` 后再关机）。§11.4.1 与
+§9.2 里旧的 `/shutdown` 实测记录保留作历史，现行行为以本条为准。
+
 ### 11.4 实测记录
 
 #### 11.4.1 干净母盘上跑通完整封装（2026-12-04 22:41，Win10 Education 22H2）
