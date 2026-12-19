@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/regio.hpp"
 #include "core/win7.hpp"
 
 namespace osp::srsinject {
@@ -1335,14 +1336,13 @@ bool execute(const Plan& plan, std::vector<std::string>& log, std::string& error
         return false;
     }
 
-    const std::wstring subKey = toWide(plan.mountKey);
-    const std::wstring hive = toWide(plan.hivePath);
-
-    // 1. 挂载目标 SYSTEM hive
-    const LSTATUS loaded = RegLoadKeyW(HKEY_LOCAL_MACHINE, subKey.c_str(), hive.c_str());
-    if (loaded != ERROR_SUCCESS)
+    // 1. 挂载目标 SYSTEM hive。必须走 regio::LoadedHive：它先启用令牌里默认禁用的
+    // SeRestorePrivilege/SeBackupPrivilege，直接 RegLoadKeyW 在提权会话也报 1314。
+    regio::LoadedHive loadedHive;
+    std::string loadError;
+    if (!loadedHive.loadAt(HKEY_LOCAL_MACHINE, plan.hivePath, plan.mountKey, loadError))
     {
-        error = "RegLoadKey 失败（需要管理员权限，且目标 hive 不能已被挂载）：" + describeWin32(loaded);
+        error = "RegLoadKey 失败（需要管理员权限，且目标 hive 不能已被挂载）：" + loadError;
         return false;
     }
     log.push_back("RegLoadKey      HKLM\\" + plan.mountKey + " <- " + plan.hivePath);
@@ -1410,11 +1410,12 @@ bool execute(const Plan& plan, std::vector<std::string>& log, std::string& error
     }
 
     // 5. 无论成败都要卸载，否则目标 hive 会被锁住
-    const LSTATUS unloaded = RegUnLoadKeyW(HKEY_LOCAL_MACHINE, subKey.c_str());
-    log.push_back("RegUnLoadKey    HKLM\\" + plan.mountKey + " -> " + describeWin32(unloaded));
-    if (unloaded != ERROR_SUCCESS && ok)
+    std::string unloadError;
+    const bool unloaded = loadedHive.unload(unloadError);
+    log.push_back("RegUnLoadKey    HKLM\\" + plan.mountKey + " -> " + (unloaded ? "成功" : unloadError));
+    if (!unloaded && ok)
     {
-        error = "RegUnLoadKey 失败，目标 hive 可能仍被占用：" + describeWin32(unloaded);
+        error = "RegUnLoadKey 失败，目标 hive 可能仍被占用：" + unloadError;
         return false;
     }
 
