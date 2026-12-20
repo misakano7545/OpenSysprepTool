@@ -567,13 +567,17 @@ def main() -> int:
         check("备用 DNS 用 add dns index=2", "add dns name=" in str(dns_alt.get("arguments")) and
               "index=2" in str(dns_alt.get("arguments")), str(dns_alt.get("arguments"))[:120])
 
-    # 网关与地址不同网段时必须告警——这种配置执行完直接断网
-    bad_ip = dict(ip_cfg)
-    bad_ip["optimization"] = dict(ip_cfg["optimization"], gateway="10.99.99.1")
-    bad_path = os.path.join(work, "cfg-ip-bad.json")
-    write_json(bad_path, bad_ip)
-    code, output = run([ospt, "--prepare", bad_path, "--dry-run"])
-    check("网关跨网段时告警", "不在同一子网" in output, output[-200:])
+    # 网关与地址不同网段时必须告警——这种配置执行完直接断网。
+    # 本机没有带网关的已连接网卡时，计划在选网卡那步就跳过了，跨网段分支根本走不到。
+    if addr:
+        bad_ip = dict(ip_cfg)
+        bad_ip["optimization"] = dict(ip_cfg["optimization"], gateway="10.99.99.1")
+        bad_path = os.path.join(work, "cfg-ip-bad.json")
+        write_json(bad_path, bad_ip)
+        code, output = run([ospt, "--prepare", bad_path, "--dry-run"])
+        check("网关跨网段时告警", "不在同一子网" in output, output[-200:])
+    else:
+        skip("网关跨网段时告警", "本机没有带网关的已连接网卡，自动 IP 计划已跳过")
 
     # ------------------------------------------------------------ 离线 hive 三项（B3）
     section("离线 hive：我的文档 / 收藏夹 / IE 主页")
@@ -817,6 +821,7 @@ def main() -> int:
         )
         check("execute 退出码 0", code == 0, f"exit={code}\n{output}")
         check("execute 输出 RESULT: OK", "RESULT: OK" in output)
+        check("execute 输出不带 dry-run 预览", "RESULT: DRY-RUN OK" not in output, output[-300:])
         check("回滚日志已写入", os.path.isfile(journal_path))
 
         after_exists, after_value = read_registry(winreg.HKEY_USERS, keyboard_key, "InitialKeyboardIndicators")

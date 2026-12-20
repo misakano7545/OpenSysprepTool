@@ -180,6 +180,7 @@ def main() -> int:
         else:
             check("--repair --execute 退出码 0", code == 0, f"exit={code}\n{output[-400:]}")
             check("给出 SC 的完成文案", "优化完成，已修复" in output, output[-200:])
+            check("execute 输出不带 dry-run 预览", "以上为预览" not in output, output[-300:])
 
             journal = os.path.join(work, "j.json")
             # 只断言日志存在，不去 open() 读它 —— 提权进程写出的文件属主是管理员，
