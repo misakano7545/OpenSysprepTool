@@ -22,6 +22,10 @@ add_executable(ospt
   cli_drv.cpp
   # 工序 1/3/5/6/9 等价实现的独立入口（--stage-check：不改系统就能取证）
   cli_stages.cpp
+  # SC 配置导入（--import-sc：Scset.ini 设置段 / .sc 归档）
+  cli_scimport.cpp
+  # 补丁安装（--hotfix：扫描 .msu/.cab/.exe → DISM /add-package）
+  cli_hotfix.cpp
   # M7a：主界面框架与配置页（原生控件 + WTL 薄封装）
   ui/ui_frame.cpp
   cli_oem_logo.cpp

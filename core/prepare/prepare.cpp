@@ -3261,6 +3261,73 @@ Plan build(const config::Config& cfg, const Options& options)
         {
             plan.warnings.push_back("无法确定 %SystemRoot%，已跳过清理 Windows 临时目录");
         }
+
+        // SC 的 Cb_Cleanjunkfiles（ClearJunkfiles）清的不只是 Temp：
+        // scpt/modules/cleanup.py 从字符串表还原的落点是 Recent（含 Custom/Automatic
+        // Destinations）、Office Recent、WER（用户 + ProgramData）、INetCache、
+        // NT5 的 Temporary Internet Files、Terminal Server Client 缓存（*.bmc）。
+        // 这里按同一批路径补上动作；目录不存在时执行器会告警跳过。
+        const int osMajorForJunk = opt.osMajor != 0 ? opt.osMajor : static_cast<int>(win7::osVersion().major);
+        const auto addJunk = [&plan](const char* id, const char* title, const std::string& path) {
+            if (path.empty())
+            {
+                return;
+            }
+            Action action;
+            action.kind = ActionKind::DeleteTree;
+            action.id = id;
+            action.group = "封装清理";
+            action.title = title;
+            action.sourceField = "sysprep.cleanTemp";
+            action.path = path;
+            action.irreversible = true;
+            action.note = "SC ClearJunkfiles 的清理路径；占用中的文件会跳过";
+            plan.actions.push_back(std::move(action));
+        };
+        if (!opt.userProfile.empty())
+        {
+            addJunk(
+                "sysprep.cleanTemp.recent",
+                "清理最近使用文件记录（Recent）",
+                joinPath(opt.userProfile, "AppData\\Roaming\\Microsoft\\Windows\\Recent")
+            );
+            addJunk(
+                "sysprep.cleanTemp.officeRecent",
+                "清理 Office 最近使用记录",
+                joinPath(opt.userProfile, "AppData\\Roaming\\Microsoft\\Office\\Recent")
+            );
+            addJunk(
+                "sysprep.cleanTemp.werUser",
+                "清理用户 WER 报告",
+                joinPath(opt.userProfile, "AppData\\Local\\Microsoft\\Windows\\WER")
+            );
+            addJunk(
+                "sysprep.cleanTemp.inetCache",
+                "清理 IE/系统网络缓存（INetCache）",
+                joinPath(opt.userProfile, "AppData\\Local\\Microsoft\\Windows\\INetCache")
+            );
+            addJunk(
+                "sysprep.cleanTemp.rdpCache",
+                "清理远程桌面缓存（*.bmc）",
+                joinPath(opt.userProfile, "AppData\\Local\\Microsoft\\Terminal Server Client\\Cache")
+            );
+            if (osMajorForJunk < 6)
+            {
+                addJunk(
+                    "sysprep.cleanTemp.inetCacheNt5",
+                    "清理 NT5 Temporary Internet Files",
+                    joinPath(opt.userProfile, "Local Settings\\Temporary Internet Files")
+                );
+            }
+        }
+        if (!opt.systemDrive.empty())
+        {
+            addJunk(
+                "sysprep.cleanTemp.werProgramData",
+                "清理 ProgramData WER 报告",
+                joinPath(opt.systemDrive, "ProgramData\\Microsoft\\Windows\\WER")
+            );
+        }
     }
 
     if (cfg.sysprep.cleanDllCache)

@@ -32,6 +32,8 @@ namespace osp::host {
 int runPrepareCommandLine(int argc, char** argv);
 int runOemDetect(int argc, char** argv);
 int runImportOem(int argc, char** argv);
+int runImportSc(int argc, char** argv);
+int runHotfix(int argc, char** argv);
 int runRepair(int argc, char** argv);
 int runRollbackCommandLine(int argc, char** argv);
 // 定义在 cli_pack.cpp（封装全流程编排）
@@ -236,6 +238,11 @@ void printUsage()
     std::printf("  ospt --oem-detect [--skin <品牌目录>] [--lang CHS|EN] [--json <path>]  OEM 识别\n");
     std::printf("  ospt --import-oem <nt6.ini> [--lang CHS|EN] [--into <cfg.json>] [--out <path>]\n");
     std::printf("                                                    导入 SC 的 OEM 档案\n");
+    std::printf("  ospt --import-sc <Scset.ini|Scdata.sc> [--out <cfg.json>] [--print]\n");
+    std::printf("                                                    导入 SC 配置（设置段 / .sc 归档）\n");
+    std::printf("  ospt --hotfix <目录> [--image <挂载点>] [--dry-run|--execute] [--restart]\n");
+    std::printf("                                                    补丁安装：扫描 .msu/.cab/.exe → DISM "
+                "/add-package\n");
     std::printf("  ospt --repair [--dry-run|--execute] [--journal <json>]  一键修复（等同 SC 的一键修复）\n");
     std::printf("  ospt --gen-unattend <cfg.json> --out <unattend.xml>  生成应答文件\n");
     std::printf("  ospt --gen-runplan <plan.json> --out <run/> [--drives <drives.json>]  生成运行计划\n");
@@ -1509,7 +1516,7 @@ int main(int argc, char** argv)
     const bool operation = argc >= 2 &&
         (std::strcmp(argv[1], "--inject-drivers") == 0 || std::strcmp(argv[1], "--sysprep") == 0 ||
          std::strcmp(argv[1], "--pack") == 0 || std::strcmp(argv[1], "--adjust-drivers") == 0 ||
-         std::strcmp(argv[1], "--execute") == 0);
+         std::strcmp(argv[1], "--hotfix") == 0 || std::strcmp(argv[1], "--execute") == 0);
     const bool prepareOperation = argc >= 2 &&
         (std::strcmp(argv[1], "--prepare") == 0 || std::strcmp(argv[1], "--rollback") == 0 ||
          std::strcmp(argv[1], "--repair") == 0);
@@ -1631,6 +1638,16 @@ int main(int argc, char** argv)
     if (std::strcmp(arg, "--import-oem") == 0)
     {
         return osp::host::runImportOem(argc - 1, argv + 1);
+    }
+
+    if (std::strcmp(arg, "--import-sc") == 0)
+    {
+        return osp::host::runImportSc(argc - 1, argv + 1);
+    }
+
+    if (std::strcmp(arg, "--hotfix") == 0)
+    {
+        return osp::host::runHotfix(argc - 1, argv + 1);
     }
 
     if (std::strcmp(arg, "--repair") == 0)

@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.25)
 project(OpenSysprepTool
   VERSION 0.1.1
   DESCRIPTION "SC 对标封装工具（去掉全部流氓行为）"
-  LANGUAGES CXX
+  LANGUAGES C CXX
 )
 
 # ---------------------------------------------------------------- 语言标准
@@ -31,6 +31,12 @@ if(MSVC)
     add_compile_options(/WX)
   endif()
   add_compile_definitions(_UNICODE UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  # 第三方 C 库按原样编入：不要求它满足本项目的 /W4 规范
+  set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c
+    ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz_tinfl.c
+    PROPERTIES COMPILE_OPTIONS "/w;/WX-" COMPILE_DEFINITIONS "MINIZ_NO_DEFLATE_APIS"
+  )
 
   # ------------------------------------------------------------ Windows 7 SP1
   # 宪章 §8 M5.1 第一道闸：编译期拦住 Windows 8 及以上的 API。

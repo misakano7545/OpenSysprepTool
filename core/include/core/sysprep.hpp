@@ -24,6 +24,8 @@ struct Options
     bool generalize = true;   // /generalize
     bool oobe = true;         // /oobe（与 /audit 互斥）
     bool quiet = true;        // /quiet
+    bool nt5 = false;         // XP/2003：SC 的 NT5 命令行模板（-mini / -reseal / -noreboot）
+    bool createNewSid = true; // NT5：有 SID 则省 -nosidgen（SC 模板）
 };
 
 // KB4474419 = Win7 的 SHA-2 代码签名支持更新。

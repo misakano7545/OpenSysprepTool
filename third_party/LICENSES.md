@@ -9,6 +9,7 @@
 | nlohmann/json | v3.11.3 | 配置 JSON 序列化（单头文件） | MIT | `third_party/nlohmann/json.hpp` | https://github.com/nlohmann/json |
 | pugixml | v1.14 | unattend.xml 生成（源码编入） | MIT | `third_party/pugixml/` | https://github.com/zeux/pugixml |
 | WTL | 10.0（build 10320） | 主界面框架（头文件库，薄封装原生控件） | MS-PL | `third_party/WTL/` | https://sourceforge.net/projects/wtl/（归档取自镜像 https://github.com/Win32-WTL/WTL） |
+| miniz | 3.0.2 | `.sc` 归档的 raw DEFLATE 解压与 crc32（编入 `miniz.c` / `miniz_tinfl.c`，只用到解压与 crc32） | MIT | `third_party/miniz/` | https://github.com/richgel999/miniz |
 
 ### WTL 的引入记录
 

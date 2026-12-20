@@ -594,3 +594,57 @@ TEST_CASE("runplan: 部署主控文件名跟着主程序名走（发布包改名
     CHECK(osp::runplan::controllerFileNameFor("ospt_x86.exe") == "osptd_x86.exe");
     CHECK(osp::runplan::controllerFileNameFor("renamed.exe") == "osptd.exe");
 }
+
+TEST_CASE("runplan: SC 动态盘符命令 %SCU%/%SCCD%/%SCALL% 映射到对应路径类型")
+{
+    using namespace osp::runplan;
+
+    {
+        osp::config::RunPlanTask task = makeTask("preinstall", "run", "hidden", "wait", "systemPath");
+        task.target = "%SCU%\\setup.exe";
+        task.arguments = "/silent";
+        const PlanResult plan = buildOne(task);
+        REQUIRE(plan.ok);
+        // 样本驱动器表里有两块 removable：E 与 F
+        REQUIRE(plan.phases[0].tasks.size() == 2);
+        CHECK(plan.phases[0].tasks[0].resolvedPath == "E:\\setup.exe");
+        CHECK(plan.phases[0].tasks[0].resolvedFromDriveTable);
+        CHECK(plan.phases[0].tasks[0].commandLine == "E:\\setup.exe /silent");
+        CHECK(plan.phases[0].tasks[1].resolvedPath == "F:\\setup.exe");
+    }
+    {
+        osp::config::RunPlanTask task = makeTask("install", "run", "normal", "wait", "systemPath");
+        task.target = "%SCCD%\\install.cmd";
+        const PlanResult plan = buildOne(task);
+        REQUIRE(plan.ok);
+        REQUIRE(plan.phases[1].tasks.size() == 1);
+        CHECK(plan.phases[1].tasks[0].resolvedPath == "G:\\install.cmd");
+        CHECK(plan.phases[1].tasks[0].searchedDrive == "G:\\");
+    }
+    {
+        osp::config::RunPlanTask task = makeTask("logon", "run", "normal", "wait", "systemPath");
+        task.target = "%SCALL%\\autorun.exe";
+        const PlanResult plan = buildOne(task);
+        REQUIRE(plan.ok);
+        REQUIRE(plan.phases[3].tasks.size() == 5); // 样本表 C..G 共五块盘
+        CHECK(plan.phases[3].tasks[0].resolvedPath == "C:\\autorun.exe");
+    }
+}
+
+TEST_CASE("runplan: SC 任务里的裸可执行名（cmd）允许按 PATH 查找")
+{
+    using namespace osp::runplan;
+
+    osp::config::RunPlanTask task = makeTask("logon", "run", "normal", "wait", "systemPath");
+    task.target = "cmd";
+    task.arguments = "/c devmgmt.msc";
+    const PlanResult plan = buildOne(task);
+    REQUIRE(plan.ok);
+    REQUIRE(plan.phases[3].tasks.size() == 1);
+    CHECK(plan.phases[3].tasks[0].commandLine == "cmd /c devmgmt.msc");
+
+    // 带路径分隔符的相对路径仍然必须被拒（M4 的口径）
+    osp::config::RunPlanTask relative = makeTask("logon", "run", "normal", "wait", "systemPath");
+    relative.target = "tools\\app.exe";
+    CHECK_FALSE(buildOne(relative).ok);
+}

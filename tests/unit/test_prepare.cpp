@@ -315,6 +315,15 @@ TEST_CASE("prepare: cleanup fields become file and command actions")
     CHECK(userTemp->irreversible);
 
     REQUIRE(findAction(plan, "sysprep.cleanTemp.windows") != nullptr);
+    // SC ClearJunkfiles 的其余落点（Recent / Office Recent / WER / INetCache / RDP 缓存）
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.recent") != nullptr);
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.officeRecent") != nullptr);
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.werUser") != nullptr);
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.inetCache") != nullptr);
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.rdpCache") != nullptr);
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.werProgramData") != nullptr);
+    // NT5 的 Temporary Internet Files 只在 XP/2003 分支生成（注入的 osMajor=5）
+    REQUIRE(findAction(plan, "sysprep.cleanTemp.inetCacheNt5") != nullptr);
     const osp::prepare::Action* sfc = findAction(plan, "sysprep.cleanDllCache");
     REQUIRE(sfc != nullptr);
     CHECK(sfc->arguments == "/purgecache");

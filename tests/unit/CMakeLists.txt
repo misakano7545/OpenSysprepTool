@@ -3,6 +3,8 @@ add_executable(osp_unit_tests
   doctest_main.cpp
   test_version.cpp
   test_config.cpp
+  test_scimport.cpp
+  test_hotfix.cpp
   test_sysinfo.cpp
   test_unattend.cpp
   test_runplan.cpp
@@ -71,5 +73,8 @@ add_executable(osp_fake_sysprep fake_sysprep.cpp)
 target_link_options(osp_fake_sysprep PRIVATE "/SUBSYSTEM:CONSOLE,6.01")
 add_dependencies(osp_unit_tests osp_fake_sysprep)
 target_compile_definitions(osp_unit_tests PRIVATE OSP_FAKE_SYSPREP="$<TARGET_FILE:osp_fake_sysprep>")
+target_compile_definitions(
+  osp_unit_tests PRIVATE OSP_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/integration/fixtures"
+)
 
 add_test(NAME unit COMMAND osp_unit_tests)

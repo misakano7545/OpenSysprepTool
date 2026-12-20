@@ -156,7 +156,7 @@ SC 在封装完成前把一批组件铺到目标盘，重启后由它们接管�
 |---|---|---|
 | `Cb_Skipoobe`（跳过 OOBE） | `core/unattend` 有 `<SkipMachineOOBE>` | `[S]` 确认 SC 同时写 `<SkipUserOOBE>` 和 `<HideWirelessSetupInOOBE>` |
 | `Cb_Dllcache` | `core/gates` 的工序 6（目录不存在时报组件存储的账，见 §11.19） | `[S]` `[Sysprep.ClearDllcache]` 是独立工序 6，不是优化项 |
-| `Cb_ResolutionSos`（黑屏急救） | ⬜ | `[S]` 实现为 `ScRestart` 之外的一个独立 exe + 桌面 `.lnk`，热键 `CTRL+F11` |
+| `Cb_ResolutionSos`（黑屏急救） | ✅ | `[S]` 实现为 `ScRestart` 之外的一个独立 exe + 桌面 `.lnk`，热键 `CTRL+F11`；本工具部署页常驻 `Ctrl+F11` 热键（配置项无独立开关） |
 
 ---
 

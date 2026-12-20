@@ -133,23 +133,81 @@ std::string buildSysprepInf(const std::vector<std::string>& halLines)
 
 std::string buildSysprepInf(const std::vector<std::string>& halLines, const LicenseInfo& license)
 {
+    return buildSysprepInf(halLines, license, InfInfo{});
+}
+
+std::string
+buildSysprepInf(const std::vector<std::string>& halLines, const LicenseInfo& license, const InfInfo& info)
+{
     std::string inf;
     inf += "; OpenSysprepTool 生成的 Sysprep.inf（NT5 分支）\r\n";
     inf += "; 这些节名与键名是 XP/2003 的 sysprep 自己认的，不能改名。\r\n";
+    inf += "; 节/键取自 SC 的 Sysprep.inf 模板（0x8ae148）。\r\n";
     inf += "\r\n";
     inf += "[Unattended]\r\n";
     inf += "OemSkipEula=Yes\r\n";
     inf += "TargetPath=\\WINDOWS\r\n";
     inf += "DriverSigningPolicy=Ignore\r\n";
     inf += "NonDriverSigningPolicy=Ignore\r\n";
+    inf += "OemPreinstall=Yes\r\n";
+    inf += "UpdateInstalledDrivers=Yes\r\n";
     for (const std::string& line : halLines)
     {
         inf += line + "\r\n";
     }
     inf += "\r\n";
     inf += "[GuiUnattended]\r\n";
+    inf += "OEMSkipRegional=1\r\n";
     inf += "OemSkipWelcome=1\r\n";
-    inf += "AutoLogon=No\r\n";
+    if (info.autoLogon)
+    {
+        if (info.adminPassword.empty())
+        {
+            inf += "AdminPassword=*\r\n";
+        }
+        else
+        {
+            inf += "AdminPassword=\"" + info.adminPassword + "\"\r\n";
+        }
+        inf += "AutoLogon=Yes\r\n";
+        inf += "AutoLogonCount=" + std::to_string(info.autoLogonCount) + "\r\n";
+        inf += "EncryptedAdminPassword=NO\r\n";
+    }
+    else
+    {
+        inf += "AdminPassword=*\r\n";
+        inf += "AutoLogon=No\r\n";
+        inf += "EncryptedAdminPassword=NO\r\n";
+    }
+    if (!info.timeZone.empty())
+    {
+        inf += "TimeZone=" + info.timeZone + "\r\n";
+    }
+    inf += "\r\n";
+    inf += "[UserData]\r\n";
+    inf += "FullName=" + info.fullName + "\r\n";
+    inf += "OrgName=" + info.orgName + "\r\n";
+    inf += "ProductKey=" + info.productKey + "\r\n";
+    inf += "ComputerName=" + info.computerName + "\r\n";
+    inf += "\r\n";
+    inf += "[RegionalSettings]\r\n";
+    inf += "LanguageGroup=" + std::to_string(info.languageGroup) + "\r\n";
+    inf += "\r\n";
+    inf += "[Networking]\r\n";
+    inf += "InstallDefaultComponents=Yes\r\n";
+    inf += "\r\n";
+    inf += "[Identification]\r\n";
+    if (!info.domain.empty())
+    {
+        inf += "JoinDomain=" + info.domain + "\r\n";
+        inf += "DomainAdmin=" + info.domainUser + "\r\n";
+        inf += "DomainAdminPassword=" + info.domainPassword + "\r\n";
+    }
+    else
+    {
+        inf +=
+            "JoinWorkgroup=" + (info.workgroup.empty() ? std::string("WORKGROUP") : info.workgroup) + "\r\n";
+    }
     inf += "\r\n";
     // [LicenseFilePrintData]：只有服务器系统的 sysprep 认这一节（SC 也只在
     // OS 名含 2003/Server 时写）。位置跟 SC 一样，排在 [Sysprep] 之前。
@@ -253,7 +311,7 @@ Result stage(const Options& options)
     {
         const std::string path = join(dir, "Sysprep.inf");
         std::string error;
-        const std::string inf = buildSysprepInf(options.infHalLines, options.license);
+        const std::string inf = buildSysprepInf(options.infHalLines, options.license, options.inf);
         if (writeAndVerify(path, inf, error))
         {
             result.written.push_back(path);

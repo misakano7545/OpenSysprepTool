@@ -227,6 +227,24 @@ std::string buildCommandLine(const Options& options, const std::string& program)
     // 参数顺序按微软文档的语法行：
     //   Sysprep.exe [/oobe | /audit] [/generalize] [/reboot | /shutdown | /quit]
     //               [/quiet] [/unattend:<file>]
+    if (options.nt5)
+    {
+        // SC 的 NT5 模板（Scpt 字符串：`-quiet -mini -reseal -noreboot` 与
+        // `-mini -nosidgen -reseal -noreboot` 两条）：选了「生成新 SID」就不带 -nosidgen。
+        std::string line = "\"" + program + "\"";
+        if (options.quiet)
+        {
+            line += " -quiet";
+        }
+        line += " -mini";
+        if (!options.createNewSid)
+        {
+            line += " -nosidgen";
+        }
+        line += " -reseal -noreboot";
+        return line;
+    }
+
     std::string line = "\"" + program + "\"";
 
     if (options.generalize)
@@ -412,6 +430,10 @@ Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedC
     if (effective.afterAction.empty())
     {
         effective.afterAction = "shutdown";
+    }
+    if (!effective.nt5 && win7::osVersion().queriedFromNt && win7::osVersion().major == 5)
+    {
+        effective.nt5 = true;
     }
 
     report.programExists = win7::probeFileNative(toWide(report.program)).exists;
@@ -764,7 +786,12 @@ run(const Report& report,
     // 避免「打印的命令」与「实际跑的命令」出现分叉。
     // 启动统一走 dism::runCommand：它处理了 32 位产物在 System32 上被 WOW64
     // 重定向到 SysWOW64 的坑（sysprep.exe 只在 System32 下）。
-    std::string line = buildCommandLine(options, program);
+    Options runOptions = options;
+    if (!runOptions.nt5 && win7::osVersion().queriedFromNt && win7::osVersion().major == 5)
+    {
+        runOptions.nt5 = true;
+    }
+    std::string line = buildCommandLine(runOptions, program);
     result.commandLine = line;
 
     // 单实例锁：审核模式常驻的 sysprep 界面不收掉，新起的进程会卡在模态框上不返回。

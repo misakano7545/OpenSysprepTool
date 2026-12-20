@@ -495,6 +495,55 @@ TEST_CASE("sysprep_files: 服务器判据照 SC 的两条 Pos（2003 / Server，
     CHECK_FALSE(sysprep_files::isServerProductName(""));
 }
 
+TEST_CASE("sysprep_files: 完整 Sysprep.inf 带 SC 模板的 UserData / GuiUnattended / Identification")
+{
+    sysprep_files::InfInfo info;
+    info.fullName = "Alice";
+    info.orgName = "Acme";
+    info.productKey = "12345-ABCDE-67890-FGHIJ-KLMNO";
+    info.computerName = "PC-001";
+    info.workgroup = "LAB";
+    info.autoLogon = true;
+    info.adminPassword = "pw";
+    info.autoLogonCount = 3;
+    info.timeZone = "China Standard Time";
+
+    const std::string inf = sysprep_files::buildSysprepInf({}, sysprep_files::LicenseInfo{}, info);
+    CHECK(inf.find("OemPreinstall=Yes") != std::string::npos);
+    CHECK(inf.find("UpdateInstalledDrivers=Yes") != std::string::npos);
+    CHECK(inf.find("OEMSkipRegional=1") != std::string::npos);
+    CHECK(inf.find("AdminPassword=\"pw\"") != std::string::npos);
+    CHECK(inf.find("AutoLogon=Yes") != std::string::npos);
+    CHECK(inf.find("AutoLogonCount=3") != std::string::npos);
+    CHECK(inf.find("EncryptedAdminPassword=NO") != std::string::npos);
+    CHECK(inf.find("TimeZone=China Standard Time") != std::string::npos);
+    CHECK(inf.find("[UserData]") != std::string::npos);
+    CHECK(inf.find("FullName=Alice") != std::string::npos);
+    CHECK(inf.find("OrgName=Acme") != std::string::npos);
+    CHECK(inf.find("ProductKey=12345-ABCDE-67890-FGHIJ-KLMNO") != std::string::npos);
+    CHECK(inf.find("ComputerName=PC-001") != std::string::npos);
+    CHECK(inf.find("[RegionalSettings]") != std::string::npos);
+    CHECK(inf.find("LanguageGroup=10") != std::string::npos);
+    CHECK(inf.find("[Networking]") != std::string::npos);
+    CHECK(inf.find("InstallDefaultComponents=Yes") != std::string::npos);
+    CHECK(inf.find("[Identification]") != std::string::npos);
+    CHECK(inf.find("JoinWorkgroup=LAB") != std::string::npos);
+    CHECK(inf.find("[LicenseFilePrintData]") == std::string::npos); // 客户端不写授权节
+
+    sysprep_files::InfInfo domain = info;
+    domain.domain = "corp.example";
+    domain.domainUser = "joinuser";
+    domain.domainPassword = "joinpw";
+    const std::string joined =
+        sysprep_files::buildSysprepInf({}, sysprep_files::LicenseInfo{true, true, 12}, domain);
+    CHECK(joined.find("JoinDomain=corp.example") != std::string::npos);
+    CHECK(joined.find("DomainAdmin=joinuser") != std::string::npos);
+    CHECK(joined.find("DomainAdminPassword=joinpw") != std::string::npos);
+    CHECK(joined.find("JoinWorkgroup=") == std::string::npos);
+    CHECK(joined.find("AutoMode=PerServer") != std::string::npos);
+    CHECK(joined.find("[LicenseFilePrintData]") < joined.find("[Sysprep]"));
+}
+
 // ---------------------------------------------------------------- 工序 9
 
 TEST_CASE("gates: 封装后核对 HAL —— ACPI 键在、设备树能数出问题码")

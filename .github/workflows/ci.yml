@@ -489,6 +489,24 @@ jobs:
             ForEach-Object { Write-Host "::notice::$($_.Line.Trim())" }
           exit 0
 
+      # 12 月重构补齐：SC 配置导入（设置段 + .sc 归档）与补丁安装（只跑 dry-run）。
+      - name: SC 配置导入与补丁安装验收
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = 'scimport-hotfix.log'
+          python tests\integration\verify_scimport_hotfix.py '.\build\bin\Release\ospt.exe' *>&1 |
+            Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $hits = Get-Content $log | Select-String -Pattern 'FAIL |Traceback|::error'
+            if ($hits) { $hits | ForEach-Object { Write-Host "::error::$($_.Line.Trim())" } }
+            else { Get-Content $log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
+            exit $code
+          }
+          exit 0
+
       # M10 增量：SC 优化表与一键修复。断言 27 条数据齐全、值未被改过，
       # 以及「一键修复只碰优化项、不顺手改 BCD」这条边界。
       - name: 系统优化与一键修复验收

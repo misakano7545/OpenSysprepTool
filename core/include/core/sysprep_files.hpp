@@ -40,6 +40,25 @@ struct LicenseInfo
 // SC 的判据：ProductName 里含 "2003" 或 "Server"。抽出来是为了能单测。
 bool isServerProductName(const std::string& productName);
 
+// SC 的 Sysprep.inf 模板（scpt/modules/sysprep_nt5.py + 0x8ae148 字符串表）里，
+// 除了 HAL 两行与服务器授权，还认这些用户数据/网络/自动登录字段。全空时按 SC 默认值输出。
+struct InfInfo
+{
+    std::string fullName;
+    std::string orgName;
+    std::string productKey;
+    std::string computerName = "*";
+    std::string workgroup = "WORKGROUP";
+    std::string domain;
+    std::string domainUser;
+    std::string domainPassword;
+    bool autoLogon = false;
+    std::string adminPassword;
+    int autoLogonCount = 1;
+    std::string timeZone;
+    int languageGroup = 10; // SC 模板默认 10（简体中文）
+};
+
 struct Options
 {
     std::string systemRoot;                       // 空 = 本机（GetSystemWindowsDirectoryW）
@@ -49,6 +68,7 @@ struct Options
     std::vector<std::string> infHalLines;         // 工序 3 给的 UpdateHAL / UpdateUPHAL 行
     // NT5 分支的 [LicenseFilePrintData]。applicable=false 时不写这一节。
     LicenseInfo license;
+    InfInfo inf; // NT5 分支的用户数据/自动登录/网络
 };
 
 struct Result
@@ -76,5 +96,9 @@ std::string buildSysprepInf(const std::vector<std::string>& halLines);
 
 // 同上，另带服务器授权模式。两套签名并存：老调用方（单测里核对基础节）不用改。
 std::string buildSysprepInf(const std::vector<std::string>& halLines, const LicenseInfo& license);
+
+// 完整版：再带 [UserData] / [RegionalSettings] / [Networking] / [Identification] 与自动登录。
+std::string
+buildSysprepInf(const std::vector<std::string>& halLines, const LicenseInfo& license, const InfInfo& info);
 
 } // namespace osp::sysprep_files

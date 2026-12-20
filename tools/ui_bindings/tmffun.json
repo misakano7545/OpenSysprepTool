@@ -1054,6 +1054,32 @@
           "role": "save"
         }
       }
+    },
+    "MlSkinTabSheet16": {
+      "note": "补丁安装：扫描 .msu / .cab / .exe → dism /online /add-package；装完提示重启",
+      "controls": {
+        "Lv_Hotfix": {
+          "kind": "list"
+        },
+        "Lab_Hotfixpath": {
+          "kind": "label",
+          "text": "补丁所在目录:"
+        },
+        "Ed_Hotfixpath": {
+          "kind": "edit",
+          "text": ""
+        },
+        "Btn_Hotfixpath": {
+          "kind": "button",
+          "text": "浏览(&B)",
+          "action": "hotfixBrowse"
+        },
+        "Btn_Hotfixinstall": {
+          "kind": "button",
+          "text": "安装(&R)",
+          "action": "hotfixInstall"
+        }
+      }
     }
   },
   "unimplemented": {
@@ -1063,7 +1089,6 @@
     "MlSkinTabSheet11": "选择网络：主窗体已能配置，这里的详细页待下一轮",
     "MlSkinTabSheet13": "登录：SC 这一页是「登录系统总裁装机联盟」+ VIP 特权（计费ID/生成授权文件/退出当前用户），属宪章 §7 禁止的联盟账户体系，整页不做",
     "MlSkinTabSheet14": "图片部署：这一页是 SC 图形化部署外壳的皮肤设置（进度条样式/字体颜色/取色/快捷键启动程序/已用时间/系统时间）。我们的部署端是命令行 + 结构化进度通道，没有那个外壳，做出来也是存了不生效的设置 —— 等真做图形化部署（宪章里 Direct2D 自绘后置）再来",
-    "MlSkinTabSheet16": "补丁安装：本工具不做补丁安装（MSI/MSU 安装与回滚是独立一块），此页留空",
     "TrueTrans": "TrueTrans 是 SC 的会员版部署模式，本工具不做",
     "MlSkinTabSheet17": "End：SC 的内部结束页，没有界面内容",
     "MlSkinTabSheet18": "空页（Caption 未本地化），不做"

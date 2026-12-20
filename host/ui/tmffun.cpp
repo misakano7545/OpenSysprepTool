@@ -14,6 +14,7 @@
 #include <commdlg.h>
 #include <shlobj.h>
 
+#include "core/hotfix.hpp"
 #include "core/md5.hpp"
 #include "core/oem.hpp"
 #include "popups.hpp"
@@ -1051,14 +1052,18 @@ HWND createControl(HWND parent, int baseX, int baseY, const ControlSpec& spec, c
     if (handle != nullptr && kind == "list")
     {
         // 防篡改清单三列：文件 / MD5 / 说明。SC 的列头是运行时加的，图纸里看不到，
-        // 这里按实际存的三样东西给列名。
-        const wchar_t* headers[] = {L"文件", L"MD5", L"说明"};
+        // 这里按实际存的三样东西给列名。补丁安装页的 Lv_Hotfix 用另一套列。
+        const bool hotfixList = std::string(spec.id) == "Lv_Hotfix";
+        const wchar_t* hotfixHeaders[] = {L"补丁", L"大小", L"状态"};
+        const wchar_t* tamperHeaders[] = {L"文件", L"MD5", L"说明"};
+        const wchar_t** headers = hotfixList ? hotfixHeaders : tamperHeaders;
         for (int i = 0; i < 3; ++i)
         {
             LVCOLUMNW column = {};
             column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
             column.pszText = const_cast<wchar_t*>(headers[i]);
-            column.cx = i == 0 ? 330 : (i == 1 ? 230 : 130);
+            column.cx =
+                hotfixList ? (i == 0 ? 400 : (i == 1 ? 140 : 170)) : (i == 0 ? 330 : (i == 1 ? 230 : 130));
             column.iSubItem = i;
             ::SendMessageW(
                 handle, LVM_INSERTCOLUMNW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&column)
@@ -1079,6 +1084,44 @@ HWND createControl(HWND parent, int baseX, int baseY, const ControlSpec& spec, c
         ::SetWindowPos(handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     return handle;
+}
+
+// 补丁安装页的清单：补丁路径 / 字节数 / 状态（Items_HotfixPath/Size/state）。
+void fillHotfixList(
+    HWND list,
+    const std::vector<osp::hotfix::Package>& packages,
+    const std::vector<std::string>& states = std::vector<std::string>()
+)
+{
+    if (list == nullptr)
+    {
+        return;
+    }
+    ::SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
+    for (std::size_t row = 0; row < packages.size(); ++row)
+    {
+        std::wstring path = toWide(packages[row].path.c_str());
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT;
+        item.iItem = static_cast<int>(row);
+        item.iSubItem = 0;
+        item.pszText = path.data();
+        ::SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
+
+        std::wstring size = std::to_wstring(packages[row].size);
+        LVITEMW sub = {};
+        sub.iItem = static_cast<int>(row);
+        sub.iSubItem = 1;
+        sub.mask = LVIF_TEXT;
+        sub.pszText = size.data();
+        ::SendMessageW(list, LVM_SETITEMW, 0, reinterpret_cast<LPARAM>(&sub));
+
+        const std::string stateText = row < states.size() ? states[row] : std::string("待安装");
+        std::wstring state = toWide(stateText.c_str());
+        sub.iSubItem = 2;
+        sub.pszText = state.data();
+        ::SendMessageW(list, LVM_SETITEMW, 0, reinterpret_cast<LPARAM>(&sub));
+    }
 }
 
 // 防篡改清单：把 cfg.deploy.tamperFiles 填进 ListView
@@ -1617,7 +1660,14 @@ void loadTabInto(DialogState& state, int tab)
         }
         else if (kind == "list")
         {
-            fillTamperList(handle, *state.cfg);
+            if (std::string(spec.id) == "Lv_Hotfix")
+            {
+                // 补丁目录不持久化到配置（SC 也不写进 Scset.ini），清单在浏览/安装时填
+            }
+            else
+            {
+                fillTamperList(handle, *state.cfg);
+            }
         }
         else if (kind == "edit" || kind == "number")
         {
@@ -2170,6 +2220,95 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
             {
                 setStatus(*state, "保存失败：" + error);
             }
+            return 0;
+        }
+        if (action == "hotfixBrowse")
+        {
+            HWND edit = findControl(*state, "Ed_Hotfixpath");
+            HWND list = findControl(*state, "Lv_Hotfix");
+            if (edit == nullptr || list == nullptr)
+            {
+                return 0;
+            }
+            browseFor(wnd, edit);
+            wchar_t buffer[MAX_PATH * 4] = {};
+            ::GetWindowTextW(edit, buffer, MAX_PATH * 4);
+            const std::string directory = narrow(buffer);
+            const osp::hotfix::ScanResult scanned = osp::hotfix::scanDirectory(directory);
+            if (!scanned.ok)
+            {
+                fillHotfixList(list, {});
+                setStatus(*state, scanned.error);
+                return 0;
+            }
+            fillHotfixList(list, scanned.packages);
+            setStatus(
+                *state, "找到 " + std::to_string(scanned.packages.size()) + " 个补丁（.msu / .cab / .exe）"
+            );
+            return 0;
+        }
+        if (action == "hotfixInstall")
+        {
+            HWND edit = findControl(*state, "Ed_Hotfixpath");
+            HWND list = findControl(*state, "Lv_Hotfix");
+            if (edit == nullptr || list == nullptr)
+            {
+                return 0;
+            }
+            wchar_t buffer[MAX_PATH * 4] = {};
+            ::GetWindowTextW(edit, buffer, MAX_PATH * 4);
+            const std::string directory = narrow(buffer);
+            if (directory.empty())
+            {
+                showMessageDialog(wnd, "先选择补丁所在目录", MessageKind::Info);
+                return 0;
+            }
+            const osp::hotfix::Plan plan = osp::hotfix::build(directory, std::string());
+            if (!plan.ok)
+            {
+                showMessageDialog(wnd, plan.error, MessageKind::Info);
+                return 0;
+            }
+            fillHotfixList(list, plan.packages);
+            if (plan.packages.empty())
+            {
+                showMessageDialog(wnd, "目录里没有 .msu / .cab / .exe 补丁", MessageKind::Info);
+                return 0;
+            }
+            ::UpdateWindow(list);
+            const osp::hotfix::RunResult result = osp::hotfix::install(plan);
+            std::vector<std::string> states(plan.packages.size(), "失败");
+            for (std::size_t i = 0; i < plan.packages.size(); ++i)
+            {
+                for (const std::string& line : result.log)
+                {
+                    if (line.rfind("成功  " + plan.packages[i].name, 0) == 0)
+                    {
+                        states[i] = "已安装";
+                        break;
+                    }
+                }
+            }
+            fillHotfixList(list, plan.packages, states);
+
+            std::string summaryText;
+            for (const std::string& line : result.log)
+            {
+                summaryText += line + "\r\n";
+            }
+            summaryText += "\r\n";
+            if (result.ok)
+            {
+                // SC 的 Installhotfixed 原文
+                summaryText += std::to_string(result.installed) + " 个补丁已安装完成,请重启计算机!";
+            }
+            else
+            {
+                summaryText += "安装失败（成功 " + std::to_string(result.installed) + "，失败 " +
+                    std::to_string(result.failed) + "）";
+            }
+            setStatus(*state, result.ok ? "补丁安装完成" : "补丁安装有失败项");
+            showMessageDialog(wnd, summaryText, MessageKind::Info);
             return 0;
         }
         if (action == "browseFile")

@@ -55,12 +55,19 @@ add_library(osp_core STATIC
   oem/oem.cpp
   # M10 新增：SC 自带的系统优化表（27 条原始数据）
   tweaks/tweaks.cpp
+  # SC 配置导入：Scset.ini 设置段 + .sc 归档（ZipCrypto + raw DEFLATE）
+  scimport/scimport.cpp
+  # 补丁安装：扫描 .msu/.cab/.exe 并规划 DISM /add-package
+  hotfix/hotfix.cpp
   # M10 新增：MD5（SC 的文件防篡改校验用的就是 MD5）
   crypto/md5.cpp
   # M10 新增：宽带（PPPoE）静默创建
   netcfg/pppoe.cpp
   # pugixml 以源码形式编入（MIT，见 third_party/LICENSES.md）
   ${CMAKE_SOURCE_DIR}/third_party/pugixml/pugixml.cpp
+  # miniz 以源码形式编入（MIT）：只用到 raw inflate 与 crc32，.sc 归档解压
+  ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz_tinfl.c
+  ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c
 )
 add_library(osp::core ALIAS osp_core)
 
@@ -69,7 +76,10 @@ target_include_directories(osp_core PUBLIC include)
 target_include_directories(osp_core PRIVATE
   ${CMAKE_SOURCE_DIR}/third_party
   ${CMAKE_SOURCE_DIR}/third_party/pugixml
+  ${CMAKE_SOURCE_DIR}/third_party/miniz
 )
+# miniz 只用到解压与 crc32，不编译压缩部分（省掉 miniz_tdef.c）
+target_compile_definitions(osp_core PRIVATE MINIZ_NO_DEFLATE_APIS)
 target_compile_features(osp_core PUBLIC cxx_std_20)
 
 # 杀软状态走 WMI（root\SecurityCenter2），需要 COM 与 WMI 的运行库

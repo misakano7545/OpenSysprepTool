@@ -6,6 +6,7 @@
 #include "core/drvpack.hpp"
 #include "core/gates.hpp"
 #include "core/stepprobe.hpp"
+#include "core/sysinfo.hpp"
 #include "core/sysprep_files.hpp"
 #include "core/unattend.hpp"
 #include "core/win7.hpp"
@@ -562,6 +563,7 @@ Report plan(const Options& options)
     // 这里不用 sysprep::plan()：那个函数在 checks 为空时会现场再 collect 一次体检，
     // 编排器已经把体检结果拿在手里了，再采集一遍既慢又会让单测结果依赖跑测试的机器。
     sysprep::Options sp;
+    sp.createNewSid = options.cfg.sysprep.generateNewSid;
     sp.unattendPath = report.unattendPath;
     sp.afterAction = defaultAfterAction(options);
     sp.oobe = options.oobe;
@@ -996,6 +998,25 @@ Report run(const Options& options, const ProgressFn& onStage)
             if (files.nt5)
             {
                 files.infHalLines = gates::sysprepInfHalLines();
+                const config::Config& cfg = options.cfg;
+                files.inf.fullName = cfg.systemInfo.registeredName;
+                files.inf.orgName = cfg.systemInfo.registeredOrg;
+                files.inf.productKey = cfg.systemInfo.serialNumber;
+                std::string computerName;
+                std::string nameError;
+                if (unattend::resolveComputerName(cfg.systemInfo, computerName, nameError))
+                {
+                    files.inf.computerName = computerName;
+                }
+                files.inf.workgroup = cfg.sysprep.workgroup.empty() ? "WORKGROUP" : cfg.sysprep.workgroup;
+                files.inf.domain = cfg.sysprep.domain;
+                files.inf.domainUser = cfg.sysprep.domainUser;
+                files.inf.domainPassword = cfg.sysprep.domainPassword;
+                files.inf.autoLogon = cfg.sysprep.autoLogon;
+                files.inf.adminPassword = cfg.sysprep.autoLogonPassword;
+                files.inf.autoLogonCount = cfg.sysprep.autoLogonCount > 0 ? cfg.sysprep.autoLogonCount : 1;
+                files.inf.timeZone =
+                    cfg.systemInfo.timeZone.empty() ? sysinfo::localTimeZoneId() : cfg.systemInfo.timeZone;
             }
             // 服务器授权模式：[LicenseFilePrintData] 只对服务器系统的 sysprep 有意义
             // （SC 用 ProductName 里有没有 2003/Server 来判断）。
@@ -1440,6 +1461,7 @@ Report run(const Options& options, const ProgressFn& onStage)
             }
 
             sysprep::Options sp;
+            sp.createNewSid = options.cfg.sysprep.generateNewSid;
             sp.unattendPath = report.unattendPath;
             sp.afterAction = defaultAfterAction(options);
             sp.oobe = options.oobe;

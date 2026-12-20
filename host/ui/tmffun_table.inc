@@ -316,6 +316,15 @@ const ControlSpec kControlsSheet15[] = {
 };
 const int kControlCountSheet15 = static_cast<int>(sizeof(kControlsSheet15) / sizeof(kControlsSheet15[0]));
 
+const ControlSpec kControlsSheet16[] = {
+    {"Lv_Hotfix", "list", "", 3, 3, 734, 282, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Lab_Hotfixpath", "label", "补丁所在目录:", 3, 318, 86, 18, "", "", "", "", "", nullptr, 0, nullptr},
+    {"Btn_Hotfixinstall", "button", "安装(&R)", 643, 313, 89, 27, "", "", "", "hotfixInstall", "", nullptr, 0, nullptr},
+    {"Btn_Hotfixpath", "button", "浏览(&B)", 548, 313, 89, 27, "", "", "", "hotfixBrowse", "", nullptr, 0, nullptr},
+    {"Ed_Hotfixpath", "edit", "", 95, 314, 447, 26, "", "", "", "", "", nullptr, 0, nullptr},
+};
+const int kControlCountSheet16 = static_cast<int>(sizeof(kControlsSheet16) / sizeof(kControlsSheet16[0]));
+
 const TabSpec kTabSheet1 = {
     "MlSkinTabSheet1",
     "模块1设置",
@@ -447,9 +456,9 @@ const TabSpec kTabSheet15 = {
 const TabSpec kTabSheet16 = {
     "MlSkinTabSheet16",
     "补丁安装",
-    "补丁安装：本工具不做补丁安装（MSI/MSU 安装与回滚是独立一块），此页留空",
-    nullptr,
-    0,
+    "补丁安装：扫描 .msu / .cab / .exe → dism /online /add-package；装完提示重启",
+    kControlsSheet16,
+    kControlCountSheet16,
 };
 
 const TabSpec kTabSheet17 = {

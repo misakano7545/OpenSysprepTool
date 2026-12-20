@@ -110,6 +110,80 @@ bool isUncPath(const std::string& path)
     return path.size() >= 2 && path[0] == '\\' && path[1] == '\\';
 }
 
+// SC 的 Tasklist 行里命令可以是裸可执行名（如 `cmd /c devmgmt.msc`）。
+// Run 类型允许它按 PATH 查找；其它类型（删文件/导注册表）仍要求完整路径。
+bool isBareCommandName(const std::string& path)
+{
+    if (path.empty())
+    {
+        return false;
+    }
+    for (char ch : path)
+    {
+        if (ch == '\\' || ch == '/' || ch == ':' || ch == '%' ||
+            std::isspace(static_cast<unsigned char>(ch)) != 0)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool startsWithIgnoreCaseText(const std::string& text, const char* prefix)
+{
+    const std::size_t length = std::char_traits<char>::length(prefix);
+    if (text.size() < length)
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < length; ++i)
+    {
+        if (std::tolower(static_cast<unsigned char>(text[i])) !=
+            std::tolower(static_cast<unsigned char>(prefix[i])))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// SC 的动态盘符命令：%SCU%（可移动介质，Z→C）、%SCCD%（光驱）、%SCALL%（任意盘，C→Z）。
+// 与它自己的路径类型一一对应：usbDrive / cdRom / allDrives。
+bool splitDynamicDriveCommand(
+    const std::string& target, std::string& searchScope, std::string& relative, bool& matched
+)
+{
+    struct Token
+    {
+        const char* prefix;
+        const char* scope;
+    };
+    static const Token kTokens[] = {
+        {"%SCU%", "usbDrive"},
+        {"%SCCD%", "cdRom"},
+        {"%SCALL%", "allDrives"},
+    };
+    matched = false;
+    for (const Token& token : kTokens)
+    {
+        if (!startsWithIgnoreCaseText(target, token.prefix))
+        {
+            continue;
+        }
+        searchScope = token.scope;
+        const std::size_t length = std::char_traits<char>::length(token.prefix);
+        std::size_t pos = length;
+        while (pos < target.size() && (target[pos] == '\\' || target[pos] == '/'))
+        {
+            ++pos;
+        }
+        relative = target.substr(pos);
+        matched = true;
+        return true;
+    }
+    return false;
+}
+
 // 去掉盘符与前导分隔符，得到相对部分
 std::string stripDrive(const std::string& path)
 {
@@ -796,10 +870,21 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
         WaitStrategy waitStrategy{};
         PathKind pathKind{};
 
+        // SC 配置里的 %SCU% / %SCCD% / %SCALL% 是动态盘符命令；扫描任务时先按它们
+        // 归到对应的路径类型，再做字典/驱动器表解析。
+        std::string searchScope = task.searchScope;
+        std::string taskTarget = task.target;
+        bool dynamicMatched = false;
+        std::string dynamicRelative;
+        if (splitDynamicDriveCommand(task.target, searchScope, dynamicRelative, dynamicMatched))
+        {
+            taskTarget = dynamicRelative;
+        }
+
         if (!parsePhase(task.phase, phase, plan.error) || !parseTaskType(task.type, type, plan.error) ||
             !parseWindowStyle(task.windowStyle, windowStyle, plan.error) ||
             !parseWaitStrategy(task.waitMode, waitStrategy, plan.error) ||
-            !parsePathKind(task.searchScope, pathKind, plan.error))
+            !parsePathKind(searchScope, pathKind, plan.error))
         {
             return plan;
         }
@@ -834,18 +919,21 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
         std::vector<std::pair<std::string, std::string>> resolved; // <路径, 命中盘符>
         if (pathKind == PathKind::SystemPath)
         {
-            if (!hasDrivePrefix(task.target) && !hasEnvPrefix(task.target) && !isUncPath(task.target))
+            const bool absolute =
+                hasDrivePrefix(taskTarget) || hasEnvPrefix(taskTarget) || isUncPath(taskTarget);
+            const bool bareCommand = type == TaskType::Run && isBareCommandName(taskTarget);
+            if (!absolute && !bareCommand)
             {
                 plan.error =
                     "路径类型 systemPath 需要绝对路径（或 %VAR% 形式），当前为 \"" + task.target + "\"";
                 return plan;
             }
-            resolved.emplace_back(task.target, std::string{});
+            resolved.emplace_back(taskTarget, std::string{});
         }
         else
         {
-            const std::string relative = stripDrive(task.target);
-            if (relative.empty())
+            const std::string relative = stripDrive(taskTarget);
+            if (relative.empty() && !dynamicMatched)
             {
                 plan.error = "路径类型 " + std::string(pathKindId(pathKind)) +
                     " 需要相对路径（盘符会被替换），当前为 \"" + task.target + "\"";

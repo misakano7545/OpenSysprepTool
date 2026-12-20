@@ -74,6 +74,8 @@ ospt --selftest                                        配置 JSON 往返自检
 ospt --checkup [--json <path>] [--no-elevate]           系统体检（默认自动提权）
 ospt --oem-detect [--skin <品牌目录>] [--lang CHS|EN] [--json <path>]   OEM 识别
 ospt --import-oem <nt6.ini> [--into <cfg.json>] [--out <path>]        导入 SC 的 OEM 档案
+ospt --import-sc <Scset.ini|Scdata.sc> [--out <cfg.json>] [--print]   导入 SC 配置（设置段 / .sc 归档）
+ospt --hotfix <目录> [--image <挂载点>] [--dry-run|--execute] [--restart]   补丁安装（DISM /add-package）
 ospt --repair [--dry-run|--execute] [--journal <json>]  一键修复（SC 的一键修复）
 ospt --gen-unattend <cfg.json> --out <unattend.xml>     生成应答文件
 ospt --gen-runplan <plan.json> --out <run/> [--drives <drives.json>]   生成运行计划

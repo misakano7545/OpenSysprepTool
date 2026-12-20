@@ -7,6 +7,37 @@
 
 ### Added
 
+- **SC 配置导入（设置段 + `.sc` 归档）**：`ospt --import-sc <Scset.ini|Scdata.sc> [--out cfg.json]`
+  - 新增 `core/scimport`：按 12 月重构源码（`D:\dev\scpt\reconstructed`）的键表把
+    `[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` /
+    `TamperingList` / `Locktaskbarlist` 映射到 `osp::config::Config`；GBK/UTF-8 自动解码；
+    Delphi 颜色 `$00BBGGRR`/`clWhite` → `#RRGGBB`；`PcnameType` 0/1/2 → random/prefixRandom/fixed。
+  - `.sc` 是 Abbrevia `TAbZipper` 带口令 PKZIP（ZipCrypto，口令常量取自 RVA 0x54403c）：
+    自己实现 ZipCrypto 解密与中央目录解析，raw DEFLATE 用新引入的 miniz 3.0.2（MIT，
+    已登记 `third_party/LICENSES.md`，只编译 `miniz.c` + `miniz_tinfl.c`，关闭压缩部分）。
+  - `[VKPBIZBE]`、`Driveinstall`/`Mboxinstall`、`TrueTrans.exe` 属红线/私有负载，导入时丢弃并告警。
+- **补丁安装**：`ospt --hotfix <目录> [--image <挂载点>] [--dry-run|--execute] [--restart]`
+  - 新增 `core/hotfix`：扫描目录顶层 `.msu`/`.cab`/`.exe`（按名排序），拼
+    `dism /online /add-package /packagepath:"…"` 或 `dism /image:"…" /add-package /packagepath:"…"`；
+    退出码 0/3010/1641 记为成功，执行后按 SC 文案提示重启（`--restart` 走 `shutdown /r /t 0`）。
+  - 默认 dry-run 只打印命令行；`--execute` 自动提权。高级设置「补丁安装」页签接上清单（补丁/大小/状态）、
+    浏览目录与「安装(&R)」按钮。
+- **任务动态盘符命令 `%SCU%` / `%SCCD%` / `%SCALL%`**：导入时映射成 `usbDrive` / `cdRom` /
+  `allDrives`；`runplan` 也直接识别这三种前缀并按驱动器表展开；`systemPath` 下 Run 类型允许
+  裸可执行名（如 `cmd /c …`）按 PATH 查找。
+- **垃圾清理落点补齐**：`sysprep.cleanTemp`（`Cb_Cleanjunkfiles`）除 Temp 外再清 Recent、
+  Office Recent、用户/ProgramData WER、INetCache、终端服务缓存与 NT5 Temporary Internet Files
+  （来自 `scpt/modules/cleanup.py` 的字符串表路径）。
+- **NT5 `Sysprep.inf` 与命令行补齐**：`buildSysprepInf` 增加 `[UserData]` / `[RegionalSettings]` /
+  `[Networking]` / `[Identification]` / 自动登录/时区字段（工序 5 从配置填值）；NT5 上 sysprep
+  改用 SC 模板 `-quiet -mini [-nosidgen] -reseal -noreboot`。
+
+### Changed
+
+- `ospt --help` / `README.md` 命令行表补 `--import-sc` 与 `--hotfix`；`docs/SC功能对照.md`
+  新增 §八 记录 12 月重构源码核对结果与剩余缺口；新增验收脚本
+  `tests/integration/verify_scimport_hotfix.py` 并接入 CI。
+
 - **部署模块的「量帧 → 出规格 → 验收」流水线**（把人工看图变成可重复的三段）：
 
   - `tools/sc_frame_measure.py`：输入任意分辨率的 SC 部署帧，输出规格 JSON ——

@@ -194,7 +194,7 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 
 | 项 | SC 键名 | 状态 |
 |---|---|---|
-| 封装方式：传统 / 防流氓 / 大客户高级 | `Rb_Sysprep_Type1..3` | ✅ 传统、✅ 防流氓、⬜ 大客户高级 |
+| 封装方式：传统 / 防流氓 / 大客户高级 | `Rb_Sysprep_Type1..3` | ✅ 传统、✅ 防流氓、⬜ 大客户高级（依赖 SC 的 Vip 授权写入器/ScKey.ks，无独立功能证据，见 §八） |
 | 生成新 SID | `Cb_Createnewsid` | ✅ |
 | **卸载本机设备驱动** | `Cb_Uninstalldriver` | ✅（解析 `INF\oem*.inf` 找第三方包 → `pnputil /delete-driver`；存储类强制跳过，删了会 0x7B） |
 | 加载 SRS 磁盘控制器驱动 | `Cb_LoadSrsDrv` | ✅ |
@@ -223,9 +223,9 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 
 | 项 | SC 键名 | 状态 |
 |---|---|---|
-| 导入配置文件（`.sc` / `.ini`） | `PM_Loadcon` | ✅ `.ini` 的 OEM 段；⬜ 设置段 |
+| 导入配置文件（`.sc` / `.ini`） | `PM_Loadcon` | ✅ `.ini` 的 OEM 段 + **设置段**（`--import-sc`）；✅ **`.sc` 归档**（ZipCrypto + DEFLATE，见 §八） |
 | 导出配置文件（`.sc` / `.ini`） | `PM_Saveconsc` / `PM_Saveconini` | ⬜（宪章只承诺导入） |
-| 补丁安装 | `Pm_hotfix` | ⬜ |
+| 补丁安装 | `Pm_hotfix` | ✅ 核心 + `ospt --hotfix`（扫描 .msu/.cab/.exe → DISM /add-package）与高级设置页（清单/浏览/安装），见 §八 |
 | 检查新版本 / 错误报告 / 论坛 / 官网 / 关于 | `PM_Cver` / `PM_Bug` / `PM_Bbs` / `PM_Url` / `PM_About` | ⛔ 非封装功能，宪章 §8 明确排除 |
 | 登录装机联盟 / 特权 / 生成授权文件 | `Lab_UnLogin` … `Btn_Accredit` | ⛔ 联盟分成，宪章 §7 |
 | 防止文件删除 / 防止注册表删除（`Page_Nodelfile` / `Page_Nodelreg`） | 需要内核驱动常驻 | ⛔ 宪章 §7 明令禁止内核驱动防删除 |
@@ -242,3 +242,22 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | 隐私痕迹清理（地址栏/运行/最近文档/托盘） | `optimization.clearPrivacyTraces` | SC 的清理只有「垃圾文件」与「DLLcache」，没有痕迹清理 |
 | Windows 更新缓存清理 | `optimization.clearUpdateCache` | 同上，SC 无 |
 | 封装前清理 6 类（进程/卷影/事件日志/回收站/组件库/unattend 残留） | `core/prepare` 的 `clean*` | SC 只有 `Cb_Cleanjunkfiles` 与 `Cb_Dllcache` 两项 |
+
+---
+
+## 八、2026-12 重构源码（`D:\dev\scpt`）核对后的补齐
+
+依据是 12 月那一轮 REA/Ghidra 重构工程 `D:\dev\scpt\reconstructed\`（只读参考、独立实现）。
+本次补齐与仍然缺的内容逐条记在这里：
+
+| 项 | SC 证据 | 我们落地 |
+|---|---|---|
+| **SC 配置 `.ini` 设置段导入** | `scpt/config/model.py`、`keys.py`（`[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` / `TamperingList` / `Locktaskbarlist`） | `core/scimport` + `ospt --import-sc <Scset.ini> --out cfg.json`。含 Delphi 颜色 `$00BBGGRR`/`clWhite` → `#RRGGBB`、PcnameType 0/1/2、字节任务行 9 列映射、动态盘符命令、红线项丢弃并告警 |
+| **`.sc` 配置归档导入** | `scpt/config/archive.py`：Abbrevia `TAbZipper` 带口令 PKZIP（ZipCrypto），口令 RVA `0x54403c` | `core/scimport` 的 ZipCrypto 解密 + 中央目录解析 + miniz raw DEFLATE；`--import-sc Scdata.sc`。只读不写（宪章不做导出） |
+| **补丁安装** | `scpt/modules/hotfix.py`：扫描 `.msu`/`.cab`/`.exe`；`dism /online /add-package /packagepath:"…"` 与 `dism /image:"…" /add-package /packagepath:"…"`；重启片段 `shutdown /r /t 0` / `pecmd.exe shut r`；`[HotFix.Install]` 日志 | `core/hotfix` + `ospt --hotfix <目录> [--image] [--dry-run\|--execute] [--restart]`；退出码 0/3010/1641 记为成功（后两者标需要重启）。高级设置「补丁安装」页接上清单（补丁/大小/状态）、浏览目录与「安装(&R)」 |
+| **任务动态盘符命令 `%SCU%` / `%SCCD%` / `%SCALL%`** | `scpt/core/win_dynamic.py`：SCU=可移动介质 Z→C 找参数、SCCD=光驱（`GetDriveTypeW==5`）、SCALL=C→Z 找参数 | 导入时映射成 `searchScope = usbDrive / cdRom / allDrives`；`runplan` 也直接识别这三种前缀（会按驱动器表展开）。裸可执行名（如 `cmd /c …`）允许按 PATH 查找 |
+| **NT5 `Sysprep.inf` 模板** | `scpt/modules/sysprep_nt5.py` + `0x8ae148`：`[GuiUnattended]` 的 `OEMSkipRegional/AdminPassword/AutoLogonCount/EncryptedAdminPassword/TimeZone`、`[UserData]`、`[RegionalSettings] LanguageGroup`、`[Networking]`、`[Identification]`、`[Unattended] OemPreinstall/UpdateInstalledDrivers` | `sysprep_files::buildSysprepInf(hal, license, info)` 补齐全部节；工序 5 从配置填值（计算机名走 `unattend::resolveComputerName`，时区缺省取本机） |
+| **NT5 sysprep 命令行** | `scpt/modules/sysprep_nt5.py`：`sysprep.exe -quiet -mini -nosidgen -reseal -noreboot`（有 SID 则省 `-nosidgen`） | `sysprep::Options.nt5 / createNewSid`；本机为 NT5 时自动切到该模板 |
+| **垃圾清理落点** | `scpt/modules/cleanup.py`：Recent（含 Custom/AutomaticDestinations）、Office Recent、WER（用户 + ProgramData）、INetCache、NT5 Temporary Internet Files、Terminal Server Cache `*.bmc` | `prepare` 在 `sysprep.cleanTemp`（`Cb_Cleanjunkfiles`）下补对应 `DeleteTree` 动作；NT5 路径只在 `osMajor<6` 生成 |
+| **仍不做（有原因）** | `[VKPBIZBE]`、`Driveinstall`/`Mboxinstall`、`TrueTrans.exe` | 导入时丢弃并告警；宪章 §7 红线 / 已删除的会员版钩子 |
+| **仍缺** | 大客户高级（Vip 写入器依赖 ScKey.ks 授权）、NT5 NTLDR 接管、语言包/皮肤铺设、SC 在线校时 | 无独立功能证据或属 SC 私有负载/服务；保留现状，不伪装已实现 |

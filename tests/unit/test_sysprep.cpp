@@ -726,3 +726,29 @@ TEST_CASE("sysprep: 遗留 tag 删不掉时拒绝执行，不给假成功")
     CHECK_FALSE(outcome.ok);
     CHECK(outcome.error.find("拒绝执行") != std::string::npos);
 }
+
+TEST_CASE("sysprep: NT5 命令行按 SC 模板（-quiet -mini [-nosidgen] -reseal -noreboot）")
+{
+    sysprep::Options options;
+    options.nt5 = true;
+    options.createNewSid = true;
+
+    const std::string withSid =
+        sysprep::buildCommandLine(options, "C:\\Windows\\System32\\Sysprep\\sysprep.exe");
+    CHECK(withSid == "\"C:\\Windows\\System32\\Sysprep\\sysprep.exe\" -quiet -mini -reseal -noreboot");
+
+    options.createNewSid = false;
+    const std::string withoutSid =
+        sysprep::buildCommandLine(options, "C:\\Windows\\System32\\Sysprep\\sysprep.exe");
+    CHECK(
+        withoutSid ==
+        "\"C:\\Windows\\System32\\Sysprep\\sysprep.exe\" -quiet -mini -nosidgen -reseal -noreboot"
+    );
+
+    // NT6 仍走 /generalize /oobe /quit
+    sysprep::Options nt6;
+    const std::string normal = sysprep::buildCommandLine(nt6, "C:\\Windows\\System32\\Sysprep\\sysprep.exe");
+    CHECK(normal.find(" /generalize") != std::string::npos);
+    CHECK(normal.find(" /oobe") != std::string::npos);
+    CHECK(normal.find(" /quit") != std::string::npos);
+}
