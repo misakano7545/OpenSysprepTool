@@ -1038,8 +1038,12 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
         ::FillRect(dc, &box, background);
         ::DeleteObject(background);
     }
-    else
+    else if (state.role != PaintRole::GroupBox)
     {
+        // 分组框整块矩形盖住组里的所有控件（兄弟窗口之间互不裁剪），铺底色会把
+        // 已经画好的子控件刷白：Win7 真屏上下拉框（ComboBox）首屏整只是空白的
+        // 就是这个原因（RedrawWindow 下拉框才「冒出来」）。分组框只画标题和分隔线，
+        // 底色由面板自己铺，本就不需要再填。
         fillPageBackground(dc, box, windowYOf(hwnd));
     }
 

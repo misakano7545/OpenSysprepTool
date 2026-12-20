@@ -906,8 +906,30 @@ public:
 
     // 只读文字（Static）默认用父窗口画刷填底，在分组框里会留下一条条灰底块，
     // 看上去就是「文字后面有灰条」。设成透明背景，直接画在父背景上。
-    LRESULT OnCtlColorStatic(UINT, WPARAM wParam, LPARAM, BOOL&)
+    LRESULT OnCtlColorStatic(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
     {
+        // 禁用/只读的 EDIT（含只读 Memo）也发 WM_CTLCOLORSTATIC，不能给空画刷：
+        // 实测（Win7 真屏与 Win11 --ui-shot 都能复现）拿空画刷的禁用编辑框会把
+        // 上一条 cue banner 的文字画进自己框里（「同时连接数」显示成「用户密码:」）。
+        // 给实色页面底色 + 禁用灰字即可。
+        if (lParam != 0)
+        {
+            wchar_t cls[32] = {};
+            ::GetClassNameW(reinterpret_cast<HWND>(lParam), cls, 32);
+            if (std::wstring(cls) == L"Edit")
+            {
+                HDC editDc = reinterpret_cast<HDC>(wParam);
+                static HBRUSH pageBrush = ::CreateSolidBrush(skin::palette().pageBg);
+                ::SetBkMode(editDc, OPAQUE);
+                ::SetBkColor(editDc, skin::palette().pageBg);
+                ::SetTextColor(
+                    editDc,
+                    ::IsWindowEnabled(reinterpret_cast<HWND>(lParam)) != 0 ? skin::palette().text
+                                                                           : ::GetSysColor(COLOR_GRAYTEXT)
+                );
+                return reinterpret_cast<LRESULT>(pageBrush);
+            }
+        }
         HDC dc = reinterpret_cast<HDC>(wParam);
         ::SetBkMode(dc, TRANSPARENT);
         ::SetTextColor(dc, ::GetSysColor(COLOR_WINDOWTEXT));
