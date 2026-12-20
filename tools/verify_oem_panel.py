@@ -157,6 +157,11 @@ def main():
         # ---------------------------------------------------------------- 清除（界面动作）
         print("== 清除OEM 由界面冒烟覆盖（真点按钮 + 看控件文字）")
         code, out = run([ospt, "--ui-smoke-test"])
+        # 逐条 FAIL 单独成行打印：check 的 detail 里塞 out[-300:] 带换行，CI 的
+        # ::error:: 只吃到第一行，定位不到是哪条冒烟检查挂了。
+        for line in out.splitlines():
+            if line.strip().startswith("FAIL"):
+                print("  SMOKE " + line.strip())
         check("冒烟通过", "RESULT: SMOKE-OK" in out, out[-300:])
         check("冒烟里没有失败项", "失败 0 项" in out, out[-300:])
 

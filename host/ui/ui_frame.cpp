@@ -5064,8 +5064,12 @@ SmokeResult runSmokeTest(bool visible)
                 "读回来的配置与存出去前逐字一致",
                 std::to_string(savedJson.size()) + " 字节"
             );
+            // 两次 pagesFromConfig(cfg) 会各自重采一次体检，磁盘/页面文件用量在两个采样之间
+            // 漂 0.01GB 就又不一样了（CI x64 runner 偶发红）。两边共用同一份报告。
+            const osp::sysinfo::CheckupReport report = osp::sysinfo::collect();
             context.record(
-                toJson(pagesFromConfig(reloaded)) == toJson(pagesFromConfig(context.frame.cfg)),
+                toJson(pagesFromConfig(reloaded, report)) ==
+                    toJson(pagesFromConfig(context.frame.cfg, report)),
                 "用文件里的配置重建页面与当前页面一致"
             );
         }
