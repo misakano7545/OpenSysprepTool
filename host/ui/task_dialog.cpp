@@ -1,5 +1,7 @@
 #include "task_dialog.hpp"
 
+#include "skin.hpp"
+
 #include <string>
 #include <vector>
 
@@ -153,6 +155,12 @@ struct DialogState
     HWND status = nullptr;
     HWND phaseButtons[5] = {};
 };
+
+BOOL CALLBACK setChildFont(HWND child, LPARAM font)
+{
+    ::SendMessageW(child, WM_SETFONT, static_cast<WPARAM>(font), TRUE);
+    return TRUE;
+}
 
 HWND makeLabel(HWND parent, const wchar_t* text, int x, int y, int width, int height)
 {
@@ -364,6 +372,9 @@ LRESULT CALLBACK taskDialogProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lP
         ::SetWindowTextW(state->waitTime, toWide(std::to_string(state->draft.waitSeconds)).c_str());
         ::SetWindowTextW(state->runPathEdit, toWide(state->draft.target).c_str());
         ::SetWindowTextW(state->cmdLine, toWide(state->draft.arguments).c_str());
+        // Win10 的默认 GUI 字体是微软雅黑 9pt，比宋体宽：61px 的标签框装不下「任务类型:」，
+        // 第四个字折到第二行被裁掉（Win10 真屏实测）。套壳体的宋体 9pt，与主窗一致。
+        ::EnumChildWindows(wnd, setChildFont, reinterpret_cast<LPARAM>(skin::uiFont()));
         ::SetFocus(state->runPathEdit);
         return 0;
     }
