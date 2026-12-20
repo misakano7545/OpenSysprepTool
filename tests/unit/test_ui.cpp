@@ -1034,3 +1034,15 @@ TEST_CASE("完成页：失败文案带上原因与排查建议")
     CHECK(fieldOf(*done, "Lab_CompleteErr") != nullptr);
     CHECK(fieldOf(*done, "PIC_Error") != nullptr);
 }
+
+// 部署页顶部标题开关：DFM 的 Caption 是 18 个字，框宽 243px（文字区 222px）正好放下；
+// 早先手抄多出「文字」两字，同宽下就被省略成「...自定义内…」。
+TEST_CASE("部署页顶部标题开关的 Caption 与 DFM 逐字一致")
+{
+    const std::vector<osp::ui::Page> pages = osp::ui::pagesFromConfig(osp::config::Config{});
+    const osp::ui::Page* deploy = osp::ui::findPage(pages, "deploy");
+    REQUIRE(deploy != nullptr);
+    const osp::ui::Field* field = fieldOf(*deploy, "Cb_DeployTitle");
+    REQUIRE(field != nullptr);
+    CHECK(field->label == "开启部署顶部标题展示，自定义内容：");
+}

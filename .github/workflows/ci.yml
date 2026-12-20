@@ -308,6 +308,24 @@ jobs:
           if ($failed) { exit 1 }
           exit 0
 
+      # 运行页 / 完成页的渲染像素回归：--ui-shot 现场抓图后读像素断言。
+      # 这两页没有分组框、也不在坐标表里，只靠冒烟核模型坐标挡不住「控件没画出来」。
+      - name: 运行页/完成页像素回归
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = 'ui-pixels.log'
+          python tests\integration\verify_ui_pixels.py '.\build\bin\Release\ospt.exe' *>&1 |
+            Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content $log | Select-String -Pattern 'FAIL|RESULT|Traceback' |
+              ForEach-Object { Write-Host "::error::$($_.Line.Trim())" }
+            exit $code
+          }
+          exit 0
+
       - name: 管理员权限闸门
         shell: pwsh
         run: |

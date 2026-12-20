@@ -1359,7 +1359,7 @@ Page deployPage(const config::Config& cfg)
     ));
     set.fields.push_back(makeCheck(
         "Cb_DeployTitle",
-        "开启部署顶部文字标题展示，自定义内容：",
+        "开启部署顶部标题展示，自定义内容：",
         cfg.deploy.titleEnabled,
         "deploy.titleEnabled",
         "图纸 Caption 逐字；勾上才把 Ed_DeployTitle 的内容画到部署画面顶部"

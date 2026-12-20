@@ -5715,7 +5715,9 @@ int runApplication(const std::string& initialConfigPath)
     }
     else
     {
-        frame.setStatus("就绪：文件菜单可打开 / 另存为配置（cfg.json）");
+        // 初始提示要能在页脚 482px 的版本行里放下（宋体 9pt 实测 456px）；
+        // 原句多出「文件菜单」四字就溢出到省略号了。
+        frame.setStatus("就绪：可打开 / 另存为配置（cfg.json）");
     }
 
     // 常驻消息循环：等到窗口关闭（WM_QUIT）才返回
