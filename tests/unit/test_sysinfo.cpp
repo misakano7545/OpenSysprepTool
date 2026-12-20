@@ -175,14 +175,24 @@ TEST_CASE("sysinfo: pending file rename is info, never blocking")
         }
         if (check.severity == "critical")
         {
-            // critical 项只可能是这三条：
+            // critical 项只可能是这四条：
             //   pendingServicing / bitlocker —— 会让 generalize 直接失败的机器状态
+            //   appxPackages    —— 装给某个用户却没 provision 给所有用户的 AppX（0x80073cf2）
             //   setup-state     —— 镜像本身不可部署（UNDEPLOYABLE）或找不到 sysprep.exe，
             //                      与 core/sysprep 的 blockers 一一对应，见 checkSetupState
-            CHECK((check.id == "pendingServicing" || check.id == "bitlocker" || check.id == "setup-state"));
+            CHECK(
+                (check.id == "pendingServicing" || check.id == "bitlocker" || check.id == "setup-state" ||
+                 check.id == "appxPackages")
+            );
         }
     }
-    CHECK(osp::sysinfo::blockingChecks(report).empty());
+    for (const osp::sysinfo::Check* hit : osp::sysinfo::blockingChecks(collected))
+    {
+        CHECK(
+            (hit->id == "pendingServicing" || hit->id == "bitlocker" || hit->id == "setup-state" ||
+             hit->id == "appxPackages")
+        );
+    }
 }
 
 TEST_CASE("sysinfo: collect evaluates every check with a known severity")

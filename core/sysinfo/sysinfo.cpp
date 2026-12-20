@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <cwchar>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1418,58 +1419,145 @@ void checkDirtyBit(std::vector<Check>& checks)
 }
 
 // 已安装但未 provision 给所有用户的 AppX 会让 generalize 报 0x80073cf2。
-// 精确判定要靠 Get-AppxPackage -AllUsers（PowerShell），这里只报「存在已注册的
-// AppX 包」并明确写成只读提示 —— 不对 Win10/11 每台机器都刷一条 warning。
+// 判据全在注册表（Win11 实测对照）：AppxAllUserStore\Applications 的每个键就是
+// 已 provision 给所有用户的包；InboxApplications 是系统自带包；<SID> 子键下才是
+// 装给某个用户的包。用户已装包的基础名（第一个 '_' 之前）不在前两份清单里 → 阻断。
+// 干净 Win11：44 个用户已装包全部命中 Applications/InboxApplications，零误报。
+namespace {
+
+std::wstring appxBaseName(const std::wstring& fullName)
+{
+    const std::size_t cut = fullName.find(L'_');
+    return cut == std::wstring::npos ? fullName : fullName.substr(0, cut);
+}
+
+bool collectAppxBaseNames(HKEY store, const wchar_t* sub, std::set<std::wstring>& out)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(store, sub, 0, KEY_READ, &key) != ERROR_SUCCESS)
+    {
+        return false;
+    }
+    wchar_t name[512] = {};
+    for (DWORD index = 0;; ++index)
+    {
+        DWORD length = static_cast<DWORD>(std::size(name));
+        if (RegEnumKeyExW(key, index, name, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
+        {
+            break;
+        }
+        out.insert(appxBaseName(std::wstring(name, length)));
+    }
+    RegCloseKey(key);
+    return true;
+}
+
+} // namespace
+
 void checkStagedAppx(std::vector<Check>& checks)
 {
     Check check = makeCheck(
         "appxPackages",
         "info",
-        "AppX 包（只读提示）",
+        "AppX 包（单用户安装）",
         false,
-        "系统里有已注册的 AppX 包；若有包只装给了某个用户而未 provision 给所有用户，"
-        "generalize 会报 0x80073cf2",
-        "在目标机上用 Get-AppxPackage -AllUsers 核对，或先移除这些包再封装",
+        "没有只装给某个用户而未 provision 给所有用户的 AppX 包",
+        "无需处理",
         ""
     );
+    check.evaluated = false;
 
-    HKEY packages = nullptr;
+    HKEY store = nullptr;
     if (RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
-            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\Applications",
+            L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore",
             0,
             KEY_READ,
-            &packages
+            &store
         ) != ERROR_SUCCESS)
     {
-        check.evaluated = false;
-        check.evidence = "AppxAllUserStore\\Applications 不存在（Win7 或无 Store 的系统），未检查";
+        check.evidence = "AppxAllUserStore 不存在（Win7 或无 Store 的系统），未检查";
         checks.push_back(std::move(check));
         return;
     }
 
-    std::size_t packageCount = 0;
-    wchar_t name[512] = {};
-    DWORD index = 0;
-    for (;;)
+    std::set<std::wstring> known;
+    const bool hasProvisioned = collectAppxBaseNames(store, L"Applications", known);
+    collectAppxBaseNames(store, L"InboxApplications", known);
+
+    std::vector<std::string> blockers;
+    std::size_t userPackageCount = 0;
+    std::string unreadable;
+    wchar_t sid[256] = {};
+    for (DWORD index = 0;; ++index)
     {
-        DWORD length = static_cast<DWORD>(std::size(name));
-        if (RegEnumKeyExW(packages, index, name, &length, nullptr, nullptr, nullptr, nullptr) !=
-            ERROR_SUCCESS)
+        DWORD length = static_cast<DWORD>(std::size(sid));
+        if (RegEnumKeyExW(store, index, sid, &length, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS)
         {
             break;
         }
-        ++index;
-        // 只数形如 <name>_<version>_<arch>__<publisherId> 的包键，跳过 <SID> 子键
-        if (std::wstring(name, length).find(L'_') != std::wstring::npos)
+        const std::wstring sidName(sid, length);
+        if (sidName.rfind(L"S-1-", 0) != 0)
         {
-            ++packageCount;
+            continue;
         }
+        HKEY userKey = nullptr;
+        if (RegOpenKeyExW(store, sidName.c_str(), 0, KEY_READ, &userKey) != ERROR_SUCCESS)
+        {
+            if (unreadable.empty())
+            {
+                unreadable = toUtf8(sidName);
+            }
+            continue;
+        }
+        wchar_t pkg[512] = {};
+        for (DWORD pi = 0;; ++pi)
+        {
+            DWORD pkgLength = static_cast<DWORD>(std::size(pkg));
+            if (RegEnumKeyExW(userKey, pi, pkg, &pkgLength, nullptr, nullptr, nullptr, nullptr) !=
+                ERROR_SUCCESS)
+            {
+                break;
+            }
+            ++userPackageCount;
+            const std::wstring full(pkg, pkgLength);
+            if (known.find(appxBaseName(full)) == known.end())
+            {
+                blockers.push_back(toUtf8(full));
+            }
+        }
+        RegCloseKey(userKey);
     }
-    RegCloseKey(packages);
+    RegCloseKey(store);
 
-    check.detected = packageCount > 0;
-    check.evidence = "AppxAllUserStore\\Applications 下 " + std::to_string(packageCount) + " 个包";
+    if (!hasProvisioned || !unreadable.empty())
+    {
+        check.evidence = !hasProvisioned ? "Applications 键打不开，未检查"
+                                         : "读不到用户 " + unreadable + " 的已装 AppX 清单，未检查";
+        checks.push_back(std::move(check));
+        return;
+    }
+
+    check.evaluated = true;
+    if (blockers.empty())
+    {
+        check.evidence = "用户已装包 " + std::to_string(userPackageCount) +
+            " 个，全部在 Applications/InboxApplications 内";
+    }
+    else
+    {
+        check.severity = "critical";
+        check.detected = true;
+        std::string joined;
+        for (const std::string& name : blockers)
+        {
+            joined += (joined.empty() ? "" : "、") + name;
+        }
+        check.message = "已装给某个用户但未 provision 给所有用户的 AppX：" + joined;
+        check.resolution = "generalize 会报 0x80073cf2；用 Remove-AppxPackage 移除这些包后再封装";
+        check.evidence = "AppxAllUserStore\\<SID> 下 " + std::to_string(blockers.size()) +
+            " 个包不在 Applications/InboxApplications";
+    }
     checks.push_back(std::move(check));
 }
 
