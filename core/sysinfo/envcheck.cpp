@@ -467,6 +467,9 @@ void collectRunKey(
     std::vector<StartupItem>& out
 )
 {
+    // 落点先记进 locations 再判断键在不在：键不存在只是 0 项，不是没扫描
+    // （干净系统可能没有 HKCU\Run；漏记会让证据看着像少扫了一处）。
+    scan.locations.push_back(spec.label);
     HKEY key = nullptr;
     const LSTATUS status = RegOpenKeyExW(spec.root, spec.path, 0, KEY_READ | spec.view, &key);
     if (status == ERROR_FILE_NOT_FOUND)
@@ -479,7 +482,6 @@ void collectRunKey(
             " 打不开（GetLastError=" + std::to_string(status) + "）";
         return;
     }
-    scan.locations.push_back(spec.label);
 
     for (DWORD index = 0;; ++index)
     {
