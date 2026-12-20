@@ -90,10 +90,19 @@ def main() -> int:
                      cfg["deploy"]["moduleStyles"].get("grid", {}).get("fontHotColor") == "#EC6026")
         checks.check("自动创建用户来自 UserList", cfg["deploy"]["autoCreateUser"] is True
                      and cfg["deploy"]["userName"] == "alice")
-        checks.check("任务 3 条", len(cfg["runPlan"]) == 3, str(len(cfg["runPlan"])))
+        checks.check("任务 5 条", len(cfg["runPlan"]) == 5, str(len(cfg["runPlan"])))
         checks.check("%SCU% 任务转为 usbDrive", cfg["runPlan"][0]["searchScope"] == "usbDrive"
                      and cfg["runPlan"][0]["target"] == "setup.exe")
         checks.check("Tasklist2 落到 install 阶段", cfg["runPlan"][1]["phase"] == "install")
+        checks.check("任务第 5 列=1 → 善后删文件", cfg["runPlan"][2]["cleanup"] == "deleteFile")
+        checks.check("任务第 1 列=2 → deleteFile 类型", cfg["runPlan"][4]["type"] == "deleteFile")
+
+        # 实机 Scpt.exe 导出的 .sc 是 flag 0x000f + data descriptor 的布局
+        dd_out = work / "from_dd.json"
+        r2b = run(exe, ["--import-sc", str(FIXTURES / "scdata_descriptor.sc"), "--out", str(dd_out)])
+        checks.check("data-descriptor 布局 .sc 可导入", r2b.returncode == 0 and dd_out.exists())
+        checks.check("两种 .sc 布局产物一致",
+                     dd_out.exists() and dd_out.read_bytes() == ini_out.read_bytes())
         checks.check("Sysprep 设置映射", cfg["sysprep"]["uninstallDrivers"] is True
                      and cfg["sysprep"]["perServerLicensing"] is True
                      and cfg["sysprep"]["maxConnections"] == 12)

@@ -108,7 +108,7 @@ void checkSampleMapping(const osp::config::Config& cfg)
     CHECK(cfg.sysprep.autoLogonCount == 3);
     CHECK(cfg.sysprep.restartSilent);
 
-    REQUIRE(cfg.runPlan.size() == 3);
+    REQUIRE(cfg.runPlan.size() == 5);
     CHECK(cfg.runPlan[0].phase == "preinstall");
     CHECK(cfg.runPlan[0].searchScope == "usbDrive");
     CHECK(cfg.runPlan[0].target == "setup.exe");
@@ -116,6 +116,7 @@ void checkSampleMapping(const osp::config::Config& cfg)
     CHECK(cfg.runPlan[0].waitMode == "custom");
     CHECK(cfg.runPlan[0].waitSeconds == 15);
     CHECK(cfg.runPlan[0].windowStyle == "hidden");
+    CHECK(cfg.runPlan[0].cleanup == "keep");
 
     CHECK(cfg.runPlan[1].phase == "install");
     CHECK(cfg.runPlan[1].searchScope == "systemPath");
@@ -123,10 +124,20 @@ void checkSampleMapping(const osp::config::Config& cfg)
     CHECK(cfg.runPlan[1].arguments == "/c devmgmt.msc");
     CHECK(cfg.runPlan[1].waitMode == "noWait");
 
-    CHECK(cfg.runPlan[2].phase == "logon");
-    CHECK(cfg.runPlan[2].waitMode == "wait");
-    CHECK(cfg.runPlan[2].windowStyle == "normal");
-    CHECK(cfg.runPlan[2].target == "C:\\Windows\\System32\\notepad.exe");
+    // 第 5 列 = 1 → 任务后删除（SC 的 [..RunAfter] DeleteFile）
+    CHECK(cfg.runPlan[2].phase == "postinstall");
+    CHECK(cfg.runPlan[2].target == "C:\\Windows\\System32\\calc.exe");
+    CHECK(cfg.runPlan[2].cleanup == "deleteFile");
+
+    CHECK(cfg.runPlan[3].phase == "logon");
+    CHECK(cfg.runPlan[3].waitMode == "wait");
+    CHECK(cfg.runPlan[3].windowStyle == "normal");
+    CHECK(cfg.runPlan[3].target == "C:\\Windows\\System32\\notepad.exe");
+
+    // 第 1 列 2 = 删文件
+    CHECK(cfg.runPlan[4].phase == "desktop");
+    CHECK(cfg.runPlan[4].type == "deleteFile");
+    CHECK(cfg.runPlan[4].target == "C:\\Windows\\Temp\\junk.tmp");
 }
 
 } // namespace
@@ -171,6 +182,24 @@ TEST_CASE("scimport: .sc archive is decrypted and yields the same config")
     checkSampleMapping(imported.config);
 }
 
+TEST_CASE("scimport: data-descriptor archive layout (real Scpt.exe .sc) imports the same")
+{
+    // 实机导出的 orig.sc 是 flag 0x000f + data descriptor，本地头里 CRC/大小写 0；
+    // 校验字节取 modTime 高字节而不是 CRC 高字节。fixture 按这个布局生成。
+    const osp::scimport::ExtractResult archived =
+        osp::scimport::extractScArchive(fixturePath("scdata_descriptor.sc"));
+    REQUIRE(archived.ok);
+    CHECK(archived.member == "Scset.ini");
+
+    const osp::scimport::ImportResult fromArchive =
+        osp::scimport::importScConfigFile(fixturePath("scdata_descriptor.sc"));
+    const osp::scimport::ImportResult fromIni =
+        osp::scimport::importScConfigFile(fixturePath("scset_sample.ini"));
+    REQUIRE(fromArchive.ok);
+    REQUIRE(fromIni.ok);
+    CHECK(osp::config::toJson(fromArchive.config) == osp::config::toJson(fromIni.config));
+}
+
 TEST_CASE("scimport: wrong password fails with a clear error")
 {
     const osp::scimport::ExtractResult bad =
@@ -188,9 +217,40 @@ TEST_CASE("scimport: GBK encoded ini bytes are decoded before mapping")
     CHECK(imported.config.systemInfo.registeredName == "中文");
 }
 
+TEST_CASE("scimport: [VKPBIZBE] FCTJPTNN is the tamper switch, other keys stay dropped")
+{
+    const std::string withList = "[Deploy]\r\nTampering=0\r\n[TamperingList]\r\n"
+                                 "C:\\a.bin=0123456789ABCDEF0123456789ABCDEF\r\n"
+                                 "[VKPBIZBE]\r\nFCTJPTNN=1\r\nIOHKZBPQ=1\r\n";
+    const osp::scimport::ImportResult a = osp::scimport::importScIniText(withList, "vkp.ini");
+    REQUIRE(a.ok);
+    CHECK(a.config.deploy.verifyIntegrity);
+    bool sawLicense = false;
+    bool sawFct = false;
+    for (const std::string& warning : a.warnings)
+    {
+        sawLicense = sawLicense || warning.find("[VKPBIZBE].IOHKZBPQ") != std::string::npos;
+        sawFct = sawFct || warning.find("FCTJPTNN") != std::string::npos;
+    }
+    CHECK(sawLicense);
+    CHECK_FALSE(sawFct);
+
+    // 开关=1 但没有清单：不启用（部署端会因「校验开启但清单为空」拒绝执行），只告警
+    const std::string noList = "[VKPBIZBE]\r\nFCTJPTNN=1\r\n";
+    const osp::scimport::ImportResult b = osp::scimport::importScIniText(noList, "vkp2.ini");
+    REQUIRE(b.ok);
+    CHECK_FALSE(b.config.deploy.verifyIntegrity);
+    bool sawWarn = false;
+    for (const std::string& warning : b.warnings)
+    {
+        sawWarn = sawWarn || warning.find("TamperingList") != std::string::npos;
+    }
+    CHECK(sawWarn);
+}
+
 TEST_CASE("scimport: red-line settings are dropped with warnings")
 {
-    const std::string text = "[System]\r\nDriveinstall=1\r\n[VKPBIZBE]\r\nFCTJPTNN=0\r\n"
+    const std::string text = "[System]\r\nDriveinstall=1\r\n[VKPBIZBE]\r\nFCTJPTNN=0\r\nBRXYDFWE=1\r\n"
                              "[TrueTrans.exe]\r\nshow=1\r\n[Deploy]\r\nAdpetip=tip\r\n";
     const osp::scimport::ImportResult imported = osp::scimport::importScIniText(text, "redline.ini");
     REQUIRE(imported.ok);

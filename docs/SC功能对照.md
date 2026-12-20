@@ -259,5 +259,9 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | **NT5 `Sysprep.inf` 模板** | `scpt/modules/sysprep_nt5.py` + `0x8ae148`：`[GuiUnattended]` 的 `OEMSkipRegional/AdminPassword/AutoLogonCount/EncryptedAdminPassword/TimeZone`、`[UserData]`、`[RegionalSettings] LanguageGroup`、`[Networking]`、`[Identification]`、`[Unattended] OemPreinstall/UpdateInstalledDrivers` | `sysprep_files::buildSysprepInf(hal, license, info)` 补齐全部节；工序 5 从配置填值（计算机名走 `unattend::resolveComputerName`，时区缺省取本机） |
 | **NT5 sysprep 命令行** | `scpt/modules/sysprep_nt5.py`：`sysprep.exe -quiet -mini -nosidgen -reseal -noreboot`（有 SID 则省 `-nosidgen`） | `sysprep::Options.nt5 / createNewSid`；本机为 NT5 时自动切到该模板 |
 | **垃圾清理落点** | `scpt/modules/cleanup.py`：Recent（含 Custom/AutomaticDestinations）、Office Recent、WER（用户 + ProgramData）、INetCache、NT5 Temporary Internet Files、Terminal Server Cache `*.bmc` | `prepare` 在 `sysprep.cleanTemp`（`Cb_Cleanjunkfiles`）下补对应 `DeleteTree` 动作；NT5 路径只在 `osMajor<6` 生成 |
-| **仍不做（有原因）** | `[VKPBIZBE]`、`Driveinstall`/`Mboxinstall`、`TrueTrans.exe` | 导入时丢弃并告警；宪章 §7 红线 / 已删除的会员版钩子 |
-| **仍缺** | 大客户高级（Vip 写入器依赖 ScKey.ks 授权）、NT5 NTLDR 接管、语言包/皮肤铺设、SC 在线校时 | 无独立功能证据或属 SC 私有负载/服务；保留现状，不伪装已实现 |
+| **仍不做（有原因）** | `Driveinstall`/`Mboxinstall`、`TrueTrans.exe` | 导入时丢弃并告警；宪章 §7 红线 / 已删除的会员版钩子 |
+| **`[VKPBIZBE] FCTJPTNN`（第 24 轮）** | §28.2：该键是**防篡改开关**（1/0，写点 `0x7f57dc`），其余 8 键才来自联盟授权响应 | FCTJPTNN=1 且 `TamperingList` 有条目时启用 `deploy.verifyIntegrity`；其余 8 键仍丢弃并逐个告警（`IOHKZBPQ` 等） |
+| **任务行列语义（第 24 轮）** | §28.2：列 0 = `0` 运行程序 / `1` regedit（`regedit.exe /s`）/ `2` 删文件 / `3` 删目录；列 4 = `'1'` 任务后删除（`cmd /c del /s /q`）；列 5/8 不读；列 7 `'*'` 通配 | 列 0 四型按实义映射（去掉「推断」告警）；列 4=`1` → `cleanup = "deleteFile"`；列 7 非 `*` 仍告警按通配处理 |
+| **`.sc` 实机产物对齐（第 24–25 轮）** | `fresh/orig.sc`（Win7 实机 Win GUI 导出）：flag `0x000f` + data descriptor，成员 `Scset.ini` 2130 B，口令常量解出与运行期 Scset.ini 逐字节一致 | 我们的解密/解压（含 data descriptor 布局、modTime 校验字节）对其输出与 `.ini` 导入逐字节一致；新增 `scdata_descriptor.sc` fixture 钉住该布局 |
+| **`RunType` 0/1/2 实机（第 26 轮）** | `w7_scset_safe.ini`（1）/`w7_scset_ent.ini`（2）由主窗体单选写盘 | 导入得到 `mode=antiRogue` / `volume`，与现映射一致 |
+| **仍缺** | 大客户高级（Vip 写入器依赖 ScKey.ks 授权）、NT5 NTLDR 接管、语言包/皮肤铺设、SC 在线校时 | 第 26 轮实机确认：原程序自身在无联盟授权时 `防流氓/大客户` 两种封装方式在授权校验处就弹窗退出，注入链不可达；保留现状，不伪装已实现 |

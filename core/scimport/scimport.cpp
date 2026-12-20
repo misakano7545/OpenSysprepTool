@@ -845,7 +845,7 @@ public:
                 );
             }
         }
-        if (has("Deploy", "Tampering"))
+        if (has("Deploy", "Tampering") || !doc_.inSection("TamperingList").empty())
         {
             const bool tamper = toBool(get("Deploy", "Tampering"));
             std::vector<config::DeploySettings::TamperEntry> entries;
@@ -886,10 +886,11 @@ public:
                 item.tip = get("Deploy", "TamperingTip");
                 entries.push_back(std::move(item));
             }
-            if (tamper && !entries.empty())
+            // 清单本身始终导入；开不开校验由 [Deploy] Tampering 与 [VKPBIZBE] FCTJPTNN 决定
+            dp.tamperFiles = std::move(entries);
+            if (tamper && !dp.tamperFiles.empty())
             {
                 dp.verifyIntegrity = true;
-                dp.tamperFiles = entries;
             }
             else if (tamper)
             {
@@ -1116,17 +1117,11 @@ public:
                 config::RunPlanTask task;
                 task.phase = kPhases[stage - 1];
 
+                // 列语义见 doc 12 月重构 §28.2：0=运行程序、1=regedit.exe /s、2=删文件、3=删目录
                 const int runType = toInt(parts[0], 0);
                 if (runType >= 0 && runType < 4)
                 {
                     task.type = kTypes[runType];
-                    if (runType != 0)
-                    {
-                        warn(
-                            section + "." + entry.key + " 任务类型 " + std::to_string(runType) +
-                            " 按 UI 顺序推断为 " + task.type + "（SC 只确认了 0=运行程序）"
-                        );
-                    }
                 }
                 else
                 {
@@ -1160,7 +1155,8 @@ public:
                 const int style = toInt(parts[3], 0);
                 task.windowStyle = (style >= 0 && style < 4) ? kWindows[style] : kWindows[0];
 
-                // [4]/[5] 语义未定（重构里只确认 [4] 与 "1" 比较）；保留但不映射。
+                // 第 5 列（parts[4]）= "1" 时任务后删掉它（SC 的 [..RunAfter] DeleteFile）；
+                // 第 6 列（parts[5]）重构确认整段未读。
                 std::string command;
                 std::string waitFlag = "*";
                 std::string tag;
@@ -1184,7 +1180,7 @@ public:
                 std::string arguments;
                 splitCommandLine(command, executable, arguments);
                 task.arguments = arguments;
-                task.cleanup = "keep";
+                task.cleanup = (trim(parts[4]) == "1") ? "deleteFile" : "keep";
                 task.timeoutAction = "continue";
                 task.searchScope = "systemPath";
                 task.target = executable;
@@ -1214,8 +1210,8 @@ public:
                 if (waitFlag != "*" && !waitFlag.empty())
                 {
                     warn(
-                        section + "." + entry.key + " 第 8 列等待条件 '" + waitFlag +
-                        "' 语义未解，未导入（按通配 * 处理）"
+                        section + "." + entry.key + " 第 8 列筛选参数 '" + waitFlag +
+                        "' 未建模，未导入（按通配 * 处理）"
                     );
                 }
                 cfg.runPlan.push_back(std::move(task));
@@ -1225,9 +1221,31 @@ public:
 
     void mapRedLines()
     {
-        if (!doc_.inSection("VKPBIZBE").empty())
+        // [VKPBIZBE]：FCTJPTNN 是防篡改开关（写点 0x7f57dc，1/0）；其余 8 个键来自
+        // SC 的联盟授权响应（宪章 §7 第 8 项），导入时丢弃。
+        const std::string tamperSwitch = get("VKPBIZBE", "FCTJPTNN");
+        if (!tamperSwitch.empty() && toBool(tamperSwitch))
         {
-            warn("[VKPBIZBE] 是 SC 的联盟/授权材料（宪章 §7 第 8 项），未导入");
+            if (result_.config.deploy.verifyIntegrity)
+            {
+                // [Deploy] Tampering 已经打开了，这里不用再动
+            }
+            else if (!result_.config.deploy.tamperFiles.empty())
+            {
+                result_.config.deploy.verifyIntegrity = true;
+            }
+            else
+            {
+                warn("[VKPBIZBE] FCTJPTNN=1（防篡改开关）但 TamperingList 没有条目，未启用防篡改校验");
+            }
+        }
+        for (const ini::Entry& entry : doc_.inSection("VKPBIZBE"))
+        {
+            if (entry.key == "FCTJPTNN")
+            {
+                continue;
+            }
+            warn("[VKPBIZBE]." + entry.key + " 是 SC 的联盟/授权材料（宪章 §7 第 8 项），未导入");
         }
     }
 
