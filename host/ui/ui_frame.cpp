@@ -5514,6 +5514,16 @@ bool saveWindowToBmp(HWND window, const std::string& path, bool fromScreen)
 
 int capturePagesToFiles(const std::string& prefix, bool fromScreen)
 {
+    // 前缀所在目录不存在就建出来：--ui-shot C:\new\shot 不该因为目录没建就一张都写不出
+    {
+        const std::filesystem::path parent = std::filesystem::path(prefix).parent_path();
+        if (!parent.empty())
+        {
+            std::error_code ec;
+            std::filesystem::create_directories(parent, ec);
+        }
+    }
+
     MainFrame frame;
     _Module.Init(nullptr, GetModuleHandleW(nullptr));
 
