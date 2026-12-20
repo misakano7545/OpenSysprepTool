@@ -879,7 +879,11 @@ int runInjectDrivers(int argc, char** argv)
             return 1;
         }
 
-        std::fputs(osp::dism::dryRunReport(plan).c_str(), stdout);
+        // 执行模式下不打印「预览」页脚：--execute 时下一条就真调 dism
+        if (!execute)
+        {
+            std::fputs(osp::dism::dryRunReport(plan).c_str(), stdout);
+        }
 
         if (reportPath != nullptr)
         {
@@ -933,7 +937,10 @@ int runInjectDrivers(int argc, char** argv)
         return 1;
     }
 
-    std::fputs(osp::srsinject::dryRunReport(plan).c_str(), stdout);
+    if (!execute)
+    {
+        std::fputs(osp::srsinject::dryRunReport(plan).c_str(), stdout);
+    }
 
     if (reportPath != nullptr)
     {
@@ -1088,7 +1095,10 @@ int runSysprep(int argc, char** argv)
         return 1;
     }
 
-    std::fputs(osp::sysprep::dryRunReport(report).c_str(), stdout);
+    if (!execute)
+    {
+        std::fputs(osp::sysprep::dryRunReport(report).c_str(), stdout);
+    }
 
     if (!reportPath.empty())
     {

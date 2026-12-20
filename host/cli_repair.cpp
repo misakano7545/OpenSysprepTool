@@ -160,10 +160,9 @@ int runRepair(int argc, char** argv)
         return 0;
     }
 
-    std::fputs(osp::prepare::dryRunReport(repairPlan.actions).c_str(), stdout);
-
     if (!execute)
     {
+        std::fputs(osp::prepare::dryRunReport(repairPlan.actions).c_str(), stdout);
         std::printf("\n以上为预览：没有改注册表。真实修复会写 HKLM/HKCU 并可能需要重启，"
                     "确认后加 --execute\n");
         std::printf("RESULT: DRY-RUN OK\n");

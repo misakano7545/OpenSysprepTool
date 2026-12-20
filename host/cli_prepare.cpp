@@ -152,7 +152,10 @@ int runPrepareCommandLine(int argc, char** argv)
         return 1;
     }
 
-    std::fputs(osp::prepare::dryRunReport(plan).c_str(), stdout);
+    if (!execute)
+    {
+        std::fputs(osp::prepare::dryRunReport(plan).c_str(), stdout);
+    }
 
     if (!reportPath.empty())
     {
