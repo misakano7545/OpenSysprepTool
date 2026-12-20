@@ -325,6 +325,12 @@ def main(argv: list[str]) -> int:
         failures = int(report.get("failures", 0))
         check("检查项数 >= 100", checks >= 100, str(checks))
         check("失败项为 0", failures == 0, str(failures))
+        if failures != 0:
+            # 报告里每一条失败原文都带 FAIL 前缀；原样打出来，CI 才能把具体哪条
+            # 失败转成 annotation（之前只有 aggregate 计数，定位不到）。
+            for line in report.get("lines", []):
+                if line.startswith("FAIL"):
+                    _say("  " + line)
         check("stdout 里出现 RESULT: SMOKE-OK", "SMOKE-OK" in output)
 
     section("配置页清单与 DFM 页对象一一对应")
