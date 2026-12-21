@@ -34,9 +34,10 @@
 
 ### Changed
 
-- **导入补齐（按 12 月重构第 24–26 轮）**：`[VKPBIZBE] FCTJPTNN` 是防篡改开关（1/0），
-  有 `TamperingList` 且=1 时启用 `deploy.verifyIntegrity`，其余 8 键仍丢弃告警；任务行列语义
-  坐实（列 0 四型不再告警「推断」，列 4=`1` 映射 `cleanup=deleteFile`，列 7 为筛选参数）；
+- **导入补齐（按 12 月重构第 24–28 轮）**：`[VKPBIZBE]` 9 个键经第 27/28 轮溯源全部属 SC 的
+  联盟账户/授权材料（`FCTJPTNN` 是绑定联盟账户开关、`IOHKZBPQ` 是联盟计费 ID 的 XOR 串），
+  整节逐键告警丢弃；防篡改只认 `[Deploy] Tampering` + `TamperingList`；任务行列语义坐实
+  （列 0 四型不再告警「推断」，列 4=`1` 映射 `cleanup=deleteFile`，列 7 为筛选参数）；
   `.sc` 导入覆盖实机 `orig.sc` 的 flag `0x000f` + data descriptor 布局（新增 fixture 钉住）。
 - `ospt --help` / `README.md` 命令行表补 `--import-sc` 与 `--hotfix`；`docs/SC功能对照.md`
   新增 §八 记录 12 月重构源码核对结果与剩余缺口；新增验收脚本

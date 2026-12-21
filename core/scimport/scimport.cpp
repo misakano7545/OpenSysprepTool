@@ -1221,31 +1221,12 @@ public:
 
     void mapRedLines()
     {
-        // [VKPBIZBE]：FCTJPTNN 是防篡改开关（写点 0x7f57dc，1/0）；其余 8 个键来自
-        // SC 的联盟授权响应（宪章 §7 第 8 项），导入时丢弃。
-        const std::string tamperSwitch = get("VKPBIZBE", "FCTJPTNN");
-        if (!tamperSwitch.empty() && toBool(tamperSwitch))
-        {
-            if (result_.config.deploy.verifyIntegrity)
-            {
-                // [Deploy] Tampering 已经打开了，这里不用再动
-            }
-            else if (!result_.config.deploy.tamperFiles.empty())
-            {
-                result_.config.deploy.verifyIntegrity = true;
-            }
-            else
-            {
-                warn("[VKPBIZBE] FCTJPTNN=1（防篡改开关）但 TamperingList 没有条目，未启用防篡改校验");
-            }
-        }
+        // [VKPBIZBE] 9 个键全属 SC 的「总裁装机联盟」账户体系（第 28 轮更正：FCTJPTNN 是
+        // 「绑定联盟账户」开关、IOHKZBPQ 是联盟计费 ID 的 XOR 串，防篡改开关其实是
+        // [Deploy] Tampering + TamperingList，已在 mapDeploy 里映射）。全部丢弃并告警。
         for (const ini::Entry& entry : doc_.inSection("VKPBIZBE"))
         {
-            if (entry.key == "FCTJPTNN")
-            {
-                continue;
-            }
-            warn("[VKPBIZBE]." + entry.key + " 是 SC 的联盟/授权材料（宪章 §7 第 8 项），未导入");
+            warn("[VKPBIZBE]." + entry.key + " 属 SC 的联盟/授权材料（宪章 §7 第 8 项），未导入");
         }
     }
 

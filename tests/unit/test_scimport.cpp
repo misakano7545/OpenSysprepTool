@@ -217,35 +217,33 @@ TEST_CASE("scimport: GBK encoded ini bytes are decoded before mapping")
     CHECK(imported.config.systemInfo.registeredName == "中文");
 }
 
-TEST_CASE("scimport: [VKPBIZBE] FCTJPTNN is the tamper switch, other keys stay dropped")
+TEST_CASE("scimport: [VKPBIZBE] keys all stay dropped (round 28: FCTJPTNN is a union switch)")
 {
+    // 第 28 轮更正：FCTJPTNN 是「绑定总裁装机联盟账户」开关，不是防篡改开关；
+    // 防篡改只认 [Deploy] Tampering + TamperingList。
     const std::string withList = "[Deploy]\r\nTampering=0\r\n[TamperingList]\r\n"
                                  "C:\\a.bin=0123456789ABCDEF0123456789ABCDEF\r\n"
                                  "[VKPBIZBE]\r\nFCTJPTNN=1\r\nIOHKZBPQ=1\r\n";
     const osp::scimport::ImportResult a = osp::scimport::importScIniText(withList, "vkp.ini");
     REQUIRE(a.ok);
-    CHECK(a.config.deploy.verifyIntegrity);
+    CHECK_FALSE(a.config.deploy.verifyIntegrity);
+    CHECK(a.config.deploy.tamperFiles.size() == 1);
     bool sawLicense = false;
     bool sawFct = false;
     for (const std::string& warning : a.warnings)
     {
         sawLicense = sawLicense || warning.find("[VKPBIZBE].IOHKZBPQ") != std::string::npos;
-        sawFct = sawFct || warning.find("FCTJPTNN") != std::string::npos;
+        sawFct = sawFct || warning.find("[VKPBIZBE].FCTJPTNN") != std::string::npos;
     }
     CHECK(sawLicense);
-    CHECK_FALSE(sawFct);
+    CHECK(sawFct);
 
-    // 开关=1 但没有清单：不启用（部署端会因「校验开启但清单为空」拒绝执行），只告警
-    const std::string noList = "[VKPBIZBE]\r\nFCTJPTNN=1\r\n";
-    const osp::scimport::ImportResult b = osp::scimport::importScIniText(noList, "vkp2.ini");
+    // [Deploy] Tampering=1 + 清单才开校验
+    const std::string tamperOn = "[Deploy]\r\nTampering=1\r\n[TamperingList]\r\n"
+                                 "C:\\a.bin=0123456789ABCDEF0123456789ABCDEF\r\n";
+    const osp::scimport::ImportResult b = osp::scimport::importScIniText(tamperOn, "tamper.ini");
     REQUIRE(b.ok);
-    CHECK_FALSE(b.config.deploy.verifyIntegrity);
-    bool sawWarn = false;
-    for (const std::string& warning : b.warnings)
-    {
-        sawWarn = sawWarn || warning.find("TamperingList") != std::string::npos;
-    }
-    CHECK(sawWarn);
+    CHECK(b.config.deploy.verifyIntegrity);
 }
 
 TEST_CASE("scimport: red-line settings are dropped with warnings")
