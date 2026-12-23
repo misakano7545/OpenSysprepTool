@@ -17,13 +17,13 @@ Palette gPalette = {
     /*groupBorder*/ RGB(0xD5, 0xDF, 0xE5),
     /*groupTitle*/ RGB(0x59, 0x59, 0x59),
     /*groupRule*/ RGB(0x56, 0xA8, 0xD0),
-    /*text*/ RGB(0x1F, 0x1F, 0x1F),
+    /*text*/ RGB(0x59, 0x59, 0x59), // SC 实测正文/标签/编辑框文字统一是 89,89,89
     /*textDim*/ RGB(0x6E, 0x7A, 0x89),
     /*textOnAccent*/ RGB(0xFF, 0xFF, 0xFF),
     /*accent*/ RGB(0x00, 0x78, 0xD4),
     /*accentDown*/ RGB(0x00, 0x5A, 0x9E),
     /*controlBg*/ RGB(0xFF, 0xFF, 0xFF),
-    /*controlBorder*/ RGB(0x70, 0x70, 0x70),
+    /*controlBorder*/ RGB(0xB0, 0xB0, 0xB0), // SC 实测复选框/单选圈边线 (176,176,176)
     /*controlLine*/ RGB(0xE4, 0xE8, 0xEE),
     /*separator*/ RGB(0xE2, 0xE6, 0xEC),
     /*captionTop*/ RGB(0x98, 0xB4, 0xD0),
@@ -44,6 +44,8 @@ HFONT gUiFont = nullptr;
 HFONT gBoldFont = nullptr;
 HFONT gNavFont = nullptr;
 HFONT gHeadingFont = nullptr;
+HFONT gBrandFont = nullptr;
+HFONT gTinyFont = nullptr;
 
 // 9pt 在 96dpi 下是 12px 高；按屏幕 DPI 折算，125%/150% 缩放才不会糊
 int pointToPixels(int point, int dpi)
@@ -87,6 +89,27 @@ HFONT makeFont(int point, int weight, const wchar_t* const* faces, std::size_t f
 }
 
 // 手画竖直渐变：逐行填充。78px 高的按钮也就 78 次，比引 msimg32 划算。
+// Delphi 的 Caption 把 '&' 当快捷键前缀（显示时去掉、下一字符加下划线）；
+// 直接 DT_NOPREFIX 画原文会把 「(&A)」整串露出来，与 SC 实拍不符。
+std::wstring stripAccel(const std::wstring& text)
+{
+    std::wstring out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        if (text[i] == L'&' && i + 1 < text.size() && text[i + 1] != L'&')
+        {
+            continue;
+        }
+        if (text[i] == L'&')
+        {
+            ++i;
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
+
 void verticalGradient(HDC dc, const RECT& box, COLORREF topColor, COLORREF bottomColor, int radius)
 {
     const int height = box.bottom - box.top;
@@ -310,26 +333,45 @@ HFONT headingFont()
 
 void releaseFonts()
 {
-    if (gHeadingFont != nullptr)
+    const auto drop = [](HFONT& font) {
+        if (font != nullptr)
+        {
+            ::DeleteObject(font);
+            font = nullptr;
+        }
+    };
+    drop(gHeadingFont);
+    drop(gUiFont);
+    drop(gBoldFont);
+    drop(gNavFont);
+    drop(gBrandFont);
+    drop(gTinyFont);
+    return;
+}
+
+// 顶栏品牌：12pt 粗体唯一用的一处；副标题 7pt（SC 实测字高 8px）
+HFONT brandFont()
+{
+    if (gBrandFont == nullptr)
     {
-        ::DeleteObject(gHeadingFont);
-        gHeadingFont = nullptr;
+        static const wchar_t* const faces[] = {
+            L"SimSun", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI"
+        };
+        gBrandFont = makeFont(10, FW_BOLD, faces, 4);
     }
-    if (gUiFont != nullptr)
+    return gBrandFont;
+}
+
+HFONT tinyFont()
+{
+    if (gTinyFont == nullptr)
     {
-        ::DeleteObject(gUiFont);
-        gUiFont = nullptr;
+        static const wchar_t* const faces[] = {
+            L"SimSun", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI"
+        };
+        gTinyFont = makeFont(7, FW_NORMAL, faces, 4);
     }
-    if (gBoldFont != nullptr)
-    {
-        ::DeleteObject(gBoldFont);
-        gBoldFont = nullptr;
-    }
-    if (gNavFont != nullptr)
-    {
-        ::DeleteObject(gNavFont);
-        gNavFont = nullptr;
-    }
+    return gTinyFont;
 }
 
 void fillRoundRect(HDC dc, const RECT& box, int radius, COLORREF fill, COLORREF border)
@@ -510,7 +552,15 @@ void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption, COLORRE
     drawText(dc, titleBox, caption, uiFont(), gPalette.groupTitle, 0);
 }
 
-void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed, bool focused, bool primary)
+void paintButton(
+    HDC dc,
+    const RECT& box,
+    const std::wstring& text,
+    bool pressed,
+    bool focused,
+    bool primary,
+    int primaryRadius
+)
 {
     if (box.right <= box.left || box.bottom <= box.top)
     {
@@ -521,22 +571,22 @@ void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed
     const int radius = 3;
     COLORREF top = RGB(0xFC, 0xFC, 0xFC);
     COLORREF bottom = RGB(0xE6, 0xE8, 0xEC);
-    COLORREF border = gPalette.controlBorder;
+    COLORREF border = RGB(0x70, 0x70, 0x70);
     COLORREF textColor = gPalette.text;
 
     if (primary)
     {
-        // SC 主按钮实测（nav0_win.png 的「封装体检」）：纯色 (27,142,255)、
-        // 左右两端是半径 = 半高的胶囊圆角、没有描边、白字常规字重。
-        // 之前按参考图做的「竖向渐变 + 深色描边 + 3px 圆角」是另一种观感。
-        const int capsule = (box.bottom - box.top) / 2;
+        // SC 主按钮实测（nav0_win.png 的「封装体检」「开始封装」「高级设置」）：
+        // 纯色 (27,142,255)、没有描边、白字常规字重。默认是半径 = 半高的胶囊，
+        // 「高级设置」是 4px 小圆角矩形（用 primaryRadius 传进来）。
+        const int capsule = primaryRadius > 0 ? primaryRadius : (box.bottom - box.top) / 2;
         fillRoundRect(dc, box, capsule, pressed ? RGB(0x14, 0x78, 0xDC) : RGB(0x1B, 0x8E, 0xFF), CLR_INVALID);
         RECT caption = box;
         if (pressed)
         {
             ::OffsetRect(&caption, 0, 1);
         }
-        drawText(dc, caption, text, uiFont(), gPalette.textOnAccent, 2);
+        drawText(dc, caption, stripAccel(text), uiFont(), gPalette.textOnAccent, 2);
         return;
     }
     else if (pressed)
@@ -559,48 +609,48 @@ void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed
     {
         ::OffsetRect(&textBox, 0, 1);
     }
-    drawText(dc, textBox, text, uiFont(), textColor, 2);
+    drawText(dc, textBox, stripAccel(text), uiFont(), textColor, 2);
 }
 
-void paintCheck(HDC dc, const RECT& box, const std::wstring& text, bool checked)
+void paintCheck(HDC dc, const RECT& box, const std::wstring& text, bool checked, bool enabled)
 {
-    const int size = 14;
-    int centerY = (box.top + box.bottom) / 2;
+    // SC 实测（w7_sm1 截图逐像素）：16x16 方框、1px 边 (176,176,176)、圆角 2、白底；
+    // 勾是深灰 (89,89,89) 的折线，不是蓝底白勾。
+    const int size = 16;
+    const int centerY = (box.top + box.bottom) / 2;
     RECT mark = {box.left + 1, centerY - size / 2, box.left + 1 + size, centerY - size / 2 + size};
 
+    fillRoundRect(dc, mark, 2, gPalette.controlBg, gPalette.controlBorder);
     if (checked)
     {
-        fillRoundRect(dc, mark, 2, gPalette.accent, gPalette.accentDown);
+        const COLORREF ink = RGB(0x59, 0x59, 0x59);
         // 对勾：两段折线，线宽 2
-        HPEN pen = ::CreatePen(PS_SOLID, 2, gPalette.textOnAccent);
+        HPEN pen = ::CreatePen(PS_SOLID, 2, ink);
         HGDIOBJ oldPen = ::SelectObject(dc, pen);
-        ::MoveToEx(dc, mark.left + 3, mark.top + size / 2, nullptr);
-        ::LineTo(dc, mark.left + 6, mark.top + size - 4);
+        ::MoveToEx(dc, mark.left + 3, mark.top + 8, nullptr);
+        ::LineTo(dc, mark.left + 6, mark.top + 11);
         ::LineTo(dc, mark.right - 3, mark.top + 4);
         ::SelectObject(dc, oldPen);
         ::DeleteObject(pen);
     }
-    else
-    {
-        fillRoundRect(dc, mark, 2, gPalette.controlBg, gPalette.controlBorder);
-    }
 
-    RECT textBox = {mark.right + 6, box.top, box.right, box.bottom};
-    drawText(dc, textBox, text, uiFont(), gPalette.text, 0);
+    RECT textBox = {mark.right + 5, box.top, box.right, box.bottom};
+    drawText(dc, textBox, stripAccel(text), uiFont(), enabled ? gPalette.text : RGB(0xD1, 0xD1, 0xD1), 0);
 }
 
-void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked)
+void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked, bool enabled)
 {
-    const int size = 14;
+    // SC 实测：15px 圆环、1px 边 (176,176,176)、白底；选中是深灰实心点 (89,89,89)。
+    const int size = 15;
     const int centerY = (box.top + box.bottom) / 2;
-    const int cx = box.left + 1 + size / 2;
     const int left = box.left + 1;
+    const int top = centerY - size / 2;
 
-    HBRUSH filled = ::CreateSolidBrush(checked ? gPalette.accent : gPalette.controlBg);
-    HPEN ring = ::CreatePen(PS_SOLID, 1, checked ? gPalette.accentDown : gPalette.controlBorder);
+    HBRUSH filled = ::CreateSolidBrush(gPalette.controlBg);
+    HPEN ring = ::CreatePen(PS_SOLID, 1, gPalette.controlBorder);
     HGDIOBJ oldBrush = ::SelectObject(dc, filled);
     HGDIOBJ oldPen = ::SelectObject(dc, ring);
-    ::Ellipse(dc, left, centerY - size / 2, left + size, centerY - size / 2 + size);
+    ::Ellipse(dc, left, top, left + size, top + size);
     ::SelectObject(dc, oldPen);
     ::SelectObject(dc, oldBrush);
     ::DeleteObject(ring);
@@ -608,18 +658,20 @@ void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked)
 
     if (checked)
     {
-        HBRUSH dot = ::CreateSolidBrush(gPalette.textOnAccent);
+        HBRUSH dot = ::CreateSolidBrush(RGB(0x59, 0x59, 0x59));
         HGDIOBJ brush = ::SelectObject(dc, dot);
         HGDIOBJ pen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
         const int inner = 4;
-        ::Ellipse(dc, cx - inner, centerY - inner, cx + inner, centerY + inner);
+        const int cx = left + size / 2 + 1;
+        const int cy = top + size / 2 + 1;
+        ::Ellipse(dc, cx - inner, cy - inner, cx + inner, cy + inner);
         ::SelectObject(dc, pen);
         ::SelectObject(dc, brush);
         ::DeleteObject(dot);
     }
 
-    RECT textBox = {left + size + 6, box.top, box.right, box.bottom};
-    drawText(dc, textBox, text, uiFont(), gPalette.text, 0);
+    RECT textBox = {left + size + 5, box.top, box.right, box.bottom};
+    drawText(dc, textBox, stripAccel(text), uiFont(), enabled ? gPalette.text : RGB(0xD1, 0xD1, 0xD1), 0);
 }
 
 void paintProgress(HDC dc, const RECT& box, int percent)
@@ -703,11 +755,36 @@ void paintNavItem(HDC dc, const RECT& box, const std::wstring& text, int glyph, 
         const int height = box.bottom - box.top;
         for (int y = box.top; y < box.bottom; ++y)
         {
-            const COLORREF color = navActiveColorAt(y - box.top, height);
-            const HBRUSH brush = ::CreateSolidBrush(color);
-            RECT row = {box.left, y, box.right, y + 1};
-            ::FillRect(dc, &row, brush);
-            ::DeleteObject(brush);
+            const int offset = y - box.top;
+            // 实测选中块左右各有一条 1px 暗边（到 (40,116,219)），暗边内侧再各有一条
+            // 更亮的 1px 过渡（到 (110,183,255)）—— 平涂一块渐变会少掉这两道边。
+            const double edgeT = std::clamp((offset - 8) / 44.0, 0.0, 1.0);
+            const double innerT = std::clamp((offset - 8) / 60.0, 0.0, 1.0);
+            const COLORREF base = navActiveColorAt(offset, height);
+            const COLORREF edge =
+                RGB(static_cast<int>(26 + (40 - 26) * edgeT),
+                    static_cast<int>(142 + (116 - 142) * edgeT),
+                    static_cast<int>(255 + (219 - 255) * edgeT));
+            const COLORREF inner =
+                RGB(static_cast<int>(26 + (110 - 26) * innerT),
+                    static_cast<int>(142 + (183 - 142) * innerT),
+                    static_cast<int>(255 + (255 - 255) * innerT));
+            const int cols[] = {box.left, box.left + 1, box.left + 2, box.right - 2, box.right - 1};
+            const COLORREF colors[] = {edge, inner, base, inner, edge};
+            for (int c = 0; c < 5; ++c)
+            {
+                RECT pixel = {cols[c], y, cols[c] + 1, y + 1};
+                HBRUSH brush = ::CreateSolidBrush(colors[c]);
+                ::FillRect(dc, &pixel, brush);
+                ::DeleteObject(brush);
+            }
+            if (box.right - 2 > box.left + 2)
+            {
+                RECT middle = {box.left + 2, y, box.right - 2, y + 1};
+                HBRUSH brush = ::CreateSolidBrush(base);
+                ::FillRect(dc, &middle, brush);
+                ::DeleteObject(brush);
+            }
         }
     }
     else if (hot)
@@ -734,39 +811,66 @@ void paintNavItem(HDC dc, const RECT& box, const std::wstring& text, int glyph, 
     // 右上角于是出现四个「Windows 徽标」。这里改成完整 switch，不取模。
     switch (glyph)
     {
-    case 0: // 四格 Windows 徽标（SC 的「当前系统」）
-        ::Rectangle(dc, cx - size / 2, iconTop, cx - 2, iconTop + size / 2 - 2);
-        ::Rectangle(dc, cx + 2, iconTop, cx + size / 2, iconTop + size / 2 - 2);
-        ::Rectangle(dc, cx - size / 2, iconTop + size / 2 + 2, cx - 2, iconTop + size);
-        ::Rectangle(dc, cx + 2, iconTop + size / 2 + 2, cx + size / 2, iconTop + size);
+    case 0: { // 四窗格 Windows 徽标（SC 的「当前系统」）：四块带透视的斜四边形
+        const int left = cx - size / 2;
+        const int right = cx + size / 2;
+        const int top = iconTop;
+        const int bottom = iconTop + size;
+        const int midY = iconTop + size / 2;
+        POINT panes[4][4] = {
+            {{left, top + 3}, {cx - 2, top + 1}, {cx - 2, midY - 1}, {left, midY + 1}},
+            {{cx + 2, top + 1}, {right, top}, {right, midY - 2}, {cx + 2, midY - 1}},
+            {{left, midY + 2}, {cx - 2, midY + 1}, {cx - 2, bottom}, {left, bottom}},
+            {{cx + 2, midY + 1}, {right, midY}, {right, bottom - 1}, {cx + 2, bottom}},
+        };
+        for (int i = 0; i < 4; ++i)
+        {
+            ::Polygon(dc, panes[i], 4);
+        }
         break;
-    case 1: // 显示器（SC 的「目标系统」）
-        ::Rectangle(dc, cx - size / 2, iconTop + 2, cx + size / 2, iconTop + size * 3 / 4);
-        ::MoveToEx(dc, cx - 6, iconTop + size, nullptr);
-        ::LineTo(dc, cx + 6, iconTop + size);
+    }
+    case 1: { // 显示器（SC 的「目标系统」）：屏内有两条斜线
+        const int left = cx - size / 2;
+        const int right = cx + size / 2;
+        ::Rectangle(dc, left, iconTop + 2, right, iconTop + size * 3 / 4);
+        const int midY = iconTop + size / 2;
+        ::MoveToEx(dc, cx - 8, midY + 3, nullptr);
+        ::LineTo(dc, cx - 4, midY - 4);
+        ::MoveToEx(dc, cx - 1, midY + 3, nullptr);
+        ::LineTo(dc, cx + 3, midY - 4);
         ::MoveToEx(dc, cx, iconTop + size * 3 / 4, nullptr);
         ::LineTo(dc, cx, iconTop + size);
+        ::MoveToEx(dc, cx - 6, iconTop + size, nullptr);
+        ::LineTo(dc, cx + 6, iconTop + size);
         break;
-    case 2: // 时钟（SC 的「计划任务」）
+    }
+    case 2: // 时钟（SC 的「计划任务」）：指针一根向右水平、一根向上
         ::Ellipse(dc, cx - size / 2, iconTop, cx + size / 2, iconTop + size);
-        ::MoveToEx(dc, cx, iconTop + 5, nullptr);
-        ::LineTo(dc, cx, iconTop + size / 2);
-        ::LineTo(dc, cx + 6, iconTop + size / 2 + 4);
+        ::MoveToEx(dc, cx, iconTop + size / 2, nullptr);
+        ::LineTo(dc, cx + size / 2 - 4, iconTop + size / 2);
+        ::MoveToEx(dc, cx, iconTop + size / 2, nullptr);
+        ::LineTo(dc, cx, iconTop + 4);
         break;
-    case 3: // 四宫格（SC 的「部署过程」）
-        ::Rectangle(dc, cx - size / 2, iconTop, cx - 2, iconTop + size / 2 - 2);
-        ::Rectangle(dc, cx + 2, iconTop, cx + size / 2, iconTop + size / 2 - 2);
-        ::Rectangle(dc, cx - size / 2, iconTop + size / 2 + 2, cx - 2, iconTop + size);
-        ::Rectangle(dc, cx + 2, iconTop + size / 2 + 2, cx + size / 2, iconTop + size);
+    case 3: { // 四宫格（SC 的「部署过程」）：四枚圆角方块，比窗格徽标更大
+        const int gap = 2;
+        ::RoundRect(dc, cx - size / 2, iconTop, cx - gap, iconTop + size / 2 - gap, 4, 4);
+        ::RoundRect(dc, cx + gap, iconTop, cx + size / 2, iconTop + size / 2 - gap, 4, 4);
+        ::RoundRect(dc, cx - size / 2, iconTop + size / 2 + gap, cx - gap, iconTop + size, 4, 4);
+        ::RoundRect(dc, cx + gap, iconTop + size / 2 + gap, cx + size / 2, iconTop + size, 4, 4);
         break;
-    case 4: // 归档箱（SC 的「系统封装」）
-        ::Rectangle(dc, cx - size / 2, iconTop + 4, cx + size / 2, iconTop + size);
-        ::MoveToEx(dc, cx - size / 2, iconTop + 4, nullptr);
-        ::LineTo(dc, cx - size / 4, iconTop);
-        ::LineTo(dc, cx + size / 4, iconTop);
-        ::LineTo(dc, cx + size / 2, iconTop + 4);
-        ::MoveToEx(dc, cx - size / 2, iconTop + size / 2 + 2, nullptr);
-        ::LineTo(dc, cx + size / 2, iconTop + size / 2 + 2);
+    }
+    case 4: // 归档箱（SC 的「系统封装」）：梯形盖 + 箱体 + 中线
+        ::Rectangle(dc, cx - size / 2, iconTop + 6, cx + size / 2, iconTop + size);
+        ::MoveToEx(dc, cx - size / 2, iconTop + 6, nullptr);
+        ::LineTo(dc, cx - size / 4, iconTop + 1);
+        ::LineTo(dc, cx + size / 4, iconTop + 1);
+        ::LineTo(dc, cx + size / 2, iconTop + 6);
+        ::MoveToEx(dc, cx - size / 2, iconTop + size / 2 + 3, nullptr);
+        ::LineTo(dc, cx + size / 2, iconTop + size / 2 + 3);
+        ::MoveToEx(dc, cx - 3, iconTop + size / 2 + 3, nullptr);
+        ::LineTo(dc, cx - 3, iconTop + size / 2 + 6);
+        ::MoveToEx(dc, cx + 3, iconTop + size / 2 + 3, nullptr);
+        ::LineTo(dc, cx + 3, iconTop + size / 2 + 6);
         break;
     case 5: // 顶栏：用户（头 + 肩）
         ::Ellipse(dc, cx - 4, iconTop + 1, cx + 4, iconTop + 9);
@@ -806,7 +910,7 @@ void paintNavItem(HDC dc, const RECT& box, const std::wstring& text, int glyph, 
     if (!text.empty())
     {
         RECT textBox = {box.left + 2, box.top + 53, box.right - 2, box.top + 68};
-        drawText(dc, textBox, text, uiFont(), gPalette.navGlyph, 2);
+        drawText(dc, textBox, stripAccel(text), navFont(), gPalette.navGlyph, 2);
     }
 }
 
@@ -945,6 +1049,119 @@ void paintCaption(HDC dc, const RECT& box, const std::wstring& title)
     drawGlyphButtons(1, 1); // 最大化/还原：方框
 }
 
+void paintBrand(HDC dc, const RECT& area, const std::wstring& title, const std::wstring& subtitle)
+{
+    if (area.right <= area.left || area.bottom <= area.top)
+    {
+        return;
+    }
+    // 图形标 = 白色描边六边形 + 内部尖角/横杠（自家标识，不搬 SC 的图形）。
+    // 位置取 SC 实测：32x32 在品牌区最左（x≈622..654、y≈54..87）。
+    const int markSize = 32;
+    const int mx = area.left;
+    const int my = area.top + 4;
+    {
+        POINT hex[6] = {
+            {mx + markSize / 2, my + 2},
+            {mx + markSize - 3, my + markSize / 4 + 1},
+            {mx + markSize - 3, my + markSize * 3 / 4 - 1},
+            {mx + markSize / 2, my + markSize - 2},
+            {mx + 3, my + markSize * 3 / 4 - 1},
+            {mx + 3, my + markSize / 4 + 1},
+        };
+        HPEN pen = ::CreatePen(PS_SOLID, 2, RGB(0xFF, 0xFF, 0xFF));
+        HGDIOBJ oldPen = ::SelectObject(dc, pen);
+        HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+        ::Polygon(dc, hex, 6);
+        ::MoveToEx(dc, mx + 10, my + markSize / 2 + 1, nullptr);
+        ::LineTo(dc, mx + markSize / 2, my + markSize / 2 - 7);
+        ::LineTo(dc, mx + markSize - 10, my + markSize / 2 + 1);
+        ::MoveToEx(dc, mx + 12, my + markSize / 2 + 7, nullptr);
+        ::LineTo(dc, mx + markSize - 12, my + markSize / 2 + 7);
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
+        ::DeleteObject(pen);
+    }
+
+    const int textLeft = mx + markSize + 8;
+    RECT titleBox = {textLeft, area.top + 1, area.right, area.top + 21};
+    drawText(dc, titleBox, title, brandFont(), RGB(0xFF, 0xFF, 0xFF), 0);
+    RECT subBox = {textLeft, area.top + 26, area.right, area.bottom};
+    drawText(dc, subBox, subtitle, tinyFont(), RGB(0xD6, 0xE9, 0xFF), 0);
+}
+
+void paintFooterBadge(HDC dc, const RECT& box)
+{
+    if (box.right <= box.left || box.bottom <= box.top)
+    {
+        return;
+    }
+    // SC 实测：14x14 @ (16,517)，蓝圆 (55,145,234) 内一枚白勾
+    HBRUSH brush = ::CreateSolidBrush(RGB(55, 145, 234));
+    HPEN pen = ::CreatePen(PS_SOLID, 1, RGB(55, 145, 234));
+    HGDIOBJ oldBrush = ::SelectObject(dc, brush);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    ::Ellipse(dc, box.left, box.top, box.right, box.bottom);
+    ::SelectObject(dc, oldPen);
+    ::SelectObject(dc, oldBrush);
+    ::DeleteObject(pen);
+    ::DeleteObject(brush);
+
+    HPEN white = ::CreatePen(PS_SOLID, 2, RGB(0xFF, 0xFF, 0xFF));
+    oldPen = ::SelectObject(dc, white);
+    const int w = box.right - box.left;
+    const int h = box.bottom - box.top;
+    ::MoveToEx(dc, box.left + w * 3 / 10, box.top + h / 2 - 1, nullptr);
+    ::LineTo(dc, box.left + w * 45 / 100, box.top + h * 7 / 10);
+    ::LineTo(dc, box.left + w * 72 / 100, box.top + h * 35 / 100);
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(white);
+}
+
+namespace {
+constexpr UINT_PTR kEditFrameSubclassId = 0x4F535033;
+
+// ED 控件自带 WS_BORDER 画的是系统深灰边；SC 实测是浅蓝灰 (171,189,198)。
+// 接管 WM_NCPAINT 自己描 1px 边框。
+LRESULT CALLBACK editFrameProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR)
+{
+    if (message == WM_NCPAINT)
+    {
+        HDC dc = ::GetWindowDC(hwnd);
+        if (dc != nullptr)
+        {
+            RECT window = {};
+            ::GetWindowRect(hwnd, &window);
+            const int w = window.right - window.left;
+            const int h = window.bottom - window.top;
+            HPEN pen = ::CreatePen(PS_SOLID, 1, kEditFrameColor);
+            HGDIOBJ oldPen = ::SelectObject(dc, pen);
+            HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+            ::Rectangle(dc, 0, 0, w, h);
+            ::SelectObject(dc, oldBrush);
+            ::SelectObject(dc, oldPen);
+            ::DeleteObject(pen);
+            ::ReleaseDC(hwnd, dc);
+        }
+        return 0;
+    }
+    if (message == WM_NCDESTROY)
+    {
+        ::RemoveWindowSubclass(hwnd, editFrameProc, kEditFrameSubclassId);
+    }
+    return ::DefSubclassProc(hwnd, message, wParam, lParam);
+}
+} // namespace
+
+void attachEditLook(HWND edit)
+{
+    if (edit == nullptr)
+    {
+        return;
+    }
+    ::SetWindowSubclass(edit, editFrameProc, kEditFrameSubclassId, 0);
+}
+
 void attachHover(HWND control)
 {
     if (control == nullptr)
@@ -1049,11 +1266,20 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
 
     const std::wstring text = windowTextOf(hwnd);
     const bool hot = state.hot;
+    const bool enabled = ::IsWindowEnabled(hwnd) != 0;
 
     switch (state.role)
     {
     case PaintRole::Label:
-        paintLabel(dc, box, text, state.param, gPalette.text, state.font, state.topInset);
+        paintLabel(
+            dc,
+            box,
+            text,
+            state.param,
+            enabled ? gPalette.text : RGB(0xD1, 0xD1, 0xD1),
+            state.font,
+            state.topInset
+        );
         break;
     case PaintRole::GroupBox:
         paintGroupBox(dc, box, text, pageBackgroundAt(windowYOf(hwnd) + 6));
@@ -1075,7 +1301,7 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
                 state.role == PaintRole::PrimaryButton ? RGB(0x7A, 0xBD, 0xF5) : gPalette.accent
             );
         }
-        paintButton(dc, box, text, pressed, focused, state.role == PaintRole::PrimaryButton);
+        paintButton(dc, box, text, pressed, focused, state.role == PaintRole::PrimaryButton, state.param);
         break;
     }
     case PaintRole::Check: {
@@ -1087,12 +1313,12 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
             ::FillRect(dc, &underline, brush);
             ::DeleteObject(brush);
         }
-        paintCheck(dc, box, text, checked);
+        paintCheck(dc, box, text, checked, enabled);
         break;
     }
     case PaintRole::Radio: {
         const bool checked = ::SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        paintRadio(dc, box, text, checked);
+        paintRadio(dc, box, text, checked, enabled);
         break;
     }
     case PaintRole::Separator:
@@ -1102,9 +1328,8 @@ void paintByRole(HDC dc, HWND hwnd, const PaintState& state)
         paintNavItem(dc, box, text, state.param, state.navActive, hot);
         break;
     case PaintRole::Status:
-        // 底栏状态用次要色：与旁边四个按钮同色同字体时，它会被读成第五个按钮
-        // （截图评审时就是这么被指出来的）。
-        paintLabel(dc, box, text, 0, gPalette.textDim, nullptr, 2);
+        // SC 的页脚版本行/版权行与正文同色 (89,89,89)，不是更浅的次要色。
+        paintLabel(dc, box, text, 0, gPalette.text, nullptr, 2);
         break;
     }
 }

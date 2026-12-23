@@ -1479,20 +1479,63 @@ Page sysprepPage(const config::Config& cfg)
     page.title = "系统封装"; // 导航文案实测；图纸那张 sheet 叫「封装过程」
     page.dfmSheet = "MlSkinTabSheet5";
 
-    Group run;
-    run.id = "Gb_Sysprep_Run";
-    // DFM 里「封装后处理：」是独立标签，之前没建
-    run.fields.push_back(makeInfo("Lab_AfterSysprep", "", "封装后处理:"));
-    run.caption = "封装";
-    run.fields.push_back(makeButton(
-        "Btn_Syspreprun", "开始封装(&R)", "sysprepRun", "只暂存意图；真正封装要由 --sysprep --execute 启动"
-    ));
-    // DFM 里「高级设置(&A)」是 TMlSkinColorButton（不是 TMlSkinButton），
-    // 按类名枚举会漏掉它 —— 这也是它之前一直没被建出来的原因。
-    run.fields.push_back(makeButton(
-        "Btn_Sysprepaset", "高级设置(&A)", "advancedSettings", "打开 TMFFUN 高级设置窗体（18 个页签）"
-    ));
-    page.groups.push_back(std::move(run));
+    // 图纸里这四个是 MlSkinTabSheet5 的直属控件（不是分组框）。坐标表里直属控件
+    // 记成「分组名 = 控件名」，模型这边放进一个无标题的页面级分组、坐标直接取
+    // DFM 绝对值：放在分组框里会被当成组内控件（applyDfmCoords 匹配不上），
+    // 落到 398 高的页面下方被裁掉 —— 之前整条底栏（高级设置/封装后处理/开始封装）
+    // 就是这么消失的。
+    Group direct;
+    direct.id = "";
+    {
+        Field after = makeInfo("Lab_AfterSysprep", "", "封装后处理:");
+        after.x = 359;
+        after.y = 352;
+        after.width = 117;
+        after.height = 20;
+        direct.fields.push_back(std::move(after));
+
+        Field runButton = makeButton(
+            "Btn_Syspreprun",
+            "开始封装(&R)",
+            "sysprepRun",
+            "只暂存意图；真正封装要由 --sysprep --execute 启动"
+        );
+        runButton.x = 655;
+        runButton.y = 342;
+        runButton.width = 110;
+        runButton.height = 36;
+        direct.fields.push_back(std::move(runButton));
+
+        // DFM 里「高级设置(&A)」是 TMlSkinColorButton（不是 TMlSkinButton），
+        // 按类名枚举会漏掉它 —— 这也是它之前一直没被建出来的原因。
+        Field advButton = makeButton(
+            "Btn_Sysprepaset", "高级设置(&A)", "advancedSettings", "打开 TMFFUN 高级设置窗体（18 个页签）"
+        );
+        advButton.x = 40;
+        advButton.y = 342;
+        advButton.width = 110;
+        advButton.height = 36;
+        direct.fields.push_back(std::move(advButton));
+
+        // 图纸该下拉为空；取值按 M6 的 sysprep 模型（/quit /reboot /shutdown）
+        const std::vector<std::string> labels = {"停留在当前界面", "重启", "关机"};
+        const std::vector<std::string> ids = {"stay", "reboot", "shutdown"};
+        Field combo = makeCombo(
+            "Cb_AfterSysprep",
+            "封装后处理",
+            labels,
+            ids,
+            indexOf(ids, cfg.sysprep.afterAction.empty() ? std::string("stay") : cfg.sysprep.afterAction, 0),
+            "sysprep.afterAction",
+            "图纸下拉为空；取值按 M6 的 /quit /reboot /shutdown 三态"
+        );
+        combo.x = 482;
+        combo.y = 347;
+        combo.width = 154;
+        combo.height = 26;
+        direct.fields.push_back(std::move(combo));
+    }
+    page.groups.push_back(std::move(direct));
 
     Group device;
     device.id = "Gb_Sysprep_Runset";
@@ -1638,25 +1681,6 @@ Page sysprepPage(const config::Config& cfg)
     // 出现「点了每设备但框还是能填」的中间态（SC 只挂了 EverySer 的 OnClick，会这样）。
     server.fields.back().enabled = cfg.sysprep.perServerLicensing;
     page.groups.push_back(std::move(server));
-
-    Group after;
-    after.id = "Gb_AfterSysprep";
-    after.caption = "封装后处理";
-    {
-        // 图纸该下拉为空；取值按 M6 的 sysprep 模型（/quit /reboot /shutdown）
-        const std::vector<std::string> labels = {"停留在当前界面", "重启", "关机"};
-        const std::vector<std::string> ids = {"stay", "reboot", "shutdown"};
-        after.fields.push_back(makeCombo(
-            "Cb_AfterSysprep",
-            "封装后处理",
-            labels,
-            ids,
-            indexOf(ids, cfg.sysprep.afterAction.empty() ? std::string("stay") : cfg.sysprep.afterAction, 0),
-            "sysprep.afterAction",
-            "图纸下拉为空；取值按 M6 的 /quit /reboot /shutdown 三态"
-        ));
-    }
-    page.groups.push_back(std::move(after));
 
     // 位置全部来自 DFM（tools/gen_ui_coords.py 生成）；字段缺坐标时该函数
     // 会返回 false，页面退回自动排列，绝不把控件堆到 (0,0)

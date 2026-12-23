@@ -147,6 +147,17 @@ void paintProgress(HDC dc, const RECT& box, int percent);
 // 导航项：图标在左、文字在右（参考图左侧功能列的行样式）
 void paintNavItem(HDC dc, const RECT& box, const std::wstring& text, int glyph, bool active, bool hot);
 
+// 顶栏右侧品牌区：图形标 + 主标题（12pt 粗）+ 副标题（7pt）。SC 实测占 x 622..786, y 51..88。
+void paintBrand(HDC dc, const RECT& area, const std::wstring& title, const std::wstring& subtitle);
+
+// 页脚左侧的蓝色圆形徽标（SC 实测 14x14 @ (16,517)：蓝圆 (55,145,234) + 白勾）
+void paintFooterBadge(HDC dc, const RECT& box);
+
+// 编辑框/下拉框的浅色边框与底色取自 SC 实测：边 (171,189,198)、底 (247,248,249)。
+constexpr COLORREF kEditFrameColor = RGB(0xAB, 0xBD, 0xC6);
+constexpr COLORREF kEditBackColor = RGB(0xF7, 0xF8, 0xF9);
+void attachEditLook(HWND edit);
+
 // 自绘顶栏：渐变 + 左侧图标 + 标题 + 右侧三枚窗口按钮。
 // box 是整窗坐标下的顶栏矩形（宽 = 整窗宽，高 = 非客户区顶条高）。
 void paintCaption(HDC dc, const RECT& box, const std::wstring& title);

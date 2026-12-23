@@ -381,6 +381,10 @@ public:
     MESSAGE_HANDLER(kMsgPackProgress, OnPackProgress)
     MESSAGE_HANDLER(kMsgPackFinish, OnPackFinish)
     MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
+    // 外壳底色（蓝顶栏 / 过渡带 / 页脚徽标）只在 WM_ERASEBKGND 里画：
+    // 这一条漏了，--ui-shot 走 WM_PRINTCLIENT 是蓝的，而真窗口是白的 —— 用户看到的
+    // 就是「顶栏白底、没有页脚徽标」。WM_PRINTCLIENT 只在离屏截图时被调用。
+    MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
     MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnCtlColorStatic)
     MESSAGE_HANDLER(WM_NCPAINT, OnNcPaint)
     MESSAGE_HANDLER(WM_NCACTIVATE, OnNcActivate)
@@ -469,14 +473,14 @@ public:
         // 页脚上沿那条 1px 分隔线：实测 y=506 通宽、色 (227,227,227)
         skin::drawLine(dc, client.left, kFooterRuleY, client.right - 1, kFooterRuleY, RGB(0xE3, 0xE3, 0xE3));
 
-        // 顶栏右下角的产品署名（SC 那里是「SC封装工具 / sysprep ceo tool」）。
-        // 可用宽度只有第 5 个导航项右缘 (540) 到第一枚窗口按钮左缘 (669) 之间的
-        // 129px；「OpenSysprepTool」在 9pt 粗体下约 105px，放得下但右对齐会贴边，
-        // 所以两侧各留 4px。
-        RECT brand = {544, 6, kWinBtnX[0] - 4, 28};
-        skin::drawText(dc, brand, L"OpenSysprepTool", skin::uiFont(), RGB(0xFF, 0xFF, 0xFF), 1);
-        RECT subBrand = {544, 28, kWinBtnX[0] - 4, 44};
-        skin::drawText(dc, subBrand, L"sysprep tool", skin::uiFont(), RGB(0xD6, 0xE9, 0xFF), 1);
+        // 顶栏右侧品牌区：SC 实测占 x 622..786, y 51..88（图形标 + 主标题 + 副标题），
+        // 位置照实测，品牌字样用本项目的名字（不搬 SC 的品牌）。
+        const RECT brand = {622, 50, 792, 90};
+        skin::paintBrand(dc, brand, L"OpenSysprepTool", L"sysprep tool");
+
+        // 页脚左侧蓝色圆徽（SC 实测 14x14 @ (16,517)）
+        const RECT badge = {16, 517, 30, 531};
+        skin::paintFooterBadge(dc, badge);
     }
 
     // 离屏截图用（--ui-shot）：同上，只填背景，子控件由 DefWindowProc 遍历
@@ -662,6 +666,8 @@ public:
     MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
     MESSAGE_HANDLER(WM_DRAWITEM, OnDrawItem)
     MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnCtlColorStatic)
+    MESSAGE_HANDLER(WM_CTLCOLOREDIT, OnCtlColorEdit)
+    MESSAGE_HANDLER(WM_CTLCOLORLISTBOX, OnCtlColorListBox)
     MESSAGE_HANDLER(WM_ERASEBKGND, OnErasePanelBackground)
     MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
     MESSAGE_HANDLER(WM_TIMER, OnTimer)
@@ -932,10 +938,31 @@ public:
         }
         HDC dc = reinterpret_cast<HDC>(wParam);
         ::SetBkMode(dc, TRANSPARENT);
-        ::SetTextColor(dc, ::GetSysColor(COLOR_WINDOWTEXT));
+        ::SetTextColor(dc, skin::palette().text);
         // 返回空画刷 = 不填背景，让文字直接落在父窗口已画好的背景上。
         // 返回实色画刷会在白底面板上留下一条条灰块（正是之前「粗糙」的来源之一）。
         return reinterpret_cast<LRESULT>(::GetStockObject(NULL_BRUSH));
+    }
+
+    // 可编辑 EDIT 的底色/文字色（SC 实测：底 (247,248,249)、文字 (89,89,89)）
+    LRESULT OnCtlColorEdit(UINT, WPARAM wParam, LPARAM, BOOL&)
+    {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        static HBRUSH editBrush = ::CreateSolidBrush(skin::kEditBackColor);
+        ::SetBkMode(dc, OPAQUE);
+        ::SetBkColor(dc, skin::kEditBackColor);
+        ::SetTextColor(dc, skin::palette().text);
+        return reinterpret_cast<LRESULT>(editBrush);
+    }
+
+    // 下拉列表（ComboBox 展开的列表框）：SC 实测白底、文字 (89,89,89)
+    LRESULT OnCtlColorListBox(UINT, WPARAM wParam, LPARAM, BOOL&)
+    {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        static HBRUSH whiteBrush = ::CreateSolidBrush(skin::palette().controlBg);
+        ::SetBkColor(dc, skin::palette().controlBg);
+        ::SetTextColor(dc, skin::palette().text);
+        return reinterpret_cast<LRESULT>(whiteBrush);
     }
 
     LRESULT OnCreate(UINT, WPARAM, LPARAM, BOOL&)
@@ -1504,6 +1531,8 @@ public:
                     }
                     edit.Create(m_hWnd, rcDefault, toWide(field.value).c_str(), style, 0, controlId);
                     handle = edit.m_hWnd;
+                    // SC 实测：编辑框边 (171,189,198)、底 (247,248,249)（底色见 OnCtlColorEdit）
+                    skin::attachEditLook(handle);
                     // 图纸里这些 Ed_* 没有配套的 Lab_*，光看空框不知道填什么。
                     // 用提示文字（cue banner）把字段名放进去，不动任何坐标。
                     if (field.placed() && !field.label.empty() && field.value.empty())
@@ -1553,10 +1582,14 @@ public:
                     // 用户一眼要能分出「这是一步操作」还是「这是个开关」。
                     // Btn_Scan 也在这个名单里 —— SC 的「封装体检」实测就是蓝色胶囊
                     // （nav0_win.png 里那块填充是纯色 (27,142,255)、圆角等于半高）。
-                    const bool primary =
-                        field.id == "Btn_DeployRun" || field.id == "Btn_Syspreprun" || field.id == "Btn_Scan";
+                    const bool primary = field.id == "Btn_DeployRun" || field.id == "Btn_Syspreprun" ||
+                        field.id == "Btn_Scan" || field.id == "Btn_Sysprepaset";
+                    // 「高级设置」在 SC 里是 4px 小圆角的蓝色实心矩形，不是半高胶囊
+                    // （实测 bbox 108x34、四角半径 4）；param 传给 paintButton 当圆角。
                     skin::attachPaint(
-                        handle, primary ? skin::PaintRole::PrimaryButton : skin::PaintRole::Button
+                        handle,
+                        primary ? skin::PaintRole::PrimaryButton : skin::PaintRole::Button,
+                        field.id == "Btn_Sysprepaset" ? 4 : 0
                     );
                     break;
                 }
