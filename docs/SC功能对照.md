@@ -265,3 +265,4 @@ SC 把优化项存成一条条 `reg|寄存器号|类型|路径|键名|值` 的�
 | **`.sc` 实机产物对齐（第 24–25 轮）** | `fresh/orig.sc`（Win7 实机 Win GUI 导出）：flag `0x000f` + data descriptor，成员 `Scset.ini` 2130 B，口令常量解出与运行期 Scset.ini 逐字节一致 | 我们的解密/解压（含 data descriptor 布局、modTime 校验字节）对其输出与 `.ini` 导入逐字节一致；新增 `scdata_descriptor.sc` fixture 钉住该布局 |
 | **`RunType` 0/1/2 实机（第 26 轮）** | `w7_scset_safe.ini`（1）/`w7_scset_ent.ini`（2）由主窗体单选写盘 | 导入得到 `mode=antiRogue` / `volume`，与现映射一致 |
 | **仍缺** | 大客户高级（Vip 写入器依赖 ScKey.ks 授权）、NT5 NTLDR 接管、语言包/皮肤铺设、SC 在线校时 | 第 26 轮实机确认：原程序自身在无联盟授权时 `防流氓/大客户` 两种封装方式在授权校验处就弹窗退出，注入链不可达；保留现状，不伪装已实现 |
+| **第 29–33 轮（仅证据，无产品改动）** | §33–§37：主程序/负载 FillGaps、5,694 个残余碎片反编译（余 1,970 片定性与 RTTI 记录/字符串，分支目标落碎片 = 0）、`[VKPBIZBE]` AES-128-ECB（key = UTF-16LE `YUCYBZUW`）Unicorn 验证 | 碎片均非代码；AES 属 `[VKPBIZBE]` 红线材料，仍整节丢弃告警，不补功能 |
