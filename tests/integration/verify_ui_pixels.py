@@ -33,7 +33,7 @@ PAGE_TOP = 107
 WHITE = (255, 255, 255)
 ACCENT = (47, 111, 208)          # 运行页转圈圆弧（skin 里 Pic_RunGif 的画笔色）
 BAR_BG = (238, 241, 245)         # 进度条底色（PBM_SETBKCOLOR）
-BUTTON_TEXT = (31, 31, 31)       # 按钮文字色
+BUTTON_TEXT = (89, 89, 89)       # 按钮文字色（SC 实拍：全窗正文/按钮统一 89,89,89）
 
 _checks = 0
 _failures: list[str] = []
