@@ -1066,8 +1066,8 @@ static bool isElevated()
 }
 
 // 提权重启时把每个参数都包成引号：既满足子进程 CRT 的参数解析（尾随反斜杠
-// 要成对），也满足 cmd /c 的引号规则。要经过 cmd 的场合直接拒绝内嵌引号、
-// 换行与 %（cmd 在双引号内仍会展开 %VAR%，没法可靠转义）。
+// 要成对），也满足 cmd /c 的引号规则。osptd 的提权一律经 cmd.exe 转发，
+// 所以固定按 cmd 规则拒绝内嵌引号、换行与 %（cmd 在双引号内仍会展开 %VAR%）。
 static bool quoteElevationArg(const std::wstring& arg, bool cmdSafe, std::wstring& out)
 {
     if (arg.find_first_of(L"\r\n") != std::wstring::npos)
@@ -1139,7 +1139,7 @@ static int relaunchElevatedAndWait(int argc, char** argv)
         std::wstring wa(static_cast<size_t>(wlen - 1), L'\0');
         ::MultiByteToWideChar(CP_UTF8, 0, a, -1, wa.data(), wlen);
         std::wstring quoted;
-        if (!quoteElevationArg(wa, !wantsUi, quoted))
+        if (!quoteElevationArg(wa, true, quoted))
         {
             std::fprintf(stderr, "提权失败：参数含无法安全传递的字符（引号/换行/%%）\n");
             return -2;
