@@ -705,8 +705,57 @@ public:
             scrollBy(LOWORD(event.wParam) == SB_LINEUP ? -1 : 1);
             return;
         }
+        if (event.Type == UIEVENT_BUTTONDOWN && IsEnabled())
+        {
+            // 竖向滚动条：滑块拖动 / 轨道翻页（与原生列表一致，有溢出才画）
+            const ScrollBar bar = scrollBar();
+            if (bar.shown && ::PtInRect(&bar.track, event.ptMouse))
+            {
+                if (::PtInRect(&bar.thumb, event.ptMouse))
+                {
+                    m_dragScroll = true;
+                    m_dragOffset = event.ptMouse.y - bar.thumb.top;
+                }
+                else if (event.ptMouse.y < bar.thumb.top)
+                {
+                    scrollBy(-visibleRowCount());
+                }
+                else
+                {
+                    scrollBy(visibleRowCount());
+                }
+                return;
+            }
+        }
+        if (event.Type == UIEVENT_MOUSEMOVE && m_dragScroll)
+        {
+            const ScrollBar bar = scrollBar();
+            if (bar.shown)
+            {
+                const int thumbTop = event.ptMouse.y - m_dragOffset;
+                const int range = (bar.track.bottom - bar.track.top) - (bar.thumb.bottom - bar.thumb.top);
+                const int maxTop = rowCount() > visibleRowCount() ? rowCount() - visibleRowCount() : 0;
+                if (range > 0 && maxTop > 0)
+                {
+                    int pos = (thumbTop - bar.track.top) * maxTop / range;
+                    pos = pos < 0 ? 0 : (pos > maxTop ? maxTop : pos);
+                    setTopRow(pos);
+                }
+            }
+            return;
+        }
+        if (event.Type == UIEVENT_BUTTONUP && m_dragScroll)
+        {
+            m_dragScroll = false;
+            return;
+        }
         if (event.Type == UIEVENT_BUTTONUP && IsEnabled() && ::PtInRect(&m_rcItem, event.ptMouse))
         {
+            const ScrollBar bar = scrollBar();
+            if (bar.shown && ::PtInRect(&bar.track, event.ptMouse))
+            {
+                return;
+            }
             const int row = rowAt(event.ptMouse.y);
             if (row >= 0)
             {
@@ -758,99 +807,162 @@ public:
     }
     bool DoPaint(HDC dc, const RECT&, CControlUI*) override
     {
-        skin::fillRoundRect(dc, m_rcItem, 0, RGB(0xFF, 0xFF, 0xFF), skin::palette().controlBorder);
+        // 观感对齐原原生 ListView（LVS_REPORT + Explorer 主题，取自 --ui-shot 的旧版基线）：
+        // 外框 (100,100,100) 1px、表头白底黑字 24px 高、列间竖线 (229,229,229)、
+        // 网格线 (240,240,240)、行距 21px。
+        skin::fillRoundRect(dc, m_rcItem, 0, RGB(0xFF, 0xFF, 0xFF), RGB(100, 100, 100));
         const std::vector<int> widths = columnWidths();
-        RECT header = {
+        const RECT header = {
             m_rcItem.left + 1, m_rcItem.top + 1, m_rcItem.right - 1, m_rcItem.top + 1 + kHeaderHeight
         };
-        HBRUSH headerBrush = ::CreateSolidBrush(RGB(0xF5, 0xF6, 0xF7));
-        ::FillRect(dc, &header, headerBrush);
-        ::DeleteObject(headerBrush);
-        skin::drawLine(
-            dc, m_rcItem.left, header.bottom, m_rcItem.right - 1, header.bottom, skin::palette().controlLine
-        );
+        const int bodyTop = header.bottom;
+        const int bodyBottom = m_rcItem.bottom - 1;
 
-        int x = m_rcItem.left + 1;
+        int x = header.left;
         for (std::size_t c = 0; c < m_columns.size(); ++c)
         {
             const int width = c < widths.size() ? widths[c] : 0;
-            RECT cell = {x + 4, header.top, x + width - 2, header.bottom};
-            skin::drawText(dc, cell, m_columns[c], skin::uiFont(), skin::palette().text, 0);
+            RECT cell = {x + 6, header.top, x + width - 2, header.bottom};
+            skin::drawText(dc, cell, m_columns[c], skin::uiFont(), RGB(0, 0, 0), 0);
             if (c + 1 < m_columns.size())
             {
                 skin::drawLine(
-                    dc,
-                    x + width - 1,
-                    header.top + 3,
-                    x + width - 1,
-                    header.bottom - 3,
-                    skin::palette().controlLine
+                    dc, x + width - 1, header.top, x + width - 1, header.bottom - 1, RGB(229, 229, 229)
                 );
             }
             x += width;
         }
 
-        const int bodyTop = header.bottom + 1;
         const int saved = ::SaveDC(dc);
-        ::IntersectClipRect(dc, m_rcItem.left + 1, bodyTop, m_rcItem.right - 1, m_rcItem.bottom - 1);
-        const int visibleRows = (m_rcItem.bottom - 1 - bodyTop) / kRowHeight + 1;
-        for (int row = m_topRow; row < rowCount() && row < m_topRow + visibleRows; ++row)
+        ::IntersectClipRect(dc, m_rcItem.left + 1, bodyTop, m_rcItem.right - 1, bodyBottom);
+        // 网格：与原生一样铺满整个列表体（没行也画线），横线每行底 1px，竖线每列边界 1px
+        for (int i = 0; i < visibleRowCount(); ++i)
+        {
+            const int lineY = bodyTop + (i + 1) * kRowHeight - 1;
+            skin::drawLine(dc, m_rcItem.left + 1, lineY, m_rcItem.right - 1, lineY, RGB(240, 240, 240));
+            if (lineY >= bodyBottom)
+            {
+                break;
+            }
+        }
+        int cx = m_rcItem.left + 1;
+        for (std::size_t c = 0; c + 1 < widths.size(); ++c)
+        {
+            cx += widths[c];
+            skin::drawLine(dc, cx + 1, bodyTop, cx + 1, bodyBottom - 1, RGB(240, 240, 240));
+        }
+
+        const int visible = visibleRowCount();
+        for (int row = m_topRow; row < rowCount() && row < m_topRow + visible; ++row)
         {
             const int top = bodyTop + (row - m_topRow) * kRowHeight;
-            RECT line = {m_rcItem.left + 1, top, m_rcItem.right - 1, top + kRowHeight};
             if (row == m_selected)
             {
+                RECT line = {m_rcItem.left + 1, top, m_rcItem.right - 1, top + kRowHeight - 1};
                 HBRUSH selected = ::CreateSolidBrush(RGB(0xD8, 0xEA, 0xFF));
                 ::FillRect(dc, &line, selected);
                 ::DeleteObject(selected);
             }
-            if (row > 0)
-            {
-                skin::drawLine(dc, m_rcItem.left + 1, top, m_rcItem.right - 1, top, RGB(0xE4, 0xE7, 0xEA));
-            }
-            int cx = m_rcItem.left + 1;
+            int cellX = m_rcItem.left + 1;
             for (std::size_t c = 0; c < m_columns.size(); ++c)
             {
                 const int width = c < widths.size() ? widths[c] : 0;
-                RECT cell = {cx + 4, top, cx + width - 2, top + kRowHeight};
-                skin::drawText(
-                    dc, cell, cellText(row, static_cast<int>(c)), skin::uiFont(), skin::palette().text, 0
-                );
-                if (c + 1 < m_columns.size())
-                {
-                    skin::drawLine(
-                        dc,
-                        cx + width - 1,
-                        top + 1,
-                        cx + width - 1,
-                        top + kRowHeight - 1,
-                        RGB(0xE4, 0xE7, 0xEA)
-                    );
-                }
-                cx += width;
+                RECT cell = {cellX + 6, top, cellX + width - 2, top + kRowHeight - 1};
+                skin::drawText(dc, cell, cellText(row, static_cast<int>(c)), skin::uiFont(), RGB(0, 0, 0), 0);
+                cellX += width;
             }
-            skin::drawLine(
-                dc,
-                m_rcItem.left + 1,
-                top + kRowHeight,
-                m_rcItem.right - 1,
-                top + kRowHeight,
-                RGB(0xE4, 0xE7, 0xEA)
-            );
         }
         ::RestoreDC(dc, saved);
+
+        // 竖向滚动条（有溢出才画）：右侧 17px，含上下箭头、轨道与滑块
+        const ScrollBar bar = scrollBar();
+        if (bar.shown)
+        {
+            skin::fillRoundRect(dc, bar.track, 0, RGB(240, 240, 240), RGB(160, 160, 160));
+            HBRUSH thumbBrush = ::CreateSolidBrush(RGB(205, 205, 205));
+            ::FillRect(dc, &bar.thumb, thumbBrush);
+            ::DeleteObject(thumbBrush);
+            HBRUSH frame = ::CreateSolidBrush(RGB(160, 160, 160));
+            RECT r = bar.thumb;
+            ::FrameRect(dc, &r, frame);
+            // 上下箭头：实心小三角
+            HBRUSH arrow = ::CreateSolidBrush(RGB(100, 100, 100));
+            const int midX = (bar.track.left + bar.track.right) / 2;
+            POINT up[3] = {
+                {midX, bar.track.top + 6}, {midX - 4, bar.track.top + 11}, {midX + 4, bar.track.top + 11}
+            };
+            POINT down[3] = {
+                {midX, bar.track.bottom - 7},
+                {midX - 4, bar.track.bottom - 12},
+                {midX + 4, bar.track.bottom - 12}
+            };
+            ::Polygon(dc, up, 3);
+            ::Polygon(dc, down, 3);
+            ::DeleteObject(arrow);
+            ::DeleteObject(frame);
+        }
         return true;
     }
 
 private:
     static constexpr int kHeaderHeight = 24;
-    static constexpr int kRowHeight = 20;
+    static constexpr int kRowHeight = 21;
+
+    struct ScrollBar
+    {
+        bool shown = false;
+        RECT track = {};
+        RECT thumb = {};
+    };
+
+    int visibleRowCount() const
+    {
+        const int bodyTop = static_cast<int>(m_rcItem.top) + 1 + kHeaderHeight;
+        const int height = static_cast<int>(m_rcItem.bottom) - 1 - bodyTop;
+        return height > 0 ? height / kRowHeight : 0;
+    }
+    ScrollBar scrollBar() const
+    {
+        ScrollBar bar;
+        const int total = rowCount();
+        const int visible = visibleRowCount();
+        if (total <= visible || visible <= 0)
+        {
+            return bar;
+        }
+        const int bodyTop = static_cast<int>(m_rcItem.top) + 1 + kHeaderHeight;
+        bar.track = {m_rcItem.right - 1 - 17, bodyTop, m_rcItem.right - 1, m_rcItem.bottom - 1};
+        const int trackHeight = bar.track.bottom - bar.track.top - 2 * 17;
+        if (trackHeight <= 0)
+        {
+            bar.shown = false;
+            return bar;
+        }
+        const int thumbHeight = trackHeight * visible / total > 20 ? trackHeight * visible / total : 20;
+        const int maxTop = total - visible;
+        const int thumbTop =
+            bar.track.top + 17 + (maxTop > 0 ? (trackHeight - thumbHeight) * m_topRow / maxTop : 0);
+        bar.thumb = {bar.track.left + 1, thumbTop, bar.track.right - 1, thumbTop + thumbHeight};
+        bar.shown = true;
+        return bar;
+    }
+    void setTopRow(int row)
+    {
+        const int maxTop = rowCount() > visibleRowCount() ? rowCount() - visibleRowCount() : 0;
+        const int next = row < 0 ? 0 : (row > maxTop ? maxTop : row);
+        if (next != m_topRow)
+        {
+            m_topRow = next;
+            Invalidate();
+        }
+    }
 
     std::vector<int> columnWidths() const
     {
         const int count = static_cast<int>(m_columns.size());
         std::vector<int> widths(static_cast<std::size_t>(count), 0);
-        int total = static_cast<int>(m_rcItem.right - m_rcItem.left) - 4;
+        // 与原原生 ListView 的列宽公式一致（预留 24px：边框 + 竖向滚动条）
+        int total = static_cast<int>(m_rcItem.right - m_rcItem.left) - 24;
         if (total < 120)
         {
             total = 120;
@@ -894,7 +1006,7 @@ private:
     }
     int rowAt(int y) const
     {
-        const int bodyTop = static_cast<int>(m_rcItem.top) + 1 + kHeaderHeight + 1;
+        const int bodyTop = static_cast<int>(m_rcItem.top) + 1 + kHeaderHeight;
         if (y < bodyTop)
         {
             return -1;
@@ -918,11 +1030,7 @@ private:
     }
     void scrollBy(int delta)
     {
-        const int bodyHeight = static_cast<int>(m_rcItem.bottom - m_rcItem.top) - 2 - kHeaderHeight;
-        const int visible = bodyHeight / kRowHeight + 1;
-        const int maxTop = rowCount() - visible > 0 ? rowCount() - visible : 0;
-        const int next = m_topRow + delta;
-        m_topRow = next < 0 ? 0 : (next > maxTop ? maxTop : next);
+        setTopRow(m_topRow + delta);
         Invalidate();
     }
 
@@ -932,6 +1040,8 @@ private:
     int m_selected = -1;
     int m_topRow = 0;
     int m_pendingRow = -1;
+    bool m_dragScroll = false;
+    int m_dragOffset = 0;
 };
 
 // 页面根容器：按整窗 y 铺过渡带背景（含 101..129 的淡蓝渐白）
