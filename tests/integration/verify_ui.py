@@ -388,7 +388,7 @@ def main(argv: list[str]) -> int:
             ("真实鼠标点编辑框 → duilib 建出原生 EditWnd 子窗口", 1),
             ("键盘 WM_CHAR 输入（含中文）写进编辑框并回写模型", 1),
             ("编辑框拿到键盘焦点、光标在输入末尾", 1),
-            ("鼠标悬停在字段上 → tooltip 窗口弹出", 1),
+            ("鼠标悬停在字段上 → tooltip", 1),
         ]:
             count = lines.count(marker)
             check(f"控件响应证据「{marker.strip()}」>= {expected_min} 条", count >= expected_min, str(count))

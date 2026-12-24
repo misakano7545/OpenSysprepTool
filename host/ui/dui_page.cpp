@@ -16,7 +16,6 @@
 #include "dui_page.hpp"
 
 #include <cmath>
-#include <cstdio>
 
 #include <windows.h>
 
@@ -226,6 +225,23 @@ private:
     bool m_active = false;
 };
 
+// 对话框内容区根容器：白底（与页面同一份 pageBg），子控件按 DFM 客户区坐标铺开
+class CScDialogUI : public CContainerUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScDialog");
+    }
+    bool DoPaint(HDC dc, const RECT& rcPaint, CControlUI* stop) override
+    {
+        HBRUSH brush = ::CreateSolidBrush(skin::palette().pageBg);
+        ::FillRect(dc, &m_rcItem, brush);
+        ::DeleteObject(brush);
+        return CContainerUI::DoPaint(dc, rcPaint, stop);
+    }
+};
+
 class CScLabelUI : public CLabelUI
 {
 public:
@@ -321,29 +337,42 @@ public:
             m_radius = ::_ttoi(value);
             return;
         }
+        if (::_tcsicmp(name, _T("active")) == 0)
+        {
+            m_active = ::_tcsicmp(value, _T("true")) == 0;
+            return;
+        }
         CButtonUI::SetAttribute(name, value);
+    }
+    void SetActive(bool active)
+    {
+        if (m_active != active)
+        {
+            m_active = active;
+            Invalidate();
+        }
     }
     bool DoPaint(HDC dc, const RECT&, CControlUI*) override
     {
         const bool pressed = (m_uButtonState & UISTATE_PUSHED) != 0;
         const bool focused = (m_uButtonState & UISTATE_FOCUSED) != 0;
         const bool hot = (m_uButtonState & UISTATE_HOT) != 0;
+        const bool primary = m_primary || m_active;
         if (hot && !pressed)
         {
             // 悬停描边提亮，和原生自绘按钮一致
             RECT glow = m_rcItem;
             skin::fillRoundRect(
-                dc, glow, 3, CLR_INVALID, m_primary ? RGB(0x7A, 0xBD, 0xF5) : skin::palette().accent
+                dc, glow, 3, CLR_INVALID, primary ? RGB(0x7A, 0xBD, 0xF5) : skin::palette().accent
             );
         }
-        skin::paintButton(
-            dc, m_rcItem, std::wstring(m_sText.GetData()), pressed, focused, m_primary, m_radius
-        );
+        skin::paintButton(dc, m_rcItem, std::wstring(m_sText.GetData()), pressed, focused, primary, m_radius);
         return true;
     }
 
 private:
     bool m_primary = false;
+    bool m_active = false;
     int m_radius = 0;
 };
 
@@ -1157,6 +1186,20 @@ public:
         return m_hWnd;
     }
 
+    // 外部给 XML 建完窗口后补一遍：把控件名表填上（find 才找得到）
+    void afterCreate()
+    {
+        fillControls();
+        // 布局一般由 duilib 在 WM_PAINT 里做；对话框不上屏（冒烟 / 隐藏创建）时
+        // 收不到那帧，控件坐标全是 0，所以这里显式排一遍。
+        if (CControlUI* root = m_PaintManager.GetRoot(); root != nullptr)
+        {
+            RECT rc = {};
+            ::GetClientRect(m_hWnd, &rc);
+            root->SetPos(rc, true);
+        }
+    }
+
     // 按控件名查（含外壳控件）：AttachDialog 之后 duilib 自带的 FindControl 失效，
     // 统一走这里。
     CControlUI* findByName(const std::wstring& name) const
@@ -1220,6 +1263,10 @@ public:
         if (::_tcsicmp(pstrClass, L"ScShell") == 0)
         {
             return new CScShellUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScDialog") == 0)
+        {
+            return new CScDialogUI();
         }
         if (::_tcsicmp(pstrClass, L"ScNav") == 0)
         {
@@ -1400,6 +1447,20 @@ protected:
     LPCTSTR GetWindowClassName() const override
     {
         return _T("OSPTDuiPage");
+    }
+    // 宿主是子窗口：Esc / 回车不归它管（默认实现会把子窗口自己 Close 掉 —— 页面
+    // 或对话框内容窗整个消失）。转给外层对话框处理，主窗那边没人接就自然忽略。
+    LRESULT ResponseDefaultKeyEvent(WPARAM wParam) override
+    {
+        if ((wParam == VK_ESCAPE || wParam == VK_RETURN) && m_hWnd != nullptr)
+        {
+            if (HWND parent = ::GetParent(m_hWnd); parent != nullptr)
+            {
+                ::SendMessageW(parent, WM_KEYDOWN, wParam, 0);
+                return TRUE;
+            }
+        }
+        return WindowImplBase::ResponseDefaultKeyEvent(wParam);
     }
     // 外壳窗口盖住整个客户区：顶栏那条蓝带（按钮之外）仍要能拖动主窗体，
     // 与外壳还在主窗原生控件里时 OnNcHitTest 的热区一致。
@@ -2168,6 +2229,194 @@ DuiCtl DuiPageHost::find(const char* name) const
     return impl_->window->findByName(toWide(name));
 }
 
+// ---------------------------------------------------------------- 对话框内容宿主
+
+struct DuiXmlHost::Impl
+{
+    CPageWindow* window = nullptr;
+};
+
+DuiXmlHost::DuiXmlHost() = default;
+
+DuiXmlHost::~DuiXmlHost()
+{
+    destroy();
+}
+
+bool DuiXmlHost::create(HWND parent, int width, int height, const std::wstring& xml, DuiPageEvents events)
+{
+    if (impl_ != nullptr)
+    {
+        return false;
+    }
+    CPaintManagerUI::SetInstance(::GetModuleHandleW(nullptr));
+    auto* impl = new Impl();
+    impl->window = new CPageWindow();
+    impl->window->events = events;
+    impl->window->setPendingXml(xml);
+    // 建树期间的 option selected 等通知是「按初值摆状态」，不是用户操作
+    impl->window->building = true;
+    RECT rect = {0, 0, width, height};
+    HWND hwnd = impl->window->Create(parent, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, rect, nullptr);
+    impl->window->building = false;
+    if (hwnd == nullptr)
+    {
+        delete impl->window;
+        delete impl;
+        return false;
+    }
+    impl->window->afterCreate();
+    impl_ = impl;
+    return true;
+}
+
+void DuiXmlHost::destroy()
+{
+    if (impl_ == nullptr)
+    {
+        return;
+    }
+    if (::IsWindow(impl_->window->windowHandle()))
+    {
+        ::DestroyWindow(impl_->window->windowHandle());
+    }
+    delete impl_->window;
+    delete impl_;
+    impl_ = nullptr;
+}
+
+HWND DuiXmlHost::hwnd() const
+{
+    return impl_ == nullptr ? nullptr : impl_->window->windowHandle();
+}
+
+DuiCtl DuiXmlHost::find(const char* name) const
+{
+    if (impl_ == nullptr || name == nullptr)
+    {
+        return nullptr;
+    }
+    return impl_->window->findByName(toWide(name));
+}
+
+DuiMarkup::DuiMarkup(int width, int height)
+{
+    xml_ = L"<Window><Font id=\"0\" name=\"SimSun\" size=\"9\" default=\"true\"/>";
+    xml_ += L"<ScDialog name=\"root\" float=\"true\" pos=\"0,0,";
+    xml_ += std::to_wstring(width) + L"," + std::to_wstring(height);
+    xml_ += L"\">";
+}
+
+namespace {
+
+void appendBox(std::wstring& xml, int x, int y, int width, int height)
+{
+    xml += L" float=\"true\" pos=\"";
+    xml += std::to_wstring(x) + L"," + std::to_wstring(y) + L"," + std::to_wstring(x + width) + L"," +
+        std::to_wstring(y + height) + L"\"";
+}
+
+std::wstring attrUtf8(const char* text)
+{
+    return xmlValue(toWide(text == nullptr ? std::string() : std::string(text)));
+}
+
+} // namespace
+
+void DuiMarkup::label(
+    const char* name, int x, int y, int width, int height, const std::wstring& text, int align, bool wrap
+)
+{
+    xml_ += L"<ScLabel name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L" salign=\"" + std::to_wstring(align) + L"\"";
+    if (wrap)
+    {
+        xml_ += L" wrap=\"true\"";
+    }
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::radio(
+    const char* name,
+    int x,
+    int y,
+    int width,
+    int height,
+    const std::wstring& text,
+    const char* group,
+    bool selected
+)
+{
+    xml_ += L"<ScOption name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L" group=\"";
+    xml_ += attrUtf8(group);
+    xml_ += L"\"";
+    if (selected)
+    {
+        xml_ += L" selected=\"true\"";
+    }
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::button(
+    const char* name, int x, int y, int width, int height, const std::wstring& text, bool visible
+)
+{
+    xml_ += L"<ScButton name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    if (!visible)
+    {
+        xml_ += L" visible=\"false\"";
+    }
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::edit(
+    const char* name, int x, int y, int width, int height, const std::wstring& text, bool numberOnly
+)
+{
+    xml_ += L"<ScEdit name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L" font=\"0\" textpadding=\"4,2,4,2\" nativebkcolor=\"FFF7F8F9\" textcolor=\"FF595959\"";
+    if (numberOnly)
+    {
+        xml_ += L" numberonly=\"true\"";
+    }
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::combo(const char* name, int x, int y, int width, int height)
+{
+    xml_ += L"<ScCombo name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L" dropboxsize=\"0,220\"/>";
+}
+
+std::wstring DuiMarkup::xml() const
+{
+    return xml_ + L"</ScDialog></Window>";
+}
+
 // ---------------------------------------------------------------- 控件门面
 
 namespace {
@@ -2265,6 +2514,47 @@ int duiComboCount(DuiCtl control)
         return 0;
     }
     return static_cast<CScComboUI*>(ctl)->GetCount();
+}
+
+int duiComboCurSel(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return -1;
+    }
+    return static_cast<CScComboUI*>(ctl)->GetCurSel();
+}
+
+void duiButtonSetActive(DuiCtl control, bool active)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl != nullptr && classOf(ctl) == L"ScButton")
+    {
+        static_cast<CScButtonUI*>(ctl)->SetActive(active);
+    }
+}
+
+void duiComboAdd(DuiCtl control, const std::wstring& text)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return;
+    }
+    CScComboItemUI* item = new CScComboItemUI();
+    item->SetFixedHeight(22);
+    item->SetText(text.c_str());
+    static_cast<CScComboUI*>(ctl)->Add(item);
+}
+
+void duiFocus(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl != nullptr && ctl->GetManager() != nullptr)
+    {
+        ctl->GetManager()->SetFocus(ctl);
+    }
 }
 
 void duiComboSelect(DuiCtl control, int index)

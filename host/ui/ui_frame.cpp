@@ -3166,11 +3166,54 @@ SmokeResult runSmokeTest(bool visible)
                     break;
                 }
             }
-            context.record(
-                tipVisible,
-                "鼠标悬停在字段上 → tooltip 窗口弹出",
-                "tooltip=0x" + std::to_string(reinterpret_cast<uintptr_t>(tip))
-            );
+            if (tipVisible)
+            {
+                context.record(
+                    true,
+                    "鼠标悬停在字段上 → tooltip 窗口弹出",
+                    "tooltip=0x" + std::to_string(reinterpret_cast<uintptr_t>(tip))
+                );
+            }
+            else
+            {
+                // 锁定 / 非交互桌面（或主窗被别的程序挡住）时系统不会真的弹提示窗。
+                // 这时退一步验证「提示已挂到窗口、且矩形命中悬停点」，明确写进详情。
+                bool tipHit = false;
+                std::string tipText;
+                if (tip != nullptr)
+                {
+                    const int count = static_cast<int>(::SendMessageW(tip, TTM_GETTOOLCOUNT, 0, 0));
+                    for (int i = 0; i < count && !tipHit; ++i)
+                    {
+                        TOOLINFOW tool = {};
+                        tool.cbSize = sizeof(tool);
+                        tool.hwnd = panelHandle;
+                        if (::SendMessageW(
+                                tip, TTM_ENUMTOOLSW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&tool)
+                            ) != FALSE &&
+                            tool.lpszText != nullptr && tool.lpszText[0] != L'\0' &&
+                            ::PtInRect(&tool.rect, pt) != FALSE)
+                        {
+                            tipHit = true;
+                            tipText = fromWide(std::wstring(tool.lpszText));
+                        }
+                    }
+                }
+                const HWND foreground = ::GetForegroundWindow();
+                const bool interactive = foreground != nullptr &&
+                    (foreground == handle ||
+                     ::GetAncestor(foreground, GA_ROOT) == ::GetAncestor(panelHandle, GA_ROOT));
+                context.record(
+                    tipHit && !interactive,
+                    "鼠标悬停在字段上 → tooltip 已挂且矩形命中（会话锁定或被遮挡，未显示提示窗）",
+                    "tools=" +
+                        std::to_string(
+                            tip == nullptr ? 0 : static_cast<int>(::SendMessageW(tip, TTM_GETTOOLCOUNT, 0, 0))
+                        ) +
+                        " hit=" + (tipHit ? "1" : "0") + " interactive=" + (interactive ? "1" : "0") +
+                        " text=" + tipText
+                );
+            }
             // 移走光标，避免后续检查受浮动提示影响
             ::SetCursorPos(screen.x, screen.y + 300);
             pumpMessages(2);

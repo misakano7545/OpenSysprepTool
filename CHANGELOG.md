@@ -10,6 +10,12 @@
 - **冒烟测试补真实输入路径**（不走 dui 门面）：真鼠标消息弹出下拉弹层（ComboWnd）并
   点选第 2 项回写模型、点编辑框建出原生 EditWnd 后 `WM_CHAR` 输入中英文并回写模型且
   光标在末尾、`SetCursorPos` 悬停出 tooltip。
+- **TSBOX / TAPPMSGFORM / TTLMF 对话框内容区迁到 duilib**：新增 `DuiXmlHost`（对话框
+  内容子窗口宿主）与 `DuiMarkup`（拼 `<ScDialog>` XML）；外层仍是带标题栏的原生对话框
+  （拖动/关闭/模态循环照旧），客户区里两个单选 + 确定 / 两按钮提示框 / 任务表单（标签、
+  下拉、阶段按钮、编辑框、状态行）全部换成 `Sc*` 自绘控件，画法复用 `skin.cpp`。
+  弹窗冒烟测试（尺寸、按钮坐标、空路径校验、选择结果）同步改走 `duiClick`/`duiSetText`。
+  对话框内点确定不再在 duilib 通知栈里同步 `DestroyWindow`（改为延后关窗）。
 - **外壳也迁到 duilib**：主窗不再有原生导航按钮 / 窗口按钮 / 页脚 static ——
   外壳宿主窗口铺满 800x540，控件树是 `ScShell`（底色：蓝顶栏 + 过渡带 + 页脚线 +
   品牌区 + 页脚蓝圆徽）+ 5 个 `ScNav` 导航项 + 4 个 `ScNav` 窗口按钮 + `ScLabel`
@@ -27,8 +33,8 @@
     再走原来的动作与联动；`PagePanel` 只剩「当前页 + 模型绑定」的壳，原生控件那一套
     （CStatic/CEdit/CComboBox/CListView/CProgressBarCtrl 的创建、OnCtlColor、OnDrawItem）
     整块删掉。`--ui-shot` 七张图与迁移前逐页比：差异 0.13%–2.67%（列表表头/字体渲染口径），
-    像素验收 37 项与冒烟 403 项全绿。外壳已另行迁到 duilib（见上一条）；
-    TMFFUN/TTLMF/TSBOX/提示框四个对话框仍是原生控件
+    像素验收 37 项与冒烟 403 项全绿。外壳与 TSBOX/TAPPMSGFORM/TTLMF 对话框已另行
+    迁到 duilib（见上两条）；TMFFUN 高级设置总窗体仍是原生控件
 - **SC 配置导入（设置段 + `.sc` 归档）**：`ospt --import-sc <Scset.ini|Scdata.sc> [--out cfg.json]`
   - 新增 `core/scimport`：按 12 月重构源码（`D:\dev\scpt\reconstructed`）的键表把
     `[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` /

@@ -98,6 +98,74 @@ private:
     Impl* impl_ = nullptr;
 };
 
+// ---------------------------------------------------------------- 对话框内容宿主
+//
+// TSBOX / TAPPMSGFORM / TTLMF 等对话框的外层窗口仍是原生对话框（系统标题栏、
+// 拖动、关闭照旧），客户区换成一块 duilib 子窗口承载 Sc* 自绘控件；几何按 DFM
+// 客户区坐标。事件回传同 DuiPageEvents（onAction / onToggle / onEdit / onCombo）。
+class DuiXmlHost
+{
+public:
+    DuiXmlHost();
+    ~DuiXmlHost();
+    DuiXmlHost(const DuiXmlHost&) = delete;
+    DuiXmlHost& operator=(const DuiXmlHost&) = delete;
+
+    // xml 是整段 <Window><Font …/><ScDialog name="root">…</ScDialog></Window>
+    bool create(HWND parent, int width, int height, const std::wstring& xml, DuiPageEvents events);
+    void destroy();
+    HWND hwnd() const;
+    DuiCtl find(const char* name) const;
+
+private:
+    struct Impl;
+    Impl* impl_ = nullptr;
+};
+
+// 对话框 XML 拼装：控件一律 float 绝对定位，坐标 = DFM 客户区像素。
+class DuiMarkup
+{
+public:
+    DuiMarkup(int width, int height);
+    void label(
+        const char* name,
+        int x,
+        int y,
+        int width,
+        int height,
+        const std::wstring& text,
+        int align = 0,
+        bool wrap = false
+    );
+    void radio(
+        const char* name,
+        int x,
+        int y,
+        int width,
+        int height,
+        const std::wstring& text,
+        const char* group,
+        bool selected = false
+    );
+    void button(
+        const char* name, int x, int y, int width, int height, const std::wstring& text, bool visible = true
+    );
+    void edit(
+        const char* name,
+        int x,
+        int y,
+        int width,
+        int height,
+        const std::wstring& text,
+        bool numberOnly = false
+    );
+    void combo(const char* name, int x, int y, int width, int height);
+    std::wstring xml() const;
+
+private:
+    std::wstring xml_;
+};
+
 // ---------------------------------------------------------------- 控件门面
 
 std::wstring duiText(DuiCtl control);
@@ -109,7 +177,15 @@ void duiCommitEdit(DuiCtl control);
 bool duiClick(DuiCtl control);
 bool duiChecked(DuiCtl control);
 int duiComboCount(DuiCtl control);
+// 当前选中项序号（没有选中返回 -1）
+int duiComboCurSel(DuiCtl control);
+// 给下拉加一项（对话框用：选项在控件建好后按数据填）
+void duiComboAdd(DuiCtl control, const std::wstring& text);
+// 按钮选中态（对话框的阶段按钮这类互斥选择用；画成主色）
+void duiButtonSetActive(DuiCtl control, bool active);
 void duiComboSelect(DuiCtl control, int index);
+// 把键盘焦点给控件（编辑框会因此建出原生 EditWnd）
+void duiFocus(DuiCtl control);
 // 程序性改选中项（不触发 onCombo，联动同步用；index < 0 = 清空选中）
 void duiComboSetIndex(DuiCtl control, int index);
 int duiProgress(DuiCtl control);

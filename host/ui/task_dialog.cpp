@@ -1,29 +1,16 @@
 #include "task_dialog.hpp"
 
-#include "skin.hpp"
-
+#include <cstdlib>
 #include <string>
-#include <vector>
 
 #include <windows.h>
+
+#include "dui_page.hpp"
 
 namespace osp::ui {
 namespace {
 
 // ---- DFM 坐标（TTLMF.dfm，逐字） ----
-constexpr int kIdcTaskType = 4101;
-constexpr int kIdcRunMode = 4102;
-constexpr int kIdcRunWait = 4103;
-constexpr int kIdcWaitTime = 4104;
-constexpr int kIdcRunAfter = 4105;
-constexpr int kIdcRunPath = 4106;
-constexpr int kIdcRunPathEdit = 4107;
-constexpr int kIdcBrowse = 4108;
-constexpr int kIdcCmdLine = 4109;
-constexpr int kIdcSave = 4110;
-constexpr int kIdcPhaseBase = 4120; // Btn_RunPlan1..5
-
-// 图纸上五个阶段按钮的位置与顺序
 struct PhaseButton
 {
     const wchar_t* caption;
@@ -90,23 +77,6 @@ template <std::size_t N> int indexOf(const ComboItem (&items)[N], const std::str
     return 0;
 }
 
-std::wstring toWide(const std::string& text)
-{
-    if (text.empty())
-    {
-        return std::wstring();
-    }
-    const int size =
-        ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
-    if (size <= 0)
-    {
-        return std::wstring();
-    }
-    std::wstring out(static_cast<std::size_t>(size), L'\0');
-    ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), size);
-    return out;
-}
-
 std::string fromWide(const std::wstring& text)
 {
     if (text.empty())
@@ -127,17 +97,21 @@ std::string fromWide(const std::wstring& text)
     return out;
 }
 
-std::string textOf(HWND control)
+std::wstring toWideUtf8(const std::string& text)
 {
-    const int length = ::GetWindowTextLengthW(control);
-    if (length <= 0)
+    if (text.empty())
     {
-        return std::string();
+        return std::wstring();
     }
-    std::wstring buffer(static_cast<std::size_t>(length) + 1, L'\0');
-    ::GetWindowTextW(control, buffer.data(), length + 1);
-    buffer.resize(static_cast<std::size_t>(length));
-    return fromWide(buffer);
+    const int size =
+        ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    if (size <= 0)
+    {
+        return std::wstring();
+    }
+    std::wstring out(static_cast<std::size_t>(size), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), size);
+    return out;
 }
 
 struct DialogState
@@ -145,63 +119,75 @@ struct DialogState
     TaskDraft draft;
     bool confirmed = false;
     bool closed = false;
-    HWND taskType = nullptr;
-    HWND runMode = nullptr;
-    HWND runWait = nullptr;
-    HWND waitTime = nullptr;
-    HWND runAfter = nullptr;
-    HWND runPathEdit = nullptr;
-    HWND cmdLine = nullptr;
-    HWND status = nullptr;
-    HWND phaseButtons[5] = {};
+    HWND window = nullptr;
+    DuiXmlHost* host = nullptr;
+    int activePhase = 2;
 };
 
-BOOL CALLBACK setChildFont(HWND child, LPARAM font)
+void fillCombo(DuiCtl combo, const ComboItem* items, int count, int selected)
 {
-    ::SendMessageW(child, WM_SETFONT, static_cast<WPARAM>(font), TRUE);
-    return TRUE;
-}
-
-HWND makeLabel(HWND parent, const wchar_t* text, int x, int y, int width, int height)
-{
-    return ::CreateWindowExW(
-        0,
-        L"STATIC",
-        text,
-        WS_CHILD | WS_VISIBLE | SS_LEFT,
-        x,
-        y,
-        width,
-        height,
-        parent,
-        nullptr,
-        ::GetModuleHandleW(nullptr),
-        nullptr
-    );
-}
-
-HWND makeCombo(HWND parent, int id, int x, int y, int width, int height, const ComboItem* items, int count)
-{
-    HWND combo = ::CreateWindowExW(
-        0,
-        L"COMBOBOX",
-        L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        x,
-        y,
-        width,
-        height,
-        parent,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-        ::GetModuleHandleW(nullptr),
-        nullptr
-    );
     for (int i = 0; i < count; ++i)
     {
-        ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(items[i].text));
+        duiComboAdd(combo, items[i].text);
     }
-    ::SendMessageW(combo, CB_SETCURSEL, 0, 0);
-    return combo;
+    duiComboSetIndex(combo, selected);
+}
+
+// 五个阶段按钮：点哪个哪个亮，记录到草稿的 phase（图纸上是一排互斥按钮）
+void phaseActionCb(void* ctx, const std::string& id)
+{
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr || id.rfind("Btn_RunPlan", 0) != 0)
+    {
+        return;
+    }
+    const int phase = std::atoi(id.c_str() + 11);
+    if (phase < 0 || phase >= static_cast<int>(sizeof(kPhaseButtons) / sizeof(kPhaseButtons[0])))
+    {
+        return;
+    }
+    state->activePhase = phase;
+    state->draft.phase = kPhaseButtons[phase].phase;
+    for (int i = 0; i < 5; ++i)
+    {
+        duiButtonSetActive(state->host->find(("Btn_RunPlan" + std::to_string(i)).c_str()), i == phase);
+    }
+}
+
+void saveActionCb(void* ctx, const std::string& id)
+{
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr || id != "Btn_Save")
+    {
+        return;
+    }
+    DuiXmlHost* host = state->host;
+    const std::string target = fromWide(duiText(host->find("Ed_RunPath")));
+    if (target.empty())
+    {
+        // 图纸的 Lab_run 就是状态行：路径为空时把原因显示在这里，不弹二级对话框
+        duiSetText(host->find("Lab_run"), L"执行路径不能为空");
+        return;
+    }
+    state->draft.type = valueOf(kTaskTypes, duiComboCurSel(host->find("Cb_Tasktype")));
+    state->draft.windowStyle = valueOf(kRunModes, duiComboCurSel(host->find("Cb_RunMode")));
+    state->draft.waitMode = valueOf(kRunWaits, duiComboCurSel(host->find("Cb_RunWait")));
+    state->draft.cleanup = valueOf(kRunAfters, duiComboCurSel(host->find("Cb_RunAfter")));
+    state->draft.waitSeconds = std::atoi(fromWide(duiText(host->find("Sed_WaitTime"))).c_str());
+    state->draft.target = target;
+    state->draft.arguments = fromWide(duiText(host->find("Ed_CmdLine")));
+    // 没点过阶段按钮时按图纸默认「部署后」（与旧版 BM_CLICK 默认一致）
+    if (state->draft.phase.empty())
+    {
+        state->draft.phase = kPhaseButtons[state->activePhase].phase;
+    }
+    state->confirmed = true;
+    // 回调还在 duilib 的 SendNotify 栈上：同步 DestroyWindow 会把正在派发消息的
+    // 内容窗口拆掉（实测段错误），延后到消息循环里关
+    if (state->window != nullptr)
+    {
+        ::PostMessageW(state->window, WM_APP + 1, 0, 0);
+    }
 }
 
 LRESULT CALLBACK taskDialogProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -218,211 +204,132 @@ LRESULT CALLBACK taskDialogProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lP
         {
             return -1;
         }
+        state->window = wnd;
 
         // 标签：坐标逐字来自 DFM
-        makeLabel(wnd, L"任务类型:", 83, 72, 61, 21);
-        makeLabel(wnd, L"运行计划:", 83, 127, 61, 21);
-        makeLabel(wnd, L"运行方式:", 87, 176, 61, 21);
-        makeLabel(wnd, L"运行等待:", 279, 176, 61, 21);
-        makeLabel(wnd, L"等待时间:", 470, 176, 61, 21);
-        makeLabel(wnd, L"S", 626, 176, 17, 21);
-        makeLabel(wnd, L"执行路径:", 87, 224, 61, 21);
-        makeLabel(wnd, L"执行参数:", 87, 272, 61, 21);
-        makeLabel(wnd, L"善后处理:", 470, 272, 61, 21);
+        DuiMarkup markup(kTaskDialogWidth, kTaskDialogHeight);
+        markup.label("Lab_Tasktype", 83, 72, 61, 21, L"任务类型:");
+        markup.label("Lab_RunPlan", 83, 127, 61, 21, L"运行计划:");
+        markup.label("Lab_RunMode", 87, 176, 61, 21, L"运行方式:");
+        markup.label("Lab_RunWait", 279, 176, 61, 21, L"运行等待:");
+        markup.label("Lab_WaitTime", 470, 176, 61, 21, L"等待时间:");
+        markup.label("Lab_WaitTime_S", 626, 176, 17, 21, L"S");
+        markup.label("Lab_RunPath", 87, 224, 61, 21, L"执行路径:");
+        markup.label("Lab_CmdLine", 87, 272, 61, 21, L"执行参数:");
+        markup.label("Lab_RunAfter", 470, 272, 61, 21, L"善后处理:");
 
-        state->taskType = makeCombo(
-            wnd,
-            kIdcTaskType,
-            150,
-            67,
-            106,
-            26,
-            kTaskTypes,
-            static_cast<int>(sizeof(kTaskTypes) / sizeof(kTaskTypes[0]))
-        );
-        state->runMode = makeCombo(
-            wnd,
-            kIdcRunMode,
-            154,
-            171,
-            106,
-            26,
-            kRunModes,
-            static_cast<int>(sizeof(kRunModes) / sizeof(kRunModes[0]))
-        );
-        state->runWait = makeCombo(
-            wnd,
-            kIdcRunWait,
-            346,
-            171,
-            106,
-            26,
-            kRunWaits,
-            static_cast<int>(sizeof(kRunWaits) / sizeof(kRunWaits[0]))
-        );
-        state->runAfter = makeCombo(
-            wnd,
-            kIdcRunAfter,
-            537,
-            267,
-            106,
-            26,
-            kRunAfters,
-            static_cast<int>(sizeof(kRunAfters) / sizeof(kRunAfters[0]))
-        );
+        markup.combo("Cb_Tasktype", 150, 67, 106, 26);
+        markup.combo("Cb_RunMode", 154, 171, 106, 26);
+        markup.combo("Cb_RunWait", 346, 171, 106, 26);
+        markup.combo("Cb_RunAfter", 537, 267, 106, 26);
 
-        // 五个阶段按钮（图纸上 Pl_RunPlan 面板里横排）
+        // 五个阶段按钮（图纸上 Pl_RunPlan 面板里横排，原点 150,111）
         for (int i = 0; i < 5; ++i)
         {
             const PhaseButton& button = kPhaseButtons[i];
-            state->phaseButtons[i] = ::CreateWindowExW(
-                0,
-                L"BUTTON",
-                button.caption,
-                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+            markup.button(
+                ("Btn_RunPlan" + std::to_string(i)).c_str(),
                 150 + button.x,
                 111 + button.y,
                 button.width,
                 button.height,
-                wnd,
-                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcPhaseBase + i)),
-                ::GetModuleHandleW(nullptr),
-                nullptr
+                button.caption
             );
         }
 
-        state->waitTime = ::CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            L"EDIT",
-            L"0",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_RIGHT,
-            537,
-            171,
-            90,
-            26,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcWaitTime)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        makeCombo(wnd, kIdcRunPath, 154, 219, 106, 26, kRunModes, 1); // 路径类型下拉先给一项，避免空框
-        state->runPathEdit = ::CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            L"EDIT",
-            L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-            266,
-            219,
-            297,
-            26,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcRunPathEdit)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"浏览(&O)",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
-            569,
-            219,
-            75,
-            27,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcBrowse)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        state->cmdLine = ::CreateWindowExW(
-            WS_EX_CLIENTEDGE,
-            L"EDIT",
-            L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-            154,
-            267,
-            298,
-            26,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcCmdLine)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"添 加(&T)",
-            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
-            537,
-            330,
-            106,
-            27,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcSave)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        state->status = makeLabel(wnd, L"", 87, 336, 444, 15);
+        markup.edit("Sed_WaitTime", 537, 171, 90, 26, L"0", true);
+        markup.combo("Cb_RunPath", 154, 219, 106, 26); // 路径类型下拉先给一项，避免空框
+        markup.edit("Ed_RunPath", 266, 219, 297, 26, L"");
+        markup.button("Btn_Open", 569, 219, 75, 27, L"浏览(&O)");
+        markup.edit("Ed_CmdLine", 154, 267, 298, 26, L"");
+        markup.button("Btn_Save", 537, 330, 106, 27, L"添 加(&T)");
+        markup.label("Lab_run", 87, 336, 444, 15, L"");
+
+        DuiPageEvents events;
+        events.ctx = state;
+        events.onAction = [](void* ctx, const std::string& id) {
+            if (id == "Btn_Save")
+            {
+                saveActionCb(ctx, id);
+            }
+            else
+            {
+                phaseActionCb(ctx, id);
+            }
+        };
+        auto* host = new DuiXmlHost();
+        if (!host->create(wnd, kTaskDialogWidth, kTaskDialogHeight, markup.xml(), events))
+        {
+            delete host;
+            return -1;
+        }
+        state->host = host;
 
         // 初值回填
-        ::SendMessageW(state->taskType, CB_SETCURSEL, indexOf(kTaskTypes, state->draft.type), 0);
-        ::SendMessageW(state->runMode, CB_SETCURSEL, indexOf(kRunModes, state->draft.windowStyle), 0);
-        ::SendMessageW(state->runWait, CB_SETCURSEL, indexOf(kRunWaits, state->draft.waitMode), 0);
-        ::SendMessageW(state->runAfter, CB_SETCURSEL, indexOf(kRunAfters, state->draft.cleanup), 0);
-        ::SetWindowTextW(state->waitTime, toWide(std::to_string(state->draft.waitSeconds)).c_str());
-        ::SetWindowTextW(state->runPathEdit, toWide(state->draft.target).c_str());
-        ::SetWindowTextW(state->cmdLine, toWide(state->draft.arguments).c_str());
-        // Win10 的默认 GUI 字体是微软雅黑 9pt，比宋体宽：61px 的标签框装不下「任务类型:」，
-        // 第四个字折到第二行被裁掉（Win10 真屏实测）。套壳体的宋体 9pt，与主窗一致。
-        ::EnumChildWindows(wnd, setChildFont, reinterpret_cast<LPARAM>(skin::uiFont()));
-        ::SetFocus(state->runPathEdit);
+        fillCombo(
+            host->find("Cb_Tasktype"),
+            kTaskTypes,
+            static_cast<int>(sizeof(kTaskTypes) / sizeof(kTaskTypes[0])),
+            indexOf(kTaskTypes, state->draft.type)
+        );
+        fillCombo(
+            host->find("Cb_RunMode"),
+            kRunModes,
+            static_cast<int>(sizeof(kRunModes) / sizeof(kRunModes[0])),
+            indexOf(kRunModes, state->draft.windowStyle)
+        );
+        fillCombo(
+            host->find("Cb_RunWait"),
+            kRunWaits,
+            static_cast<int>(sizeof(kRunWaits) / sizeof(kRunWaits[0])),
+            indexOf(kRunWaits, state->draft.waitMode)
+        );
+        fillCombo(
+            host->find("Cb_RunAfter"),
+            kRunAfters,
+            static_cast<int>(sizeof(kRunAfters) / sizeof(kRunAfters[0])),
+            indexOf(kRunAfters, state->draft.cleanup)
+        );
+        duiComboAdd(host->find("Cb_RunPath"), kRunModes[0].text);
+        duiComboSetIndex(host->find("Cb_RunPath"), 0);
+        duiSetText(host->find("Sed_WaitTime"), std::to_wstring(state->draft.waitSeconds).c_str());
+        duiSetText(host->find("Ed_RunPath"), toWideUtf8(state->draft.target));
+        duiSetText(host->find("Ed_CmdLine"), toWideUtf8(state->draft.arguments));
+        // 初值：阶段按钮选中草稿里的阶段
+        for (int i = 0; i < 5; ++i)
+        {
+            if (state->draft.phase == kPhaseButtons[i].phase)
+            {
+                state->activePhase = i;
+            }
+        }
+        for (int i = 0; i < 5; ++i)
+        {
+            duiButtonSetActive(
+                host->find(("Btn_RunPlan" + std::to_string(i)).c_str()), i == state->activePhase
+            );
+        }
+        duiFocus(host->find("Ed_RunPath"));
         return 0;
     }
-    case WM_COMMAND: {
-        if (state == nullptr)
+    case WM_APP + 1:
+        ::DestroyWindow(wnd);
+        return 0;
+    case WM_KEYDOWN:
+        if (state != nullptr && state->host != nullptr)
         {
-            return 0;
-        }
-        const int id = LOWORD(wParam);
-        const int code = HIWORD(wParam);
-        if (id == kIdcSave && code == BN_CLICKED)
-        {
-            const std::string target = textOf(state->runPathEdit);
-            if (target.empty())
+            if (wParam == VK_RETURN)
             {
-                // 图纸的 Lab_run 就是状态行：路径为空时把原因显示在这里，不弹二级对话框
-                ::SetWindowTextW(state->status, L"执行路径不能为空");
+                duiClick(state->host->find("Btn_Save"));
                 return 0;
             }
-            state->draft.type =
-                valueOf(kTaskTypes, static_cast<int>(::SendMessageW(state->taskType, CB_GETCURSEL, 0, 0)));
-            state->draft.windowStyle =
-                valueOf(kRunModes, static_cast<int>(::SendMessageW(state->runMode, CB_GETCURSEL, 0, 0)));
-            state->draft.waitMode =
-                valueOf(kRunWaits, static_cast<int>(::SendMessageW(state->runWait, CB_GETCURSEL, 0, 0)));
-            state->draft.cleanup =
-                valueOf(kRunAfters, static_cast<int>(::SendMessageW(state->runAfter, CB_GETCURSEL, 0, 0)));
-            state->draft.waitSeconds = std::atoi(textOf(state->waitTime).c_str());
-            state->draft.target = target;
-            state->draft.arguments = textOf(state->cmdLine);
-            state->confirmed = true;
-            ::DestroyWindow(wnd);
-            return 0;
-        }
-        if (id >= kIdcPhaseBase && id < kIdcPhaseBase + 5 && code == BN_CLICKED)
-        {
-            // 五个阶段按钮是互斥选择：选中项记录到草稿的 phase
-            state->draft.phase = kPhaseButtons[id - kIdcPhaseBase].phase;
-            for (int i = 0; i < 5; ++i)
+            if (wParam == VK_ESCAPE)
             {
-                ::SendMessageW(
-                    state->phaseButtons[i], BM_SETSTATE, (kIdcPhaseBase + i) == id ? TRUE : FALSE, 0
-                );
+                ::SendMessageW(wnd, WM_CLOSE, 0, 0);
+                return 0;
             }
-            return 0;
         }
-        return 0;
-    }
+        break;
     case WM_CLOSE:
         if (state != nullptr)
         {
@@ -433,6 +340,12 @@ LRESULT CALLBACK taskDialogProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lP
     case WM_DESTROY:
         if (state != nullptr)
         {
+            if (state->host != nullptr)
+            {
+                state->host->destroy();
+                delete state->host;
+                state->host = nullptr;
+            }
             state->closed = true;
             ::SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
         }
@@ -490,6 +403,22 @@ HWND createDialog(void* ownerHwnd, DialogState* state, bool visible, bool withOw
     );
 }
 
+void centerOn(HWND dialog, HWND ownerHwnd)
+{
+    RECT target = {0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN)};
+    if (ownerHwnd != nullptr && ::IsWindow(ownerHwnd) != FALSE)
+    {
+        ::GetWindowRect(ownerHwnd, &target);
+    }
+    RECT window = {};
+    ::GetWindowRect(dialog, &window);
+    const int width = window.right - window.left;
+    const int height = window.bottom - window.top;
+    const int x = target.left + ((target.right - target.left) - width) / 2;
+    const int y = target.top + ((target.bottom - target.top) - height) / 2;
+    ::SetWindowPos(dialog, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 } // namespace
 
 bool showTaskDialog(void* ownerHwnd, TaskDraft& draft)
@@ -511,17 +440,25 @@ bool showTaskDialog(void* ownerHwnd, TaskDraft& draft)
         return false;
     }
 
+    centerOn(dialog, static_cast<HWND>(ownerHwnd));
     ::EnableWindow(static_cast<HWND>(ownerHwnd), FALSE);
     MSG message = {};
     while (!state.closed && ::GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        if (::IsDialogMessageW(dialog, &message) == FALSE)
+        if (message.message == WM_KEYDOWN && (message.wParam == VK_RETURN || message.wParam == VK_ESCAPE) &&
+            ::IsChild(dialog, message.hwnd) != FALSE)
         {
-            ::TranslateMessage(&message);
-            ::DispatchMessageW(&message);
+            ::SendMessageW(dialog, message.message, message.wParam, 0);
+            continue;
         }
+        ::TranslateMessage(&message);
+        ::DispatchMessageW(&message);
     }
     ::EnableWindow(static_cast<HWND>(ownerHwnd), TRUE);
+    if (::IsWindow(static_cast<HWND>(ownerHwnd)) != FALSE)
+    {
+        ::SetActiveWindow(static_cast<HWND>(ownerHwnd));
+    }
 
     if (state.confirmed)
     {
@@ -544,6 +481,7 @@ bool smokeTaskDialog(void* ownerHwnd, std::string& detail)
         detail = "创建 TTLMF 弹窗失败，GetLastError=" + std::to_string(::GetLastError());
         return false;
     }
+    DuiXmlHost* host = state.host;
 
     RECT client = {};
     ::GetClientRect(dialog, &client);
@@ -555,19 +493,19 @@ bool smokeTaskDialog(void* ownerHwnd, std::string& detail)
         ::DestroyWindow(dialog);
         return false;
     }
-    if (state.taskType == nullptr || state.runMode == nullptr || state.runWait == nullptr ||
-        state.waitTime == nullptr || state.runAfter == nullptr || state.runPathEdit == nullptr ||
-        state.cmdLine == nullptr || state.status == nullptr)
+    if (host == nullptr || host->find("Cb_Tasktype") == nullptr || host->find("Cb_RunMode") == nullptr ||
+        host->find("Cb_RunWait") == nullptr || host->find("Sed_WaitTime") == nullptr ||
+        host->find("Cb_RunAfter") == nullptr || host->find("Ed_RunPath") == nullptr ||
+        host->find("Ed_CmdLine") == nullptr || host->find("Lab_run") == nullptr ||
+        host->find("Btn_Save") == nullptr)
     {
         detail = "TTLMF 控件缺失";
         ::DestroyWindow(dialog);
         return false;
     }
-
-    // 五个阶段按钮要都在
     for (int i = 0; i < 5; ++i)
     {
-        if (state.phaseButtons[i] == nullptr)
+        if (host->find(("Btn_RunPlan" + std::to_string(i)).c_str()) == nullptr)
         {
             detail = "阶段按钮 Btn_RunPlan" + std::to_string(i + 1) + " 缺失";
             ::DestroyWindow(dialog);
@@ -576,33 +514,30 @@ bool smokeTaskDialog(void* ownerHwnd, std::string& detail)
     }
 
     // 空路径点「添加」必须被拦下（图纸的 Lab_run 状态行给出原因）
-    HWND save = ::GetDlgItem(dialog, kIdcSave);
-    if (save == nullptr)
-    {
-        detail = "添加按钮缺失";
-        ::DestroyWindow(dialog);
-        return false;
-    }
-    ::SendMessageW(save, BM_CLICK, 0, 0);
+    duiClick(host->find("Btn_Save"));
     if (state.confirmed)
     {
         detail = "空路径竟然通过了校验";
         ::DestroyWindow(dialog);
         return false;
     }
-    if (textOf(state.status).find("执行路径") == std::string::npos)
+    if (fromWide(duiText(host->find("Lab_run"))).find("执行路径") == std::string::npos)
     {
-        detail = "空路径时状态行没有给出原因：" + textOf(state.status);
+        detail = "空路径时状态行没有给出原因：" + fromWide(duiText(host->find("Lab_run")));
         ::DestroyWindow(dialog);
         return false;
     }
 
-    // 填上路径再点：应当确认，并把五个字段带出来
-    ::SetWindowTextW(state.runPathEdit, L"C:\\Windows\\System32\\notepad.exe");
-    ::SetWindowTextW(state.cmdLine, L"/quiet");
-    ::SendMessageW(state.phaseButtons[2], BM_CLICK, 0, 0); // 部署后
-    ::SendMessageW(save, BM_CLICK, 0, 0);
-    if (!state.confirmed)
+    // 填上路径再点：应当确认，并把字段带出来
+    duiSetText(host->find("Ed_RunPath"), L"C:\\Windows\\System32\\notepad.exe");
+    duiSetText(host->find("Ed_CmdLine"), L"/quiet");
+    duiClick(host->find("Btn_RunPlan2")); // 部署后
+    duiClick(host->find("Btn_Save"));
+    const bool confirmed = state.confirmed;
+    // 状态是栈上的：必须在 smoke 返回前把窗口拆掉（回调里 post 的关闭消息不能在
+    // state 析构之后再执行）
+    ::DestroyWindow(dialog);
+    if (!confirmed)
     {
         detail = "填好路径后仍未能确认";
         return false;

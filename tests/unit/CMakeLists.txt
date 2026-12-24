@@ -51,10 +51,12 @@ target_sources(osp_unit_tests PRIVATE
   ${CMAKE_SOURCE_DIR}/host/ui/task_dialog.cpp
   ${CMAKE_SOURCE_DIR}/host/ui/skin.cpp
   ${CMAKE_SOURCE_DIR}/host/ui/tmffun.cpp
+  # 对话框内容区与页面宿主（duilib 控件树 + dui* 门面）：弹窗冒烟走的就是它
+  ${CMAKE_SOURCE_DIR}/host/ui/dui_page.cpp
 )
 target_include_directories(osp_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/host/ui)
 
-target_link_libraries(osp_unit_tests PRIVATE osp::core user32 gdi32 comctl32)
+target_link_libraries(osp_unit_tests PRIVATE osp::core duilib user32 gdi32 comctl32)
 target_include_directories(osp_unit_tests PRIVATE
   ${CMAKE_SOURCE_DIR}/third_party
   ${CMAKE_SOURCE_DIR}/third_party/pugixml

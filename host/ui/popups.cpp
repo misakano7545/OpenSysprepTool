@@ -5,6 +5,8 @@
 
 #include <windows.h>
 
+#include "dui_page.hpp"
+
 namespace osp::ui {
 namespace {
 
@@ -25,10 +27,6 @@ constexpr int kButtonX = 184;
 constexpr int kButtonY = 81;
 constexpr int kButtonW = 73;
 constexpr int kButtonH = 27;
-
-constexpr int kIdcRadioSilent = 4001;
-constexpr int kIdcRadioShow = 4002;
-constexpr int kIdcOk = 4003;
 
 std::wstring toWideUtf8(const std::string& text)
 {
@@ -66,10 +64,62 @@ struct DialogState
     bool silent = true;
     bool confirmed = false;
     bool closed = false;
-    HWND silentRadio = nullptr;
-    HWND showRadio = nullptr;
-    HWND okButton = nullptr;
+    HWND window = nullptr;
+    DuiXmlHost* host = nullptr;
 };
+
+// 内容区是 duilib（Sc* 自绘控件）：单选切换 / 点确定都走 DuiPageEvents 回来
+void choiceToggleCb(void* ctx, const std::string& id, bool checked)
+{
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr || !checked)
+    {
+        return;
+    }
+    if (id == "Rb_Silence")
+    {
+        state->silent = true;
+    }
+    else if (id == "Rb_Show")
+    {
+        state->silent = false;
+    }
+}
+
+void choiceActionCb(void* ctx, const std::string& id)
+{
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr || id != "Btn_Ok")
+    {
+        return;
+    }
+    state->confirmed = true;
+    // 回调还在 duilib 的 SendNotify 栈上：同步 DestroyWindow 会把正在派发消息的
+    // 内容窗口拆掉（实测段错误），延后到消息循环里关
+    if (state->window != nullptr)
+    {
+        ::PostMessageW(state->window, WM_APP + 1, 0, 0);
+    }
+}
+
+// 模态循环：回车 / Esc 交给对话框窗口自己处理（旧版靠 IsDialogMessage 的 IDOK /
+// IDCANCEL；duilib 子窗口不认这两个键，Esc 还可能把内容区窗口关掉）
+bool runDialogLoop(HWND dialog, const bool& closed)
+{
+    MSG message = {};
+    while (!closed && ::GetMessageW(&message, nullptr, 0, 0) > 0)
+    {
+        if (message.message == WM_KEYDOWN && (message.wParam == VK_RETURN || message.wParam == VK_ESCAPE) &&
+            ::IsChild(dialog, message.hwnd) != FALSE)
+        {
+            ::SendMessageW(dialog, WM_KEYDOWN, message.wParam, 0);
+            continue;
+        }
+        ::TranslateMessage(&message);
+        ::DispatchMessageW(&message);
+    }
+    return true;
+}
 
 LRESULT CALLBACK choiceProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -85,74 +135,63 @@ LRESULT CALLBACK choiceProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
         {
             return -1;
         }
+        state->window = wnd;
 
-        state->silentRadio = ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            radioSilentText(state->kind),
-            WS_CHILD | WS_VISIBLE | WS_GROUP | BS_AUTORADIOBUTTON | WS_TABSTOP,
+        DuiMarkup markup(kChoiceClientWidth, kChoiceClientHeight);
+        markup.radio(
+            "Rb_Silence",
             kPageX + kRadioSilentX,
             kPageY + kRadioSilentY,
             kRadioSilentW,
             kRadioSilentH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcRadioSilent)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
+            radioSilentText(state->kind),
+            "choice",
+            state->silent
         );
-        state->showRadio = ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            radioShowText(state->kind),
-            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_TABSTOP,
+        markup.radio(
+            "Rb_Show",
             kPageX + kRadioShowX,
             kPageY + kRadioShowY,
             kRadioShowW,
             kRadioShowH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcRadioShow)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
+            radioShowText(state->kind),
+            "choice",
+            !state->silent
         );
-        state->okButton = ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"确定(&K)",
-            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
-            kPageX + kButtonX,
-            kPageY + kButtonY,
-            kButtonW,
-            kButtonH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcOk)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
+        markup.button("Btn_Ok", kPageX + kButtonX, kPageY + kButtonY, kButtonW, kButtonH, L"确定(&K)");
 
-        ::SendMessageW(state->silentRadio, BM_SETCHECK, BST_CHECKED, 0);
-        ::SetFocus(state->okButton);
+        DuiPageEvents events;
+        events.ctx = state;
+        events.onToggle = &choiceToggleCb;
+        events.onAction = &choiceActionCb;
+        auto* host = new DuiXmlHost();
+        if (!host->create(wnd, kChoiceClientWidth, kChoiceClientHeight, markup.xml(), events))
+        {
+            delete host;
+            return -1;
+        }
+        state->host = host;
+        duiFocus(host->find("Btn_Ok"));
         return 0;
     }
-    case WM_COMMAND: {
-        if (state == nullptr)
-        {
-            return 0;
-        }
-        const int id = LOWORD(wParam);
-        const int code = HIWORD(wParam);
-        if (id == kIdcOk && code == BN_CLICKED)
-        {
-            state->silent = ::SendMessageW(state->silentRadio, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            state->confirmed = true;
-            ::DestroyWindow(wnd);
-            return 0;
-        }
-        if ((id == kIdcRadioSilent || id == kIdcRadioShow) && code == BN_CLICKED)
-        {
-            state->silent = id == kIdcRadioSilent;
-        }
+    case WM_APP + 1:
+        ::DestroyWindow(wnd);
         return 0;
-    }
+    case WM_KEYDOWN:
+        if (state != nullptr && state->host != nullptr)
+        {
+            if (wParam == VK_RETURN)
+            {
+                duiClick(state->host->find("Btn_Ok"));
+                return 0;
+            }
+            if (wParam == VK_ESCAPE)
+            {
+                ::SendMessageW(wnd, WM_CLOSE, 0, 0);
+                return 0;
+            }
+        }
+        break;
     case WM_CLOSE:
         if (state != nullptr)
         {
@@ -160,16 +199,15 @@ LRESULT CALLBACK choiceProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
         }
         ::DestroyWindow(wnd);
         return 0;
-    case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE)
-        {
-            ::SendMessageW(wnd, WM_CLOSE, 0, 0);
-            return 0;
-        }
-        break;
     case WM_DESTROY:
         if (state != nullptr)
         {
+            if (state->host != nullptr)
+            {
+                state->host->destroy();
+                delete state->host;
+                state->host = nullptr;
+            }
             state->closed = true;
             ::SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
         }
@@ -258,23 +296,9 @@ ChoiceResult showChoiceDialog(void* ownerHwnd, ChoiceKind kind, bool silentDefau
         return result;
     }
 
-    // 默认选中项显式摆位：AUTORADIOBUTTON 只在用户点击时互斥，
-    // 程序设置勾选状态必须自己清掉另一个
-    ::SendMessageW(state.silentRadio, BM_SETCHECK, silentDefault ? BST_CHECKED : BST_UNCHECKED, 0);
-    ::SendMessageW(state.showRadio, BM_SETCHECK, silentDefault ? BST_UNCHECKED : BST_CHECKED, 0);
-
     centerOn(dialog, static_cast<HWND>(ownerHwnd));
     ::EnableWindow(static_cast<HWND>(ownerHwnd), FALSE);
-
-    MSG message = {};
-    while (!state.closed && ::GetMessageW(&message, nullptr, 0, 0) > 0)
-    {
-        if (::IsDialogMessageW(dialog, &message) == FALSE)
-        {
-            ::TranslateMessage(&message);
-            ::DispatchMessageW(&message);
-        }
-    }
+    runDialogLoop(dialog, state.closed);
 
     ::EnableWindow(static_cast<HWND>(ownerHwnd), TRUE);
     if (::IsWindow(static_cast<HWND>(ownerHwnd)) != FALSE)
@@ -309,16 +333,18 @@ bool smokeChoiceDialog(void* ownerHwnd, ChoiceKind kind, std::string& detail)
         ::DestroyWindow(dialog);
         return false;
     }
-    if (state.silentRadio == nullptr || state.showRadio == nullptr || state.okButton == nullptr)
+    DuiCtl silentRadio = state.host == nullptr ? nullptr : state.host->find("Rb_Silence");
+    DuiCtl showRadio = state.host == nullptr ? nullptr : state.host->find("Rb_Show");
+    DuiCtl okButton = state.host == nullptr ? nullptr : state.host->find("Btn_Ok");
+    if (silentRadio == nullptr || showRadio == nullptr || okButton == nullptr)
     {
         detail = "弹窗控件缺失（单选或确定按钮没建起来）";
         ::DestroyWindow(dialog);
         return false;
     }
 
-    RECT ok = {};
-    ::GetWindowRect(state.okButton, &ok);
-    ::MapWindowPoints(nullptr, dialog, reinterpret_cast<LPPOINT>(&ok), 2);
+    // duiRect 是内容窗口客户区坐标，内容窗口贴对话框客户区 (0,0) —— 与对话框客户区一致
+    const RECT ok = duiRect(okButton);
     const int expectedX = kPageX + kButtonX;
     const int expectedY = kPageY + kButtonY;
     if (std::abs(ok.left - expectedX) > 1 || std::abs(ok.top - expectedY) > 1)
@@ -330,9 +356,9 @@ bool smokeChoiceDialog(void* ownerHwnd, ChoiceKind kind, std::string& detail)
     }
 
     // 选「倒计时」再点确定：结果必须带回 confirmed=true / silent=false
-    ::SendMessageW(state.silentRadio, BM_SETCHECK, BST_UNCHECKED, 0);
-    ::SendMessageW(state.showRadio, BM_SETCHECK, BST_CHECKED, 0);
-    ::SendMessageW(state.okButton, BM_CLICK, 0, 0);
+    duiClick(showRadio);
+    duiClick(okButton);
+    ::DestroyWindow(dialog);
     if (!state.confirmed || state.silent)
     {
         detail = std::string("点确定后结果不对：confirmed=") + (state.confirmed ? "1" : "0") +
@@ -366,21 +392,39 @@ constexpr int kMsgCloseX = 456;
 constexpr int kMsgCloseW = 24;
 constexpr int kMsgCloseH = 20;
 
-constexpr int kIdcMsgBigOk = 4201;
-constexpr int kIdcMsgExit = 4202;
-constexpr int kIdcMsgOk = 4203;
-constexpr int kIdcMsgClose = 4204;
-
 struct MessageState
 {
     MessageKind kind = MessageKind::Info;
     bool confirmed = false;
     bool closed = false;
-    HWND bigOk = nullptr;
-    HWND exitButton = nullptr;
-    HWND okButton = nullptr;
-    HWND tip = nullptr;
+    HWND window = nullptr;
+    DuiXmlHost* host = nullptr;
 };
+
+void messageActionCb(void* ctx, const std::string& id)
+{
+    auto* state = static_cast<MessageState*>(ctx);
+    if (state == nullptr)
+    {
+        return;
+    }
+    if (id == "Btn_Ok" || id == "Btn_Bigok")
+    {
+        state->confirmed = true;
+    }
+    else if (id == "Btn_Exit" || id == "Btn_Close")
+    {
+        state->confirmed = false;
+    }
+    else
+    {
+        return;
+    }
+    if (state->window != nullptr)
+    {
+        ::PostMessageW(state->window, WM_APP + 1, 0, 0);
+    }
+}
 
 LRESULT CALLBACK messageProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -396,140 +440,60 @@ LRESULT CALLBACK messageProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lPara
         {
             return -1;
         }
-
-        // 标题行的产品名：SC 那里写的是它的品牌名，我们不搬，用自己的
-        ::CreateWindowExW(
-            0,
-            L"STATIC",
-            L"OpenSysprepTool",
-            WS_CHILD | WS_VISIBLE | SS_LEFT,
-            kMsgLittleX,
-            kMsgLittleY,
-            kMsgLittleW,
-            kMsgLittleH,
-            wnd,
-            nullptr,
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        state->tip = ::CreateWindowExW(
-            0,
-            L"STATIC",
-            L"",
-            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_EDITCONTROL,
-            kMsgTipX,
-            kMsgTipY,
-            kMsgTipW,
-            kMsgTipH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(0)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-
-        state->bigOk = ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"确定(&K)",
-            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
-            0,
-            kMsgButtonY,
-            kMsgBigOkW,
-            kMsgButtonH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcMsgBigOk)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        state->exitButton = ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"取消(&E)",
-            WS_CHILD | WS_TABSTOP,
-            0,
-            kMsgButtonY,
-            kMsgHalfW,
-            kMsgButtonH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcMsgExit)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        state->okButton = ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"确定(&K)",
-            WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON,
-            kMsgHalfW,
-            kMsgButtonY,
-            kMsgHalfW,
-            kMsgButtonH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcMsgOk)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        ::CreateWindowExW(
-            0,
-            L"BUTTON",
-            L"",
-            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            kMsgCloseX,
-            0,
-            kMsgCloseW,
-            kMsgCloseH,
-            wnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcMsgClose)),
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
+        state->window = wnd;
 
         // 两种模式：Info 只留整条宽度的「确定」；Confirm 换成「取消 / 确定」两半
         const bool confirm = state->kind == MessageKind::Confirm;
-        ::ShowWindow(state->bigOk, confirm ? SW_HIDE : SW_SHOW);
-        ::ShowWindow(state->exitButton, confirm ? SW_SHOW : SW_HIDE);
-        ::ShowWindow(state->okButton, confirm ? SW_SHOW : SW_HIDE);
-        ::SetFocus(confirm ? state->okButton : state->bigOk);
+        DuiMarkup markup(kMessageClientWidth, kMessageClientHeight);
+        // 标题行的产品名：SC 那里写的是它的品牌名，我们不搬，用自己的
+        markup.label("Lab_little", kMsgLittleX, kMsgLittleY, kMsgLittleW, kMsgLittleH, L"OpenSysprepTool");
+        markup.label("lbTip", kMsgTipX, kMsgTipY, kMsgTipW, kMsgTipH, L"", 0, true);
+        markup.button("Btn_Bigok", 0, kMsgButtonY, kMsgBigOkW, kMsgButtonH, L"确定(&K)", !confirm);
+        markup.button("Btn_Exit", 0, kMsgButtonY, kMsgHalfW, kMsgButtonH, L"取消(&E)", confirm);
+        markup.button("Btn_Ok", kMsgHalfW, kMsgButtonY, kMsgHalfW, kMsgButtonH, L"确定(&K)", confirm);
+        markup.button("Btn_Close", kMsgCloseX, 0, kMsgCloseW, kMsgCloseH, L"×");
+
+        DuiPageEvents events;
+        events.ctx = state;
+        events.onAction = &messageActionCb;
+        auto* host = new DuiXmlHost();
+        if (!host->create(wnd, kMessageClientWidth, kMessageClientHeight, markup.xml(), events))
+        {
+            delete host;
+            return -1;
+        }
+        state->host = host;
+        duiFocus(host->find(confirm ? "Btn_Ok" : "Btn_Bigok"));
         return 0;
     }
-    case WM_COMMAND: {
-        if (state == nullptr)
-        {
-            return 0;
-        }
-        const int id = LOWORD(wParam);
-        if (HIWORD(wParam) != BN_CLICKED)
-        {
-            return 0;
-        }
-        if (id == kIdcMsgOk || id == kIdcMsgBigOk)
-        {
-            state->confirmed = true;
-            ::DestroyWindow(wnd);
-            return 0;
-        }
-        if (id == kIdcMsgExit || id == kIdcMsgClose)
-        {
-            state->confirmed = false;
-            ::DestroyWindow(wnd);
-            return 0;
-        }
+    case WM_APP + 1:
+        ::DestroyWindow(wnd);
         return 0;
-    }
     case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE)
+        if (state != nullptr && state->host != nullptr)
         {
-            if (state != nullptr)
+            if (wParam == VK_RETURN)
+            {
+                duiClick(state->host->find(state->kind == MessageKind::Confirm ? "Btn_Ok" : "Btn_Bigok"));
+                return 0;
+            }
+            if (wParam == VK_ESCAPE)
             {
                 state->confirmed = false;
+                ::DestroyWindow(wnd);
+                return 0;
             }
-            ::DestroyWindow(wnd);
-            return 0;
         }
         break;
     case WM_DESTROY:
         if (state != nullptr)
         {
+            if (state->host != nullptr)
+            {
+                state->host->destroy();
+                delete state->host;
+                state->host = nullptr;
+            }
             state->closed = true;
             ::SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
         }
@@ -600,19 +564,13 @@ MessageResult showMessageDialog(void* ownerHwnd, const std::string& text, Messag
     {
         return result;
     }
-    ::SetWindowTextW(state.tip, toWideUtf8(text).c_str());
+    if (state.host != nullptr)
+    {
+        duiSetText(state.host->find("lbTip"), toWideUtf8(text));
+    }
     centerOn(dialog, static_cast<HWND>(ownerHwnd));
     ::EnableWindow(static_cast<HWND>(ownerHwnd), FALSE);
-
-    MSG message = {};
-    while (!state.closed && ::GetMessageW(&message, nullptr, 0, 0) > 0)
-    {
-        if (::IsDialogMessageW(dialog, &message) == FALSE)
-        {
-            ::TranslateMessage(&message);
-            ::DispatchMessageW(&message);
-        }
-    }
+    runDialogLoop(dialog, state.closed);
 
     ::EnableWindow(static_cast<HWND>(ownerHwnd), TRUE);
     if (::IsWindow(static_cast<HWND>(ownerHwnd)) != FALSE)
@@ -645,24 +603,27 @@ bool smokeMessageDialog(void* ownerHwnd, std::string& detail)
         return false;
     }
 
-    // Confirm 模式：取消/确定可见，整条宽度的确定隐藏
-    if (state.exitButton == nullptr || state.okButton == nullptr || state.bigOk == nullptr ||
-        state.tip == nullptr)
+    DuiCtl exitButton = state.host == nullptr ? nullptr : state.host->find("Btn_Exit");
+    DuiCtl okButton = state.host == nullptr ? nullptr : state.host->find("Btn_Ok");
+    DuiCtl bigOk = state.host == nullptr ? nullptr : state.host->find("Btn_Bigok");
+    DuiCtl tip = state.host == nullptr ? nullptr : state.host->find("lbTip");
+    if (exitButton == nullptr || okButton == nullptr || bigOk == nullptr || tip == nullptr)
     {
         detail = "提示框控件缺失";
         ::DestroyWindow(dialog);
         return false;
     }
-    if (::IsWindowVisible(state.exitButton) != FALSE || ::IsWindowVisible(state.okButton) != FALSE)
+    // Confirm 模式：取消 / 确定可见，整条宽度的「确定」隐藏
+    if (!duiIsVisible(exitButton) || !duiIsVisible(okButton) || duiIsVisible(bigOk))
     {
-        detail = "Confirm 模式下两个半宽按钮应当可见（窗口未上屏时 IsWindowVisible 为假，这里跳过）";
+        detail = "Confirm 模式下按钮可见性不对";
+        ::DestroyWindow(dialog);
+        return false;
     }
 
     // 正文回显
-    ::SetWindowTextW(state.tip, L"测试提示正文");
-    wchar_t buffer[64] = {};
-    ::GetWindowTextW(state.tip, buffer, 64);
-    if (std::wstring(buffer) != L"测试提示正文")
+    duiSetText(tip, L"测试提示正文");
+    if (duiText(tip) != L"测试提示正文")
     {
         detail = "正文没有回显到 lbTip";
         ::DestroyWindow(dialog);
@@ -670,8 +631,10 @@ bool smokeMessageDialog(void* ownerHwnd, std::string& detail)
     }
 
     // 点「确定」应当返回确认
-    ::SendMessageW(state.okButton, BM_CLICK, 0, 0);
-    if (!state.confirmed)
+    duiClick(okButton);
+    const bool confirmed = state.confirmed;
+    ::DestroyWindow(dialog);
+    if (!confirmed)
     {
         detail = "点确定后没有返回确认";
         return false;
