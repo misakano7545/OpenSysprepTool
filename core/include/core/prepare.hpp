@@ -91,9 +91,13 @@ struct Action
 
     bool requiresReboot = false;
     bool irreversible = false;
-    // 命令类动作的撤销命令（如 bcdedit /set ... 写回原值）。
-    // 非空时执行后会写进 journal，--rollback 逆序跑它。
+    // 命令类动作的撤销说明（如 bcdedit /set ... 写回原值）。
+    // 只用于界面/日志展示；回滚日志不会持久化或执行命令字符串。
     std::string undoCommand;
+    // 结构化撤销类型（白名单）：hibernateOff 表示回滚时重新拼
+    // powercfg /hibernate off；bcdTimeout 用 oldSeconds 重新拼 bcdedit /timeout。
+    std::string undoKind;
+    std::int32_t oldSeconds = -1; // bcdTimeout 回滚用（n 秒）
     // 清理类命令允许非 0 退出码：net stop 一个本来没跑的服务会返回 3521，
     // 这不是失败。置 true 时只记日志与告警，不中止。
     bool tolerateNonZeroExit = false;
@@ -212,12 +216,19 @@ struct JournalEntry
     std::string from;
     std::string to;
     std::string path;
+    // 旧版日志里的撤销命令字段，只用于读取 v1 并严格转换；新日志不再写入。
     std::string undoCommand;
+    // bcdTimeout：旧的启动菜单超时秒数（结构化数字，回滚时重建命令）。
+    int oldSeconds = -1;
+    // replaceFile / deleteFile：覆盖或删除前备份的文件路径。
+    std::string backup;
 };
 
 struct Journal
 {
-    int schemaVersion = 1;
+    // v2：撤销动作改为结构化白名单（bcdTimeout / hibernateOff），不再执行
+    // 日志里的命令字符串。v1 仍可读取，但只接受可识别的旧格式。
+    int schemaVersion = 2;
     std::string createdAt;
     std::vector<JournalEntry> entries;
 };

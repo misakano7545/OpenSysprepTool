@@ -9,6 +9,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <iphlpapi.h>
 #include <sddl.h>
 
@@ -858,13 +859,24 @@ bool runCommand(const Action& action, ExecResult& result, std::string& error)
         result.warnings.push_back("命令退出码 " + std::to_string(code) + "（已容忍）：" + commandLine);
     }
 
-    if (!action.undoCommand.empty())
+    // 回滚日志只记结构化撤销类型，不接受任意命令字符串。
+    if (!action.undoKind.empty())
     {
-        JournalEntry entry;
-        entry.actionId = action.id;
-        entry.kind = "command";
-        entry.undoCommand = action.undoCommand;
-        result.journal.entries.push_back(entry);
+        if (action.undoKind == "hibernateOff")
+        {
+            JournalEntry entry;
+            entry.actionId = action.id;
+            entry.kind = "hibernateOff";
+            result.journal.entries.push_back(entry);
+        }
+        else
+        {
+            result.warnings.push_back("动作声明了未知的撤销类型，已跳过回滚记录：" + action.id);
+        }
+    }
+    else if (!action.undoCommand.empty())
+    {
+        result.warnings.push_back("动作只提供了命令字符串、没有结构化撤销类型，已跳过回滚记录：" + action.id);
     }
     return true;
 }
@@ -1117,6 +1129,90 @@ bool moveTree(const Action& action, ExecResult& result, std::string& error)
     return true;
 }
 
+// 覆盖/删除文件前把原文件备份到 %TEMP%\osp-backup-*，回滚时还原。
+// 随机名 + 仅允许回滚读取同一前缀下的备份，避免被篡改的日志借备份路径读写任意文件。
+bool isSafeBackupPath(const fs::path& backup)
+{
+    std::error_code ec;
+    const fs::path abs = fs::absolute(backup, ec).lexically_normal();
+    const fs::path temp = fs::absolute(fs::temp_directory_path(ec), ec).lexically_normal();
+    if (ec || !abs.is_absolute() || !temp.is_absolute())
+    {
+        return false;
+    }
+    std::string absText = toUtf8Path(abs);
+    std::string tempText = toUtf8Path(temp);
+    const auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        return text;
+    };
+    absText = lower(absText);
+    tempText = lower(tempText);
+    while (!tempText.empty() && (tempText.back() == '\\' || tempText.back() == '/'))
+    {
+        tempText.pop_back();
+    }
+    const std::string prefix = tempText + "\\osp-backup-";
+    if (absText.size() <= prefix.size() || absText.compare(0, prefix.size(), prefix) != 0)
+    {
+        return false;
+    }
+    // 备份必须直接位于 %TEMP% 下（名字里不允许再出现路径分隔符）
+    return absText.find_first_of("\\/", prefix.size()) == std::string::npos;
+}
+
+bool makeBackupPath(fs::path& backup, std::string& error)
+{
+    for (int attempt = 0; attempt < 16; ++attempt)
+    {
+        unsigned char bytes[8] = {};
+        if (::BCryptGenRandom(
+                nullptr, bytes, static_cast<ULONG>(sizeof(bytes)), BCRYPT_USE_SYSTEM_PREFERRED_RNG
+            ) != 0)
+        {
+            error = "生成备份文件名失败（BCryptGenRandom）";
+            return false;
+        }
+        char buffer[17] = {};
+        for (std::size_t i = 0; i < sizeof(bytes); ++i)
+        {
+            std::snprintf(buffer + i * 2, 3, "%02x", static_cast<unsigned int>(bytes[i]));
+        }
+        backup = fs::temp_directory_path() / (std::string("osp-backup-") + buffer);
+        if (!fs::exists(backup))
+        {
+            return true;
+        }
+    }
+    error = "无法生成唯一的备份文件名";
+    return false;
+}
+
+bool backupTargetFile(const fs::path& target, std::string& backupUtf8, std::string& error)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(target, ec))
+    {
+        error = "目标不是普通文件：" + toUtf8Path(target);
+        return false;
+    }
+    fs::path backup;
+    if (!makeBackupPath(backup, error))
+    {
+        return false;
+    }
+    fs::copy_file(target, backup, fs::copy_options::none, ec);
+    if (ec)
+    {
+        error = "备份旧文件失败（" + toUtf8Path(target) + " → " + toUtf8Path(backup) + "）：" + ec.message();
+        return false;
+    }
+    backupUtf8 = toUtf8Path(backup);
+    return true;
+}
+
 // 单个文件复制（任务栏固定的快捷方式走这条）
 bool copyOneFile(const Action& action, ExecResult& result, std::string& error)
 {
@@ -1124,30 +1220,81 @@ bool copyOneFile(const Action& action, ExecResult& result, std::string& error)
     const std::filesystem::path target = osp::win7::pathFromUtf8(action.destination);
     std::error_code ec;
     std::filesystem::create_directories(target.parent_path(), ec);
+    if (ec)
+    {
+        error = "创建目标目录失败：" + action.destination + "（" + ec.message() + "）";
+        return false;
+    }
+    const bool targetExists = std::filesystem::exists(target, ec);
+    std::string backupUtf8;
+    if (targetExists)
+    {
+        if (!backupTargetFile(target, backupUtf8, error))
+        {
+            return false;
+        }
+    }
     std::filesystem::copy_file(source, target, std::filesystem::copy_options::overwrite_existing, ec);
     if (ec)
     {
         error = "复制失败：" + action.path + " → " + action.destination + "（" + ec.message() + "）";
+        if (!backupUtf8.empty())
+        {
+            std::error_code cleanupError;
+            std::filesystem::remove(pathFromUtf8(backupUtf8), cleanupError);
+        }
         return false;
     }
+    JournalEntry entry;
+    entry.actionId = action.id;
+    if (targetExists)
+    {
+        entry.kind = "replaceFile";
+        entry.backup = backupUtf8;
+    }
+    else
+    {
+        entry.kind = "copy";
+    }
+    entry.path = toUtf8Path(target);
+    result.journal.entries.push_back(entry);
     result.log.push_back(action.id + "：完成");
     return true;
 }
 
 // 单个文件删除。文件本来就不在算成功——「取消固定」的目标就是它不在。
+// 删除前备份并记 journal，回滚可以还原。
 bool deleteOneFile(const Action& action, ExecResult& result, std::string& error)
 {
     const std::filesystem::path target = osp::win7::pathFromUtf8(action.path);
-    if (::GetFileAttributesW(target.wstring().c_str()) == INVALID_FILE_ATTRIBUTES)
+    std::error_code ec;
+    if (!std::filesystem::exists(target, ec))
     {
         return true;
     }
-    std::error_code ec;
+    if (!std::filesystem::is_regular_file(target, ec))
+    {
+        error = "目标不是普通文件：" + action.path;
+        return false;
+    }
+    std::string backupUtf8;
+    if (!backupTargetFile(target, backupUtf8, error))
+    {
+        return false;
+    }
     if (!std::filesystem::remove(target, ec))
     {
         error = "删除失败：" + action.path + (ec ? "（" + ec.message() + "）" : "");
+        std::error_code cleanupError;
+        std::filesystem::remove(pathFromUtf8(backupUtf8), cleanupError);
         return false;
     }
+    JournalEntry entry;
+    entry.actionId = action.id;
+    entry.kind = "deleteFile";
+    entry.path = toUtf8Path(target);
+    entry.backup = backupUtf8;
+    result.journal.entries.push_back(entry);
     result.log.push_back(action.id + "：完成");
     return true;
 }
@@ -1159,14 +1306,68 @@ bool deleteOneFile(const Action& action, ExecResult& result, std::string& error)
 // （默认用户的 Network\Connections\Pbk）在封装前不一定已被系统创建好；
 // 先写到 %TEMP% 里、确认读得回来，再复制过去，任何一步失败都能明确报出来，
 // 不会留下一个「看起来有、其实连不上」的半成品。
+// %TEMP% 下的 PPPoE 探测目录用随机名并独占创建：固定名字
+// （ospt-pppoe\probe.pbk）可能被同机其他用户预先占位/种重解析点，
+// 而且所有提前返回都要把里面可能残留的凭据文件一起删掉。
+struct PppoeTempCleanup
+{
+    std::filesystem::path dir;
+    ~PppoeTempCleanup()
+    {
+        if (!dir.empty())
+        {
+            std::error_code cleanupError;
+            std::filesystem::remove_all(dir, cleanupError);
+        }
+    }
+};
+
 bool pppoeCreate(const Action& action, ExecResult& result, std::string& error)
 {
     const std::filesystem::path target = osp::win7::pathFromUtf8(action.destination);
-    const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "ospt-pppoe";
     std::error_code ec;
-    std::filesystem::create_directories(tempDir, ec);
+    const std::filesystem::path tempRoot = std::filesystem::temp_directory_path(ec);
+    if (ec || tempRoot.empty())
+    {
+        error = "无法取得临时目录：" + (ec ? ec.message() : std::string("空路径"));
+        return false;
+    }
+
+    std::filesystem::path tempDir;
+    for (int attempt = 0; attempt < 16 && tempDir.empty(); ++attempt)
+    {
+        unsigned char bytes[8] = {};
+        if (::BCryptGenRandom(
+                nullptr, bytes, static_cast<ULONG>(sizeof(bytes)), BCRYPT_USE_SYSTEM_PREFERRED_RNG
+            ) != 0)
+        {
+            error = "生成临时目录名失败（BCryptGenRandom）";
+            return false;
+        }
+        char suffix[17] = {};
+        for (std::size_t i = 0; i < sizeof(bytes); ++i)
+        {
+            std::snprintf(suffix + i * 2, 3, "%02x", static_cast<unsigned int>(bytes[i]));
+        }
+        const std::filesystem::path candidate = tempRoot / (std::string("ospt-pppoe-") + suffix);
+        std::error_code dirError;
+        if (std::filesystem::create_directory(candidate, dirError))
+        {
+            tempDir = candidate;
+        }
+        else if (dirError)
+        {
+            error = "创建 PPPoE 临时目录失败：" + dirError.message();
+            return false;
+        }
+    }
+    if (tempDir.empty())
+    {
+        error = "无法生成唯一的 PPPoE 临时目录";
+        return false;
+    }
+    PppoeTempCleanup tempCleanup{tempDir};
     const std::string tempPbk = osp::win7::toUtf8Path(tempDir / "probe.pbk");
-    std::filesystem::remove(osp::win7::pathFromUtf8(tempPbk), ec);
 
     std::string createError;
     if (!osp::netcfg::createPppoeEntry(
@@ -1328,8 +1529,8 @@ bool bcdTimeoutSet(const Action& action, ExecResult& result, std::string& error)
     {
         JournalEntry entry;
         entry.actionId = action.id;
-        entry.kind = "command";
-        entry.undoCommand = bcd + " /set {bootmgr} timeout " + std::to_string(oldSeconds);
+        entry.kind = "bcdTimeout";
+        entry.oldSeconds = oldSeconds;
         result.journal.entries.push_back(entry);
         result.log.push_back("原启动菜单超时 = " + std::to_string(oldSeconds) + " 秒，已记入回滚日志");
     }
@@ -1522,6 +1723,85 @@ regio::Value valueOfEntry(const JournalEntry& entry)
     return value;
 }
 
+std::string system32ExePath(const wchar_t* name)
+{
+    wchar_t buffer[MAX_PATH * 2] = {};
+    const UINT length = ::GetSystemDirectoryW(buffer, static_cast<UINT>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer))
+    {
+        return std::string();
+    }
+    fs::path path(std::wstring(buffer, length));
+    path /= name;
+    return toUtf8Path(path);
+}
+
+// 旧版 journal（schemaVersion=1）只存撤销命令字符串。只识别本工具当年生成过的
+// 两种格式，并丢弃其中的程序路径，回滚时改用 System32 下的系统程序重建命令。
+bool parseLegacyUndoCommand(const std::string& raw, JournalEntry& entry, std::string& error)
+{
+    const std::string command = trim(raw);
+    if (command.empty())
+    {
+        error = "撤销命令为空";
+        return false;
+    }
+    const std::string lower = lowerAscii(command);
+    const auto basenameMatches = [](const std::string& prefix, const char* expected) {
+        std::string text = trim(prefix);
+        if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
+        {
+            text = text.substr(1, text.size() - 2);
+        }
+        const std::size_t pos = text.find_last_of("\\/");
+        const std::string name = lowerAscii(pos == std::string::npos ? text : text.substr(pos + 1));
+        return name == expected;
+    };
+
+    for (const char* suffix : {" /hibernate off", " /h off"})
+    {
+        const std::string tail(suffix);
+        if (command.size() > tail.size() && lower.compare(lower.size() - tail.size(), tail.size(), tail) == 0)
+        {
+            const std::string prefix = command.substr(0, command.size() - tail.size());
+            if (basenameMatches(prefix, "powercfg.exe"))
+            {
+                entry.kind = "hibernateOff";
+                return true;
+            }
+        }
+    }
+
+    const std::string marker = " /set {bootmgr} timeout ";
+    const std::size_t pos = lower.rfind(marker);
+    if (pos != std::string::npos)
+    {
+        const std::string prefix = command.substr(0, pos);
+        const std::string value = trim(command.substr(pos + marker.size()));
+        if (basenameMatches(prefix, "bcdedit.exe") && !value.empty() &&
+            std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+                return std::isdigit(ch) != 0;
+            }))
+        {
+            try
+            {
+                const long long seconds = std::stoll(value);
+                if (seconds >= 0 && seconds <= 31536000)
+                {
+                    entry.kind = "bcdTimeout";
+                    entry.oldSeconds = static_cast<int>(seconds);
+                    return true;
+                }
+            }
+            catch (const std::exception&)
+            {}
+        }
+    }
+
+    error = "不支持的旧版撤销命令：" + command;
+    return false;
+}
+
 bool rollbackOne(const JournalEntry& entry, bool dryRun, ExecResult& result, std::string& error)
 {
     if (entry.kind == "registry")
@@ -1568,28 +1848,168 @@ bool rollbackOne(const JournalEntry& entry, bool dryRun, ExecResult& result, std
         return true;
     }
 
-    if (entry.kind == "command")
+    if (entry.kind == "hiveRegistry")
     {
-        if (entry.undoCommand.empty())
+        if (entry.hiveFile.empty() || entry.hiveName.empty())
         {
-            result.warnings.push_back("回滚条目没有撤销命令：" + entry.actionId);
-            return true;
+            error = "回滚条目缺少离线 hive 文件或挂载名";
+            return false;
         }
         if (dryRun)
         {
-            result.log.push_back("将执行撤销命令  " + entry.undoCommand);
+            result.log.push_back(
+                entry.existed ? "将还原离线注册表值  " + entry.hiveFile + " [" + entry.key + "] \"" +
+                        entry.valueName + "\""
+                              : "将删除离线注册表值  " + entry.hiveFile + " [" + entry.key + "] \"" +
+                        entry.valueName + "\""
+            );
+            return true;
+        }
+        regio::LoadedHive hive;
+        std::string loadError;
+        if (!hive.load(entry.hiveFile, entry.hiveName, loadError))
+        {
+            error = loadError;
+            return false;
+        }
+        std::string keyError;
+        regio::Key key = regio::openUserHiveKey(entry.hiveName, entry.key, true, keyError);
+        if (!key.valid())
+        {
+            if (!regio::createUserHiveKey(entry.hiveName, entry.key, key, keyError))
+            {
+                error = "回滚建键失败 " + entry.key + " —— " + keyError;
+                return false;
+            }
+        }
+        if (entry.existed)
+        {
+            if (!regio::writeValue(key, entry.valueName, valueOfEntry(entry), error))
+            {
+                return false;
+            }
+            result.log.push_back(
+                "还原离线注册表值  " + entry.hiveFile + " [" + entry.key + "] \"" + entry.valueName + "\""
+            );
+        }
+        else
+        {
+            if (!regio::deleteValue(key, entry.valueName, error))
+            {
+                return false;
+            }
+            result.log.push_back(
+                "删除离线注册表值  " + entry.hiveFile + " [" + entry.key + "] \"" + entry.valueName + "\""
+            );
+        }
+        return true;
+    }
+
+    if (entry.kind == "bcdTimeout")
+    {
+        if (entry.oldSeconds < 0 || entry.oldSeconds > 31536000)
+        {
+            error = "回滚日志里的启动菜单超时数值无效";
+            return false;
+        }
+        const std::string bcd = system32ExePath(L"bcdedit.exe");
+        if (bcd.empty())
+        {
+            error = "无法定位 System32\\bcdedit.exe";
+            return false;
+        }
+        const std::string command =
+            quoteIfNeeded(bcd) + " /set {bootmgr} timeout " + std::to_string(entry.oldSeconds);
+        if (dryRun)
+        {
+            result.log.push_back("将执行撤销命令  " + command);
             return true;
         }
         std::uint32_t code = 0;
-        if (!dism::runCommand(entry.undoCommand, code, error))
+        if (!dism::runCommand(command, code, error))
         {
             return false;
         }
-        result.log.push_back("撤销命令  " + entry.undoCommand + "  → 退出码 " + std::to_string(code));
+        result.log.push_back("撤销命令  " + command + "  → 退出码 " + std::to_string(code));
         if (code != 0)
         {
-            result.warnings.push_back("撤销命令退出码非 0：" + entry.undoCommand);
+            result.warnings.push_back("撤销命令退出码非 0：" + command);
         }
+        return true;
+    }
+
+    if (entry.kind == "hibernateOff")
+    {
+        const std::string powercfg = system32ExePath(L"powercfg.exe");
+        if (powercfg.empty())
+        {
+            error = "无法定位 System32\\powercfg.exe";
+            return false;
+        }
+        const std::string command = quoteIfNeeded(powercfg) + " /hibernate off";
+        if (dryRun)
+        {
+            result.log.push_back("将执行撤销命令  " + command);
+            return true;
+        }
+        std::uint32_t code = 0;
+        if (!dism::runCommand(command, code, error))
+        {
+            return false;
+        }
+        result.log.push_back("撤销命令  " + command + "  → 退出码 " + std::to_string(code));
+        if (code != 0)
+        {
+            result.warnings.push_back("撤销命令退出码非 0：" + command);
+        }
+        return true;
+    }
+
+    if (entry.kind == "command")
+    {
+        error = "拒绝执行回滚日志里的命令字符串（仅允许结构化撤销动作）：" + entry.actionId;
+        return false;
+    }
+
+    if (entry.kind == "replaceFile" || entry.kind == "deleteFile")
+    {
+        const fs::path backup = pathFromUtf8(entry.backup);
+        if (entry.backup.empty() || !isSafeBackupPath(backup))
+        {
+            error = "回滚备份路径不在允许范围（应为 %TEMP%\\osp-backup-*）：" + entry.backup;
+            return false;
+        }
+        if (dryRun)
+        {
+            result.log.push_back("将还原  " + entry.path + "（来自备份 " + entry.backup + "）");
+            return true;
+        }
+        std::error_code ec;
+        if (!fs::exists(backup, ec))
+        {
+            result.warnings.push_back("回滚备份已不存在，无法还原：" + entry.path);
+            return true;
+        }
+        const fs::path target = pathFromUtf8(entry.path);
+        if (target.empty() || entry.path.empty())
+        {
+            error = "回滚条目缺少目标路径";
+            return false;
+        }
+        fs::create_directories(target.parent_path(), ec);
+        if (ec)
+        {
+            error = "回滚创建目标目录失败（" + entry.path + "）：" + ec.message();
+            return false;
+        }
+        fs::copy_file(backup, target, fs::copy_options::overwrite_existing, ec);
+        if (ec)
+        {
+            error = "回滚还原文件失败（" + entry.path + "）：" + ec.message();
+            return false;
+        }
+        fs::remove(backup, ec);
+        result.log.push_back("还原  " + entry.path);
         return true;
     }
 
@@ -1629,6 +2049,11 @@ bool rollbackOne(const JournalEntry& entry, bool dryRun, ExecResult& result, std
             return true;
         }
         const fs::path path = pathFromUtf8(entry.path);
+        if (const std::string reason = protectedDeleteReason(path); !reason.empty())
+        {
+            error = "拒绝回滚删除受保护路径（" + reason + "）：" + entry.path;
+            return false;
+        }
         std::error_code ec;
         if (!fs::exists(path, ec))
         {
@@ -1925,6 +2350,7 @@ Plan build(const config::Config& cfg, const Options& options)
             action.arguments = "/hibernate on";
             action.undoCommand =
                 quoteIfNeeded(joinPath(opt.windowsDir, "System32\\powercfg.exe")) + " /hibernate off";
+            action.undoKind = "hibernateOff";
             action.note = "开启后会创建 hiberfil.sys；不需要时可在系统里再关掉（回滚会替你关）";
             plan.actions.push_back(std::move(action));
         }
@@ -3668,51 +4094,73 @@ std::string journalToJson(const Journal& journal)
     root["schemaVersion"] = journal.schemaVersion;
     root["createdAt"] = journal.createdAt;
 
+    const auto writeValueFields = [](json& item, const JournalEntry& entry) {
+        if (!entry.existed)
+        {
+            return;
+        }
+        item["valueType"] = entry.valueType;
+        if (entry.valueType == "dword")
+        {
+            item["dword"] = entry.dword;
+        }
+        else if (entry.valueType == "qword")
+        {
+            item["qword"] = entry.qword;
+        }
+        else if (entry.valueType == "multiSz")
+        {
+            item["multi"] = entry.multi;
+        }
+        else if (entry.valueType == "binary")
+        {
+            item["bytesHex"] = entry.bytesHex;
+        }
+        else
+        {
+            item["text"] = entry.text;
+        }
+    };
+
     json entries = json::array();
     for (const JournalEntry& entry : journal.entries)
     {
         json item;
         item["actionId"] = entry.actionId;
         item["kind"] = entry.kind;
-        if (entry.kind == "registry")
+        if (entry.kind == "registry" || entry.kind == "hiveRegistry")
         {
-            item["hive"] = entry.hive;
+            if (entry.kind == "hiveRegistry")
+            {
+                item["hiveFile"] = entry.hiveFile;
+                item["hiveName"] = entry.hiveName;
+            }
+            else
+            {
+                item["hive"] = entry.hive;
+            }
             item["key"] = entry.key;
             item["valueName"] = entry.valueName;
             item["existed"] = entry.existed;
-            if (entry.existed)
-            {
-                item["valueType"] = entry.valueType;
-                if (entry.valueType == "dword")
-                {
-                    item["dword"] = entry.dword;
-                }
-                else if (entry.valueType == "qword")
-                {
-                    item["qword"] = entry.qword;
-                }
-                else if (entry.valueType == "multiSz")
-                {
-                    item["multi"] = entry.multi;
-                }
-                else if (entry.valueType == "binary")
-                {
-                    item["bytesHex"] = entry.bytesHex;
-                }
-                else
-                {
-                    item["text"] = entry.text;
-                }
-            }
+            writeValueFields(item, entry);
         }
         else if (entry.kind == "move")
         {
             item["from"] = entry.from;
             item["to"] = entry.to;
         }
-        else if (entry.kind == "command")
+        else if (entry.kind == "bcdTimeout")
         {
-            item["undoCommand"] = entry.undoCommand;
+            item["oldSeconds"] = entry.oldSeconds;
+        }
+        else if (entry.kind == "hibernateOff")
+        {
+            // 无附加字段：回滚时由 System32\powercfg.exe 重建命令
+        }
+        else if (entry.kind == "replaceFile" || entry.kind == "deleteFile")
+        {
+            item["path"] = entry.path;
+            item["backup"] = entry.backup;
         }
         else
         {
@@ -3747,11 +4195,12 @@ bool journalFromJson(const std::string& text, Journal& journal, std::string& err
     Journal parsed;
     parsed.schemaVersion = root.value("schemaVersion", 1);
     parsed.createdAt = root.value("createdAt", std::string());
-    if (parsed.schemaVersion != 1)
+    if (parsed.schemaVersion != 1 && parsed.schemaVersion != 2)
     {
         error = "不支持的回滚日志版本：" + std::to_string(parsed.schemaVersion);
         return false;
     }
+    const bool legacy = parsed.schemaVersion == 1;
     if (!root.contains("entries") || !root["entries"].is_array())
     {
         error = "回滚日志缺少 entries 数组";
@@ -3762,12 +4211,25 @@ bool journalFromJson(const std::string& text, Journal& journal, std::string& err
     {
         for (const auto& item : root["entries"])
         {
+            if (!item.is_object())
+            {
+                error = "回滚日志条目不是 JSON 对象";
+                return false;
+            }
             JournalEntry entry;
             entry.actionId = item.value("actionId", std::string());
             entry.kind = item.value("kind", std::string());
-            if (entry.kind == "registry")
+            if (entry.kind == "registry" || entry.kind == "hiveRegistry")
             {
-                entry.hive = item.value("hive", std::string());
+                if (entry.kind == "hiveRegistry")
+                {
+                    entry.hiveFile = item.value("hiveFile", std::string());
+                    entry.hiveName = item.value("hiveName", std::string());
+                }
+                else
+                {
+                    entry.hive = item.value("hive", std::string());
+                }
                 entry.key = item.value("key", std::string());
                 entry.valueName = item.value("valueName", std::string());
                 entry.existed = item.value("existed", false);
@@ -3794,11 +4256,60 @@ bool journalFromJson(const std::string& text, Journal& journal, std::string& err
             }
             else if (entry.kind == "command")
             {
+                if (!legacy)
+                {
+                    error = "v2 回滚日志不允许命令字符串条目";
+                    return false;
+                }
                 entry.undoCommand = item.value("undoCommand", std::string());
+                std::string parseError;
+                if (!parseLegacyUndoCommand(entry.undoCommand, entry, parseError))
+                {
+                    error = "旧版回滚日志包含无法安全识别的撤销命令，拒绝执行：" + entry.undoCommand;
+                    return false;
+                }
+            }
+            else if (entry.kind == "bcdTimeout")
+            {
+                if (!item.contains("oldSeconds") || !item["oldSeconds"].is_number_integer())
+                {
+                    error = "回滚日志的 bcdTimeout 条目缺少整数 oldSeconds";
+                    return false;
+                }
+                entry.oldSeconds = item["oldSeconds"].get<int>();
+                if (entry.oldSeconds < 0 || entry.oldSeconds > 31536000)
+                {
+                    error = "回滚日志的 bcdTimeout 数值超出范围";
+                    return false;
+                }
+            }
+            else if (entry.kind == "hibernateOff")
+            {
+                // 无附加字段
+            }
+            else if (entry.kind == "replaceFile" || entry.kind == "deleteFile")
+            {
+                entry.path = item.value("path", std::string());
+                entry.backup = item.value("backup", std::string());
+                if (entry.path.empty() || entry.backup.empty())
+                {
+                    error = "回滚日志的文件还原条目缺少 path 或 backup";
+                    return false;
+                }
+            }
+            else if (entry.kind == "copy" || entry.kind == "createDir")
+            {
+                entry.path = item.value("path", std::string());
+                if (entry.path.empty())
+                {
+                    error = "回滚日志条目缺少 path";
+                    return false;
+                }
             }
             else
             {
-                entry.path = item.value("path", std::string());
+                error = "不支持的回滚条目类型：" + entry.kind;
+                return false;
             }
             parsed.entries.push_back(std::move(entry));
         }
@@ -3809,7 +4320,10 @@ bool journalFromJson(const std::string& text, Journal& journal, std::string& err
         return false;
     }
 
+    std::uint32_t schemaVersion = parsed.schemaVersion;
+    parsed.schemaVersion = 2; // 旧版条目已转换成结构化动作；后续只写 v2
     journal = std::move(parsed);
+    journal.schemaVersion = schemaVersion == 1 ? 2 : schemaVersion;
     return true;
 }
 
@@ -3819,7 +4333,7 @@ ExecResult executeActions(const std::vector<Action>& actions)
 {
     ExecResult result;
     result.ok = true;
-    result.journal.schemaVersion = 1;
+    result.journal.schemaVersion = 2;
     result.journal.createdAt = nowText();
 
     for (const Action& action : actions)
