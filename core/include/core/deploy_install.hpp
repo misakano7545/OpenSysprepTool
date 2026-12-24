@@ -22,9 +22,11 @@ namespace osp::runtime {
 
 struct InstallOptions
 {
-    std::string systemRoot;   // 空 = GetSystemWindowsDirectoryW()
-    std::string osptdPath;    // 待铺的 osptd.exe；空 = 与本进程同目录
-    std::string stagingDir;   // 运行计划的暂存目录；空 = %TEMP%\osp-deploy-stage
+    std::string systemRoot; // 空 = GetSystemWindowsDirectoryW()
+    std::string osptdPath;  // 待铺的 osptd.exe；空 = 与本进程同目录
+    // 运行计划的暂存目录；空 = %TEMP%\osp-deploy-<pid>-<随机>（不可预测，用完清理）。
+    // 显式指定时必须是 %TEMP% 下的子目录，且不能是重解析点。
+    std::string stagingDir;
     std::string targetSubDir; // System32 下的子目录名，默认 osp
     bool verify = true;       // 铺完跑一次 osptd --version 证明能起
     // 驱动器表：部署目标是**另一台机器**，盘符解析必须靠计划里给的模拟表。
