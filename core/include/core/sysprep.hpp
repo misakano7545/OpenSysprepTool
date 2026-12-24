@@ -83,6 +83,11 @@ void appendSetupStateChecks(const sysinfo::SysprepInfo& info, Report& report);
 std::string dryRunReport(const Report& report);
 std::string toJson(const Report& report);
 
+// --notify 的结果回调地址校验：只接受 ASCII 的 http:// 或 https:// URL，
+// 拒绝空白、引号、控制符、反斜杠与非 ASCII 原始字节（需百分号编码），
+// 避免调用 curl 时被拆出额外参数或被 cmd/curl 当成选项/配置注入。
+bool validateNotifyUrl(const std::string& url, std::string& error);
+
 // ---- 真实执行（工序 8） ----
 //
 // SC 的工序 8 是 "RunSysprep=正在系统封装"：调 sysprep.exe，然后看结果标记。

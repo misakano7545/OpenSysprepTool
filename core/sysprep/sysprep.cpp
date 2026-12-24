@@ -198,6 +198,59 @@ BOOL CALLBACK closeVisibleWindow(HWND window, LPARAM param)
     return TRUE;
 }
 
+// 按 Windows 命令行规则给单个参数加引号：反斜杠只在引号前与参数末尾成对。
+// sysprep.exe 由 CreateProcess 直接拉起、不经 cmd，这样含空格与末尾反斜杠的
+// 路径不会被拆成额外参数。
+std::string quoteWindowsArg(const std::string& arg)
+{
+    std::string out = "\"";
+    std::size_t backslashes = 0;
+    for (unsigned char ch : arg)
+    {
+        if (ch == '\\')
+        {
+            ++backslashes;
+            continue;
+        }
+        if (ch == '"')
+        {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+            backslashes = 0;
+            continue;
+        }
+        out.append(backslashes, '\\');
+        backslashes = 0;
+        out.push_back(static_cast<char>(ch));
+    }
+    out.append(backslashes * 2, '\\');
+    out.push_back('"');
+    return out;
+}
+
+// --unattend 的路径。Windows 路径不能含双引号/控制字符；这两个在命令里会
+// 破坏 /unattend:"<file>" 的边界或把命令拆行，直接拒绝而不是转义。
+bool isSafeUnattendPath(const std::string& path, std::string& error)
+{
+    if (path.empty())
+    {
+        return true;
+    }
+    for (std::size_t i = 0; i < path.size(); ++i)
+    {
+        const unsigned char ch = static_cast<unsigned char>(path[i]);
+        if (ch == '"' || ch < 0x20 || ch == 0x7f)
+        {
+            char hex[8] = {};
+            std::snprintf(hex, sizeof(hex), "%02X", static_cast<unsigned int>(ch));
+            error = "--unattend 路径含不安全字符 0x" + std::string(hex) + "（位置 " + std::to_string(i) +
+                "）：路径不能包含双引号或控制字符";
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 std::string sysprepPath()
@@ -231,7 +284,7 @@ std::string buildCommandLine(const Options& options, const std::string& program)
     {
         // SC 的 NT5 模板（Scpt 字符串：`-quiet -mini -reseal -noreboot` 与
         // `-mini -nosidgen -reseal -noreboot` 两条）：选了「生成新 SID」就不带 -nosidgen。
-        std::string line = "\"" + program + "\"";
+        std::string line = quoteWindowsArg(program);
         if (options.quiet)
         {
             line += " -quiet";
@@ -245,7 +298,7 @@ std::string buildCommandLine(const Options& options, const std::string& program)
         return line;
     }
 
-    std::string line = "\"" + program + "\"";
+    std::string line = quoteWindowsArg(program);
 
     if (options.generalize)
     {
@@ -264,7 +317,7 @@ std::string buildCommandLine(const Options& options, const std::string& program)
     }
     if (!options.unattendPath.empty())
     {
-        line += " /unattend:\"" + options.unattendPath + "\"";
+        line += " /unattend:" + quoteWindowsArg(options.unattendPath);
     }
     return line;
 }
@@ -416,6 +469,10 @@ Report plan(const Options& options)
 Report plan(const Options& options, const std::vector<sysinfo::Check>& injectedChecks)
 {
     Report report;
+    if (!isSafeUnattendPath(options.unattendPath, report.error))
+    {
+        return report;
+    }
     report.program = sysprepPath();
 
     if (report.program.empty())
@@ -750,6 +807,12 @@ run(const Report& report,
     RunResult result;
     result.commandLine = report.commandLine;
 
+    if (!isSafeUnattendPath(options.unattendPath, result.error))
+    {
+        result.blocked = true;
+        return result;
+    }
+
     if (!report.ok && report.blockers.empty())
     {
         result.blocked = true;
@@ -981,6 +1044,93 @@ std::string runResultJson(const RunResult& result)
     root["setupactTail"] = result.setupactTail;
     root["notes"] = result.notes;
     return root.dump(2) + "\n";
+}
+
+bool validateNotifyUrl(const std::string& url, std::string& error)
+{
+    error.clear();
+    auto startsWithIgnoreCase = [&url](const char* prefix) {
+        std::size_t i = 0;
+        for (; prefix[i] != '\0'; ++i)
+        {
+            if (i >= url.size())
+            {
+                return false;
+            }
+            char left = url[i];
+            char right = prefix[i];
+            if (left >= 'A' && left <= 'Z')
+            {
+                left = static_cast<char>(left - 'A' + 'a');
+            }
+            if (left != right)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    std::size_t schemeLength = 0;
+    if (startsWithIgnoreCase("http://"))
+    {
+        schemeLength = 7;
+    }
+    else if (startsWithIgnoreCase("https://"))
+    {
+        schemeLength = 8;
+    }
+    else
+    {
+        error = "--notify 只接受 http:// 或 https:// 开头的 URL";
+        return false;
+    }
+
+    // RFC 3986 允许的 URL 字符集；% 后必须跟两位十六进制转义。
+    static const std::string kAllowed =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%";
+    for (std::size_t i = 0; i < url.size(); ++i)
+    {
+        const unsigned char ch = static_cast<unsigned char>(url[i]);
+        if (ch <= 0x20 || ch >= 0x7f || kAllowed.find(static_cast<char>(ch)) == std::string::npos)
+        {
+            char hex[8] = {};
+            std::snprintf(hex, sizeof(hex), "%02X", static_cast<unsigned int>(ch));
+            error = "--notify URL 含不允许的字符 0x" + std::string(hex) + "（位置 " + std::to_string(i) +
+                "；空格、引号、控制符和非 ASCII 字节一律拒绝，需百分号编码）";
+            return false;
+        }
+        if (ch == '%')
+        {
+            auto isHex = [](char value) {
+                return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') ||
+                    (value >= 'A' && value <= 'F');
+            };
+            if (i + 2 >= url.size() || !isHex(url[i + 1]) || !isHex(url[i + 2]))
+            {
+                error = "--notify URL 的 % 转义不完整（位置 " + std::to_string(i) + "）";
+                return false;
+            }
+        }
+    }
+
+    const std::size_t authorityEnd = url.find_first_of("/?#", schemeLength);
+    const std::string authority = url.substr(
+        schemeLength, authorityEnd == std::string::npos ? std::string::npos : authorityEnd - schemeLength
+    );
+    if (authority.empty())
+    {
+        error = "--notify URL 缺少主机名";
+        return false;
+    }
+    const std::size_t at = authority.rfind('@');
+    const std::string hostPort = at == std::string::npos ? authority : authority.substr(at + 1);
+    if (hostPort.empty() || hostPort[0] == ':')
+    {
+        error = "--notify URL 缺少主机名";
+        return false;
+    }
+    return true;
 }
 
 std::string sequenceReport()
