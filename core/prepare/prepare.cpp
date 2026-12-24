@@ -1375,7 +1375,6 @@ bool pppoeCreate(const Action& action, ExecResult& result, std::string& error)
         ))
     {
         error = createError;
-        std::filesystem::remove_all(tempDir, ec);
         return false;
     }
     if (!createError.empty())
@@ -1390,7 +1389,6 @@ bool pppoeCreate(const Action& action, ExecResult& result, std::string& error)
     if (!osp::netcfg::readPppoeEntry(tempPbk, action.connName, readUser, readError))
     {
         error = "创建后读不回宽带连接：" + readError;
-        std::filesystem::remove_all(tempDir, ec);
         return false;
     }
     // 账号密码是否真的落进了电话簿，只能读回来才知道：RasSetCredentials 会返回 0
@@ -1413,21 +1411,140 @@ bool pppoeCreate(const Action& action, ExecResult& result, std::string& error)
         error = "复制宽带连接配置失败：" + action.destination + "（" + copyError.message() + "）";
         return false;
     }
-    // 临时 pbk 用完就删；删不掉不影响结果，忽略即可
-    std::error_code cleanupError;
-    std::filesystem::remove_all(tempDir, cleanupError);
+    // 临时目录（含 pbk 里的凭据）由 tempCleanup 在返回时统一删除；
+    // 删不掉不影响复制结果，忽略清理错误。
     result.log.push_back(action.id + "：完成");
     return true;
+}
+
+bool isReparsePointPath(const fs::path& path)
+{
+    const DWORD attributes = ::GetFileAttributesW(path.wstring().c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+std::string normalizePathKey(const fs::path& path)
+{
+    std::error_code ec;
+    std::string text = toUtf8Path(fs::absolute(path, ec).lexically_normal());
+    if (ec)
+    {
+        text = toUtf8Path(path.lexically_normal());
+    }
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+    while (text.size() > 1 && (text.back() == '\\' || text.back() == '/'))
+    {
+        text.pop_back();
+    }
+    return text;
+}
+
+std::string envUtf8(const wchar_t* name)
+{
+    wchar_t buffer[MAX_PATH * 2] = {};
+    const DWORD length = ::GetEnvironmentVariableW(name, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer))
+    {
+        return std::string();
+    }
+    return toUtf8(std::wstring(buffer, length));
+}
+
+bool pathKeyUnder(const std::string& key, const std::string& root)
+{
+    if (root.empty())
+    {
+        return false;
+    }
+    return key == root ||
+        (key.size() > root.size() && key.compare(0, root.size(), root) == 0 && key[root.size()] == '\\');
+}
+
+// deleteTreeContents 是破坏性操作：拒绝磁盘根、系统目录、用户配置根与重解析点，
+// 避免配置写错/路径为空时把系统盘或用户目录清掉。
+std::string protectedDeleteReason(const fs::path& path)
+{
+    std::error_code ec;
+    const fs::path abs = fs::absolute(path, ec).lexically_normal();
+    if (ec || !abs.is_absolute())
+    {
+        return "不是绝对路径";
+    }
+    if (abs == abs.root_path() || abs.parent_path() == abs)
+    {
+        return "磁盘根目录";
+    }
+    const std::string key = normalizePathKey(abs);
+
+    wchar_t windowsBuffer[MAX_PATH * 2] = {};
+    const UINT windowsLength =
+        ::GetSystemWindowsDirectoryW(windowsBuffer, static_cast<UINT>(std::size(windowsBuffer)));
+    if (windowsLength > 0 && windowsLength < std::size(windowsBuffer))
+    {
+        const std::string windows = normalizePathKey(fs::path(std::wstring(windowsBuffer, windowsLength)));
+        if (key == windows)
+        {
+            return "%SystemRoot%";
+        }
+        for (const char* relative : {"system32", "syswow64", "winsxs", "boot"})
+        {
+            if (pathKeyUnder(
+                    key, normalizePathKey(fs::path(std::wstring(windowsBuffer, windowsLength)) / relative)
+                ))
+            {
+                return std::string("%SystemRoot%\\") + relative;
+            }
+        }
+    }
+
+    const std::string systemDrive = envUtf8(L"SystemDrive");
+    const std::string usersRoot =
+        systemDrive.empty() ? std::string() : normalizePathKey(fs::path(systemDrive + "\\Users"));
+    if (!usersRoot.empty() && pathKeyUnder(key, usersRoot))
+    {
+        if (key == usersRoot)
+        {
+            return "Users 根目录";
+        }
+        const std::string rest = key.substr(usersRoot.size() + 1);
+        if (rest.find('\\') == std::string::npos)
+        {
+            return "用户配置根目录";
+        }
+    }
+
+    for (const wchar_t* name :
+         {L"ProgramFiles", L"ProgramFiles(x86)", L"ProgramData", L"USERPROFILE", L"PUBLIC"})
+    {
+        const std::string root = envUtf8(name);
+        if (!root.empty() && key == normalizePathKey(fs::path(root)))
+        {
+            return "受保护目录（" + normalizePathKey(fs::path(root)) + "）";
+        }
+    }
+    return std::string();
 }
 
 bool deleteTreeContents(const Action& action, ExecResult& result, std::string& error)
 {
     const fs::path root = pathFromUtf8(action.path);
+    if (const std::string reason = protectedDeleteReason(root); !reason.empty())
+    {
+        error = "拒绝清空受保护路径（" + reason + "）：" + action.path;
+        return false;
+    }
     std::error_code ec;
     if (!fs::exists(root, ec))
     {
         result.warnings.push_back("路径不存在，跳过：" + action.path);
         return true;
+    }
+    if (isReparsePointPath(root) || fs::is_symlink(root, ec))
+    {
+        error = "拒绝清空重解析点/符号链接：" + action.path;
+        return false;
     }
 
     // 文件：直接删（残留的 unattend.xml 这类单文件清理走同一条路径）
@@ -1459,6 +1576,11 @@ bool deleteTreeContents(const Action& action, ExecResult& result, std::string& e
         {
             result.warnings.push_back("遍历目录时跳过：" + ec.message());
             ec.clear();
+            continue;
+        }
+        if (isReparsePointPath(it->path()) || it->is_symlink(ec))
+        {
+            result.warnings.push_back("跳过重解析点：" + toUtf8Path(it->path()));
             continue;
         }
         std::error_code removeError;
