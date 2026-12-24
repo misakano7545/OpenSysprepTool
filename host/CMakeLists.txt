@@ -42,6 +42,8 @@ add_executable(ospt
   ui/task_dialog.cpp
   # M10：SC 的高级设置总窗体 TMFFUN（18 个页签，本轮排前三页）
   ui/tmffun.cpp
+  # duilib 原型：「系统封装」一页（宪章 §1 UI 迁移的第一步）
+  ui/dui_sysprep.cpp
 )
 
 target_link_options(ospt PRIVATE
@@ -64,7 +66,7 @@ target_link_options(ospt PRIVATE
   "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/ospt.manifest"
 )
 
-target_link_libraries(ospt PRIVATE osp::core comctl32 comdlg32 shell32 uxtheme)
+target_link_libraries(ospt PRIVATE osp::core duilib comctl32 comdlg32 shell32 uxtheme)
 
 # WTL 10 头文件库（MS-PL，见 third_party/WTL/MANIFEST.json 与 third_party/LICENSES.md）。
 # 依赖 ATL：VS 装了 Microsoft.VisualStudio.Component.VC.ATL 之后，ATL 的头与库

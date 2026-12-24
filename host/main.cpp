@@ -24,6 +24,7 @@
 #include "ui/deploy_runner.hpp"
 #include "core/deploy_progress.hpp"
 #include "core/stepprobe.hpp"
+#include "ui/dui_sysprep.hpp"
 #include "ui/ui.hpp"
 
 namespace osp::host {
@@ -1755,6 +1756,23 @@ int main(int argc, char** argv)
         }
         ::SetProcessDPIAware();
         return osp::ui::capturePagesToFiles(argv[2], false);
+    }
+
+    if (std::strcmp(arg, "--ui-dui-shot") == 0)
+    {
+        if (argc < 3)
+        {
+            std::fprintf(stderr, "--ui-dui-shot 需要一个 BMP 路径，例如 build/ui/dui-sysprep.bmp\n");
+            return 2;
+        }
+        ::SetProcessDPIAware();
+        return osp::ui::captureDuiSysprepPrototype(argv[2]);
+    }
+
+    if (std::strcmp(arg, "--ui-dui") == 0)
+    {
+        ::SetProcessDPIAware();
+        return osp::ui::runDuiSysprepPrototype();
     }
 
     if (std::strcmp(arg, "--ui-smoke-test") == 0)

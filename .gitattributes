@@ -21,3 +21,6 @@ third_party/** -diff
 # 所以这里要同时把 text 与 eol 都显式取消，否则签入后的内容与官方归档不符，
 # third_party/WTL/MANIFEST.json 里的 sha256 也就对不上。
 third_party/WTL/** -text -eol
+
+# vendored duilib 同理：上游源码是 GBK + CRLF，逐字节保留（MANIFEST.json 有 sha256）
+third_party/duilib/** -text -eol

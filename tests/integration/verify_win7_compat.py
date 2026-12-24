@@ -446,6 +446,8 @@ def verify_file(path: str) -> None:
         "wbemuuid.dll", "crypt32.dll", "bcrypt.dll", "powrprof.dll", "dwmapi.dll",
         "uxtheme.dll", "comctl32.dll", "comdlg32.dll", "imm32.dll", "mpr.dll",
         "netapi32.dll", "wintrust.dll", "wininet.dll", "iphlpapi.dll", "dnsapi.dll",
+        # duilib（静态编入）带来的两个系统 DLL：GDI+ 渲染与拖放/连接相关
+        "gdiplus.dll", "rasapi32.dll",
     }
     unknown = sorted(d for d in imports if d.lower() not in known_dlls)
     if unknown:

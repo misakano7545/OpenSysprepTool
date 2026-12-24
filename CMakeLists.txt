@@ -77,6 +77,7 @@ endif()
 
 option(OSP_BUILD_TESTS "构建单元测试" ON)
 
+add_subdirectory(third_party/duilib)
 add_subdirectory(core)
 add_subdirectory(host)
 add_subdirectory(deploy)

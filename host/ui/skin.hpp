@@ -134,12 +134,21 @@ void paintLabel(
 // background 是这条细线所在行的背景色，细线由它线性淡出到看不见。
 void paintGroupBox(HDC dc, const RECT& box, const std::wstring& caption, COLORREF background);
 
-// 命令按钮。primary = 主色按钮（开始部署 / 开始封装）
-void paintButton(HDC dc, const RECT& box, const std::wstring& text, bool pressed, bool focused, bool primary);
+// 命令按钮。primary = 主色按钮（开始部署 / 开始封装 / 高级设置），
+// primaryRadius > 0 时主色按钮用该圆角（SC 的「高级设置」是 4px 小圆角矩形），否则为胶囊。
+void paintButton(
+    HDC dc,
+    const RECT& box,
+    const std::wstring& text,
+    bool pressed,
+    bool focused,
+    bool primary,
+    int primaryRadius = 0
+);
 
 // 复选框 / 单选框，方框与文字都在这里画
-void paintCheck(HDC dc, const RECT& box, const std::wstring& text, bool checked);
-void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked);
+void paintCheck(HDC dc, const RECT& box, const std::wstring& text, bool checked, bool enabled = true);
+void paintRadio(HDC dc, const RECT& box, const std::wstring& text, bool checked, bool enabled = true);
 
 // 进度条（0..100）
 void paintProgress(HDC dc, const RECT& box, int percent);

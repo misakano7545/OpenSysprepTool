@@ -7,6 +7,16 @@
 
 ### Added
 
+- **UI 换肤框架改用 duilib（MIT，静态编入）**：按用户 2026-12-24 拍板，宪章 §1 的
+  UI 决策从「Win32 + WTL 原生控件」改为 duilib；第三方登记见 `third_party/LICENSES.md`，
+  上游源码以 GBK 原样入库（`third_party/duilib/`，`-text -eol` 逐字节保留 + MANIFEST sha256），
+  `third_party/duilib/CMakeLists.txt` 单独用 `/source-charset:.936` + C++14 编译（顶层
+  `/W4 /WX /utf-8` 不适用）。
+  - **首个迁移页原型 = 「系统封装」**（`host/ui/dui_sysprep.cpp`）：`--ui-dui-shot <bmp>`
+    离屏渲染、`--ui-dui` 交互窗口。整页用 CMarkup XML + 自定义 `Sc*` 控件（DoPaint 复用
+    `skin.cpp` 的画法，坐标取 DFM），`--ui-dui-shot` 实测与现原生控件版差异 1.3%、与 SC
+    实拍差异 7.84%（原生版 8.41%）。其余 6 页与 TMFFUN/TTLMF/TSBOX 三个对话框仍是原生控件，
+    交互（点选写回 config）尚未接
 - **SC 配置导入（设置段 + `.sc` 归档）**：`ospt --import-sc <Scset.ini|Scdata.sc> [--out cfg.json]`
   - 新增 `core/scimport`：按 12 月重构源码（`D:\dev\scpt\reconstructed`）的键表把
     `[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` /

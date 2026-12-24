@@ -10,6 +10,15 @@
 | pugixml | v1.14 | unattend.xml 生成（源码编入） | MIT | `third_party/pugixml/` | https://github.com/zeux/pugixml |
 | WTL | 10.0（build 10320） | 主界面框架（头文件库，薄封装原生控件） | MS-PL | `third_party/WTL/` | https://sourceforge.net/projects/wtl/（归档取自镜像 https://github.com/Win32-WTL/WTL） |
 | miniz | 3.0.2 | `.sc` 归档的 raw DEFLATE 解压与 crc32（编入 `miniz.c` / `miniz_tinfl.c`，只用到解压与 crc32） | MIT | `third_party/miniz/` | https://github.com/richgel999/miniz |
+| duilib | commit `85658d4`（2026-02-27） | 主界面自绘皮肤（CDialogBuilder + 控件树，静态库，GBK 源码以 `/source-charset:.936` 编入） | MIT（根 `LICENSE`）+ BSD 风格（`duilib license.txt`、`directui license.txt`） | `third_party/duilib/` | https://github.com/duilib/duilib |
+
+### duilib 的引入记录
+
+- 只取 `DuiLib/` 下的源码（`Core/ Control/ Layout/ Utils/ StdAfx.* UIlib.*`）与三份许可文件；
+  未入库 `bin/`、示例工程（`*Demo/`）、`doc/`。逐文件 sha256 见 `third_party/duilib/MANIFEST.json`
+- 上游源码是 **GBK + CRLF**，`.gitattributes` 给 `third_party/duilib/**` 设了 `-text -eol` 逐字节保留；
+  `third_party/duilib/CMakeLists.txt` 用 `/source-charset:.936` + C++14 + `/permissive` 单独编
+- 依赖 GDI+（`gdiplus.lib`，Win7 系统自带）、comctl32、winmm、shlwapi，均为系统组件
 
 ### WTL 的引入记录
 

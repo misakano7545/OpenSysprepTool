@@ -28,7 +28,7 @@
 | 项目 | 决策 | 依据 |
 |---|---|---|
 | 语言 | **C++20** | WinPE 里 .NET 是可选组件、WPF 明确不支持 |
-| UI | **Win32 + WTL 10 + 原生标准控件**（Direct2D 自绘后置） | 用户 2026-10-24 决策：先用原生控件把 demo 跑起来，初期见效快。SC 是全自绘换肤，那个观感不是现阶段目标 |
+| UI | **duilib（MIT，静态编入）自绘换肤**（原「Win32 + WTL 10 + 原生标准控件」已由用户 2026-12-24 拍板迁移） | 用户 2026-12-24 决策：原生控件观感与 SC 差一截，改走开源皮肤库；候选里只有 duilib 同时满足 MIT、Win7 SP1/x86、/MT 静态（见 third_party/LICENSES.md）。当前只有「系统封装」页原型（`host/ui/dui_sysprep.cpp`，`--ui-dui-shot`/`--ui-dui`），其余页与对话框仍为原生控件，逐页迁移 |
 | 构建 | **CMake 3.25+ / MSVC 2022** | |
 | 运行库 | **静态 /MT** | PE 里不能依赖 VC 运行库。**且这是硬要求**：v14 Redistributable 已明确只支持 Win10/11，Win7 上装不了 |
 | 最低目标系统 | **Windows 7 SP1**（x64 + x86），M5 起即要求 | 用户 2026-10-25 决策：不推到 M8。MSVC 官方支持 targeting Win7 SP1；但须 `_WIN32_WINNT=0x0601` 且不得静态导入 Win8+ API |
@@ -167,7 +167,8 @@ ctest --test-dir build -C Release --output-on-failure
 |---|---|---|---|
 | `nlohmann/json` | 配置 JSON | MIT | ✅ 单头文件 |
 | `pugixml` | unattend.xml | MIT | ✅ |
-| WTL 10 | UI 框架 | MS-PL | ✅ 头文件库 |
+| WTL 10 | UI 框架（旧原生控件页仍用） | MS-PL | ✅ 头文件库 |
+| duilib | UI 框架（自绘皮肤） | MIT + BSD 风格（`duilib license.txt`） | ✅ 静态库，`third_party/duilib/` |
 | Catch2 或 doctest | 单元测试 | BSL-1.0 / MIT | ✅ 单头文件 |
 | `wil` | Win32 RAII | MIT | ✅ 可选 |
 

@@ -1,0 +1,339 @@
+{
+  "repo": "https://github.com/duilib/duilib",
+  "commit": "85658d47036445626f5a24d5287f348fff871604",
+  "note": "只取 DuiLib/ 下的源码（Core/Control/Layout/Utils/StdAfx/UIlib）与许可文件；逐字节保留（见 .gitattributes 的 third_party/duilib -text -eol）。",
+  "files": {
+    "StdAfx.cpp": {
+      "sha256": "6147ef56ec410431b43b8c816a7d0c0bbd8dc9c4e51480c15634d2185d54b187",
+      "size": 282
+    },
+    "StdAfx.h": {
+      "sha256": "19bf4ed8a99fe4bf436ba0a23d3d94b0ecd4b2b8fe1b6a35a5fc64f9468ceb80",
+      "size": 2056
+    },
+    "UIlib.cpp": {
+      "sha256": "96597a3265dde6241fcd02e344321c964dc61a6a4b1df78d7cf1d24fed38a212",
+      "size": 2454
+    },
+    "UIlib.h": {
+      "sha256": "7bf36239ee7618c929b0f6ac4e9c0b8ebaa14171b8793c8cf50aaca23f00ff95",
+      "size": 4026
+    },
+    "Control/UIActiveX.cpp": {
+      "sha256": "607440d8c423043666df1bb37761f1858d3825dbc3c05acd0bbabb4e63d8af07",
+      "size": 40618
+    },
+    "Control/UIActiveX.h": {
+      "sha256": "c674c6a2bfb8b63df893b030456f7ce9a1787a82b8b7b806a5b31d8a4ba5dea5",
+      "size": 1958
+    },
+    "Control/UIButton.cpp": {
+      "sha256": "4bbe1c8c7128e33e09742cf4489e8b1d93c54fbf66cf6f42a4e3dbb4370f6d42",
+      "size": 14421
+    },
+    "Control/UIButton.h": {
+      "sha256": "6c888c3a8e4ba04a1abdecdc91753c2d4b40cb12e49d1bcdfd96cfc0902e482a",
+      "size": 1996
+    },
+    "Control/UICheckBox.cpp": {
+      "sha256": "30f73792a3bc3617de84cdd2fb4b104fcf62a288a6c26cc87ea541c2b61c7c80",
+      "size": 526
+    },
+    "Control/UICheckBox.h": {
+      "sha256": "9d3438c0b242537c4cce191b2a33470622bfa055c0ea13c5b4164ae1f2a108d1",
+      "size": 800
+    },
+    "Control/UICombo.cpp": {
+      "sha256": "8c266e7dcc130688318227151710c1650fe61e945d6ec940be31527fc9db04ea",
+      "size": 41410
+    },
+    "Control/UICombo.h": {
+      "sha256": "65e3bcea7b42864008ead9e6056c5fd71d967c65413c4e4c50f412134de1e91e",
+      "size": 4613
+    },
+    "Control/UIDateTime.cpp": {
+      "sha256": "9a2757e4b9556cfe9412480cc2b628512d2d00a0312f144bb44885f80d789b25",
+      "size": 9972
+    },
+    "Control/UIDateTime.h": {
+      "sha256": "c7ef0756c04078b1fd620562c7d54d1f882ade4d52cded943e8c43d14183eb2c",
+      "size": 859
+    },
+    "Control/UIEdit.cpp": {
+      "sha256": "9646307f92ee202a58b245b0ca894163bb8380e94cc31296392618945e667ba0",
+      "size": 19489
+    },
+    "Control/UIEdit.h": {
+      "sha256": "7fdd9a8e9df86b84d2e95cb1c0c1e5e5d569196340dcc1e77557485670d22f6d",
+      "size": 2150
+    },
+    "Control/UIFlash.cpp": {
+      "sha256": "72e1fb80bc4ad6965ab70f205eeec0843c633a27a5d34ed9182ca457e47e4527",
+      "size": 6560
+    },
+    "Control/UIFlash.h": {
+      "sha256": "459d8f6766d6bac144c746e0a35f4bcf45f3a63029bb3dabacc1a3d8e05bd471",
+      "size": 2013
+    },
+    "Control/UIGifAnim.cpp": {
+      "sha256": "69f78c01a1761e4129a1ca336b56f7694aba2b64f4f8ff9683df8edbcddeb11a",
+      "size": 9798
+    },
+    "Control/UIGifAnim.h": {
+      "sha256": "c0776044aac729aab997cf633d2026e947578f378004baea8ae1d9f101d86dd6",
+      "size": 1499
+    },
+    "Control/UILabel.cpp": {
+      "sha256": "7fc393a155dd8ddb74bc421badf5b9c59738f209860d876e7665a8f4504cf2e4",
+      "size": 20218
+    },
+    "Control/UILabel.h": {
+      "sha256": "0d2382be6757da946cc92b5725a22ca9ce93fd0a36cf49b11316a9ed1ba52800",
+      "size": 3117
+    },
+    "Control/UIList.cpp": {
+      "sha256": "e7e0da79d6aab5269d6e99b85509d5b6726348e6d8d7b86e00cf87041f033d89",
+      "size": 100191
+    },
+    "Control/UIList.h": {
+      "sha256": "79f97080a2219301360000436cae9e5277985052ebedde14d6c8f45f647bf72b",
+      "size": 14073
+    },
+    "Control/UIOption.cpp": {
+      "sha256": "6649a836759aadbb2a5348258afc9072ce10c9d502982ac5a8b728acdc35d8f1",
+      "size": 7449
+    },
+    "Control/UIOption.h": {
+      "sha256": "a833bbbf6bf77611d57f3f773f35c3d1fd0d9e59bb4e7e0e50c6fed78b38c2a0",
+      "size": 1507
+    },
+    "Control/UIProgress.cpp": {
+      "sha256": "4c120e114297428b8debbd9cd08a05d3e7ea3714ce4b599813d2fc3c791c10c0",
+      "size": 2798
+    },
+    "Control/UIProgress.h": {
+      "sha256": "e5872639791a020710585cc6c59ec8c02f1ca1f12a19558a9eec5c2c5abfa404",
+      "size": 832
+    },
+    "Control/UIRichEdit.cpp": {
+      "sha256": "e73af1c6bfc796ff753ad186ad38fdd8b7447e04f5d1cb0e02f302f0e302e0c6",
+      "size": 69877
+    },
+    "Control/UIRichEdit.h": {
+      "sha256": "04a2106f4c50f27aaef3aee82877d3f4e46139259fbbde83c62152dbf0dea3e4",
+      "size": 5204
+    },
+    "Control/UIScrollBar.cpp": {
+      "sha256": "41ce515b211a570683335add2385bf0bb3f5fc66a948eb508d55e12179a4b114",
+      "size": 32571
+    },
+    "Control/UIScrollBar.h": {
+      "sha256": "3310adb63451e7ab19b5fb199128f514497023d859153b60ef9e20f1320d0315",
+      "size": 4390
+    },
+    "Control/UISlider.cpp": {
+      "sha256": "0889a5bfad96be84531d7d921281087c13eeebdd35c2fc211a357e9c9daf3e0e",
+      "size": 9241
+    },
+    "Control/UISlider.h": {
+      "sha256": "538579b1c226e54d12924e3610f6757a91acedbf04d7ad71186ac485aec435a4",
+      "size": 1087
+    },
+    "Control/UIText.cpp": {
+      "sha256": "cb2796c2a5f09ff5f4b08665bb9008270c64de9f313fb9fbf43618d083a386ec",
+      "size": 4010
+    },
+    "Control/UIText.h": {
+      "sha256": "98b9d45759233d5bd6a37706ac07e650894dec267fef39430942550d501d85bf",
+      "size": 583
+    },
+    "Control/UITreeView.cpp": {
+      "sha256": "1acab8c42e24e66446ef501815f15b60d1a11ff67a0515eb32a2035673310957",
+      "size": 34986
+    },
+    "Control/UITreeView.h": {
+      "sha256": "1a1e6442f0d57d339960edd7d6166f560b426f824ee03b1a84cdc4cb8a2cfe1e",
+      "size": 4544
+    },
+    "Control/UIWebBrowser.cpp": {
+      "sha256": "31846594891e4175d0408f8281448253fa8f07f658319d36de3178a7db6eea60",
+      "size": 19172
+    },
+    "Control/UIWebBrowser.h": {
+      "sha256": "ddf04adcdde8cf5d16c0478da00d9f55eff5f855065dfc5b3154a896680dea62",
+      "size": 5358
+    },
+    "Core/UIBase.cpp": {
+      "sha256": "d15f3794463f789376fcd3553039f1bf0faf7ce45d5fbb0238d9e0805e45498b",
+      "size": 15597
+    },
+    "Core/UIBase.h": {
+      "sha256": "a2dede914f0feb34427816919b47b23e99f79f5c55938c4589645867ad9a7789",
+      "size": 3451
+    },
+    "Core/UIContainer.cpp": {
+      "sha256": "c6624c1e904c26dcbe18e15cb68789723bd5034f8db3fafe316f14dc1aee8b47",
+      "size": 37923
+    },
+    "Core/UIContainer.h": {
+      "sha256": "7cbac645b907a4aab4fed7bc1f8ca55564e84d1f57851a303e05e2311456edea",
+      "size": 4901
+    },
+    "Core/UIControl.cpp": {
+      "sha256": "3cce8a73e5025f62d803d67f1848cbbeadfde9a80479945318e6c3af62a0c8a2",
+      "size": 33415
+    },
+    "Core/UIControl.h": {
+      "sha256": "7aa1ab4ab026100e5212961d48017ff4bad0f0da27c7cb10c75b28685e3a705a",
+      "size": 7695
+    },
+    "Core/UIDefine.h": {
+      "sha256": "5f7671f04dfb85d30f46734dd2ddec875d47a89bce6c6c2ec786dc87a5f773d6",
+      "size": 11802
+    },
+    "Core/UIDlgBuilder.cpp": {
+      "sha256": "9d01714825d9325e150fcbdb176515b05227a6099a7ffa27e8a33593ac4fd9e4",
+      "size": 18646
+    },
+    "Core/UIDlgBuilder.h": {
+      "sha256": "7c70b691f8cca2be8317bf7231cf390fbc46d4a09e8a97b5346e2018d8d8d2e8",
+      "size": 1033
+    },
+    "Core/UIManager.cpp": {
+      "sha256": "bd50e8160fbf39240fdb15f15230889496df3f9817a8ebf5ac8c197967143cf4",
+      "size": 119458
+    },
+    "Core/UIManager.h": {
+      "sha256": "4eb75ef1902c2b91523a0c6e778c18f6109a5ed44d6a74decd918de8d674eb41",
+      "size": 16748
+    },
+    "Core/UIMarkup.cpp": {
+      "sha256": "33145c37c9a5998d3b3a5fc002665da2c9e2695f3dcc632ebffe1e8a5c1cdc5f",
+      "size": 23257
+    },
+    "Core/UIMarkup.h": {
+      "sha256": "f68bac808474ae4177e80536901ba9bfa5068e0c883b96619c5ea86df2e4bcc9",
+      "size": 3011
+    },
+    "Core/UIRender.cpp": {
+      "sha256": "498f9944d9fd451a50a3e5213451a3126a052ad9434ef7f675cb9b0cb46214d0",
+      "size": 93862
+    },
+    "Core/UIRender.h": {
+      "sha256": "3722c85afe5ca46230c5cf0991309478da4d24d8219603c074477af7b2137c43",
+      "size": 2862
+    },
+    "Layout/UIChildLayout.cpp": {
+      "sha256": "2e9ccac1a2cba3f21e22d166f3827dd60f3a25742b995ed36ae894bc1398a4b4",
+      "size": 1186
+    },
+    "Layout/UIChildLayout.h": {
+      "sha256": "10aaca1ffdf6cba20d13ebc85bc2fc7ae168ae412918237266cae32a41858ee9",
+      "size": 532
+    },
+    "Layout/UIHorizontalLayout.cpp": {
+      "sha256": "432ff9488fce395d4ff2a92957b38b645a5e467c9a62f4b1160b7b249293db4a",
+      "size": 12183
+    },
+    "Layout/UIHorizontalLayout.h": {
+      "sha256": "79cecf3247931486fe752d8c9847f337d9f9c98e95c1ec68d1178e60a9ff7120",
+      "size": 868
+    },
+    "Layout/UITabLayout.cpp": {
+      "sha256": "7af738f2459dc4c684e2db23b3838f7b96b1060bc71927db43cebd4071221d1e",
+      "size": 4297
+    },
+    "Layout/UITabLayout.h": {
+      "sha256": "ebb5026354290721e96b7aa089ba381bee467799ea20ea7cf7628cabb1f88cc9",
+      "size": 762
+    },
+    "Layout/UITileLayout.cpp": {
+      "sha256": "f41142c693deb6072bd9020377b30c5277fb36718edb03208f9a69c08335ddc4",
+      "size": 12704
+    },
+    "Layout/UITileLayout.h": {
+      "sha256": "ca950c60d9f6dfdff029b0f2fd761b951eaee658f8e65c9219ca8fe7182c4802",
+      "size": 820
+    },
+    "Layout/UIVerticalLayout.cpp": {
+      "sha256": "c970705b443625089e3fb8817cb8b065eb555d3bf03a5560aff49e03f07a2ede",
+      "size": 12143
+    },
+    "Layout/UIVerticalLayout.h": {
+      "sha256": "ba3e1565b19fb2e12ee229f4070131376e3fc7f1137c8bada2c4ccd38bad4c6d",
+      "size": 862
+    },
+    "Utils/downloadmgr.h": {
+      "sha256": "00d45274f27e5b2377ffe9558bde7359fa1c9abf5616cceca258e435389c413e",
+      "size": 6333
+    },
+    "Utils/flash11.tlh": {
+      "sha256": "ca60ab892ad194d518d7563580cf5c0008c5eac81b5cf72572a2048457fcb3e3",
+      "size": 13773
+    },
+    "Utils/FlashEventHandler.h": {
+      "sha256": "d42b3efbac30b901902a28a1d3d937204cae2ae56fcfaa9c6b322657ef837ea0",
+      "size": 733
+    },
+    "Utils/stb_image.c": {
+      "sha256": "8afca129e6cf5d088370c856915e818573542e44453367536901ab684e5860b1",
+      "size": 226664
+    },
+    "Utils/stb_image.h": {
+      "sha256": "ddb87735ce38475b16d0dece31baf2641f9a5b2b7bac9b55b0adde99698033bd",
+      "size": 23014
+    },
+    "Utils/UIDelegate.cpp": {
+      "sha256": "fbbf96848bc5863d22cf762232b586247c021ff93811c8c854bd438109d5087d",
+      "size": 2084
+    },
+    "Utils/UIDelegate.h": {
+      "sha256": "bc2bb618566e81d3505407636709ae30527d0df4dd692393181957076c57f80e",
+      "size": 2268
+    },
+    "Utils/Utils.cpp": {
+      "sha256": "14fdd2ae0029201bd3672d4f878e9d91f56dbddbaf95c91227ff1914404f261d",
+      "size": 23134
+    },
+    "Utils/Utils.h": {
+      "sha256": "63bc4ccbc5c0d956857bda78b1d2b82c1d3a6b57e8eb7d3e3c93a889be28b363",
+      "size": 6978
+    },
+    "Utils/WebBrowserEventHandler.h": {
+      "sha256": "2f13f14f44df71c847abf69e5a8bfb3a231d160074b902260d7618aabb007aa4",
+      "size": 4259
+    },
+    "Utils/WinImplBase.cpp": {
+      "sha256": "417fe973e648b7da45f5040dafadea8243bbfcdfacebf843b1765ef744c08c49",
+      "size": 13293
+    },
+    "Utils/WinImplBase.h": {
+      "sha256": "63dcea1fdb6a9e901531739d36df6eae458969218f8a0a2b218b5df51f88d216",
+      "size": 3438
+    },
+    "Utils/WndShadow.cpp": {
+      "sha256": "d22d82fde10efa7bfb670c8519c0abc554c39cd535af9a7233ce9058cc7ce7d9",
+      "size": 20408
+    },
+    "Utils/WndShadow.h": {
+      "sha256": "8f9bc795f819d61800d537286f1ee066d38dbc729dea0d7c39ca394e16c7005c",
+      "size": 4511
+    },
+    "Utils/XUnzip.cpp": {
+      "sha256": "c9012ff8445b3580d74910fa8321d65ead99b368b122b43e50c31044ab4b283f",
+      "size": 152639
+    },
+    "LICENSE": {
+      "sha256": "70702b14151a42468fc393bc3d23bfd61fa2e8cc28dc0150497cacff31bd931c",
+      "size": 1093
+    },
+    "duilib license.txt": {
+      "sha256": "c9ac287cd97a06bdcc1ae9fcccfb17d2e8052da2a1b2e51efba9cd77ea407e97",
+      "size": 1356
+    },
+    "directui license.txt": {
+      "sha256": "6033476be3d1d41166b65984e2be94c87ac98dce55bfec887e932b696e859295",
+      "size": 593
+    }
+  }
+}
