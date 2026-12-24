@@ -776,7 +776,7 @@ std::vector<std::string> readTail(const std::string& utf8Path, std::size_t maxLi
     {
         return lines;
     }
-    std::ifstream in(toWide(utf8Path), std::ios::binary);
+    std::ifstream in(std::filesystem::path(toWide(utf8Path)), std::ios::binary);
     if (!in)
     {
         return lines;
