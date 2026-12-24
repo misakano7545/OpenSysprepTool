@@ -213,10 +213,10 @@ TEST_CASE("every one of the 960 combinations resolves to the documented mapping"
                                     CHECK(line.rfind("reg.exe import ", 0) == 0);
                                     break;
                                 case TaskType::RemoveFile:
-                                    CHECK(line.rfind("cmd /c del /f /q ", 0) == 0);
+                                    CHECK(line.rfind("cmd /d /s /v:off /c \"del /f /q ", 0) == 0);
                                     break;
                                 case TaskType::RemoveDir:
-                                    CHECK(line.rfind("cmd /c rd /s /q ", 0) == 0);
+                                    CHECK(line.rfind("cmd /d /s /v:off /c \"rd /s /q ", 0) == 0);
                                     break;
                                 }
                             }
@@ -348,7 +348,7 @@ TEST_CASE("cleanup appends a delete command after the task")
     CHECK(cleanup.isCleanupCommand);
     CHECK(cleanup.index == 2);
     CHECK(cleanup.type == TaskType::RemoveFile);
-    CHECK(cleanup.commandLine == "cmd /c del /f /q \"C:\\tools\\app.exe\"");
+    CHECK(cleanup.commandLine == "cmd /d /s /v:off /c \"del /f /q \"C:\\tools\\app.exe\"\"");
     // 不等待的任务，其善后命令仍按等待完成执行，避免文件被占用
     CHECK(cleanup.waitStrategy == WaitStrategy::WaitExit);
     CHECK(cleanup.waitMode == "infinite");
