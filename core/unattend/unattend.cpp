@@ -585,8 +585,8 @@ GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& target
         if (cfg.deploy.installRuntime)
         {
             commands.push_back(
-                "cmd /c if exist \"%" + std::string("SystemRoot") + "%\\System32\\osp\\osptd.exe\" \"%" +
-                std::string("SystemRoot") + "%\\System32\\osp\\osptd.exe\" --register"
+                "cmd.exe /d /s /v:off /c \"if exist \"%SystemRoot%\\System32\\osp\\osptd.exe\" "
+                "\"%SystemRoot%\\System32\\osp\\osptd.exe\" --register\""
             );
         }
 
