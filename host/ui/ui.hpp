@@ -8,8 +8,9 @@
 // 「产物子系统版本必须是 6.1」的闸门，--ui-smoke-test 的输出还能打到 stdout。
 //
 // 分层：本头文件与 ui_pages.cpp 只有纯数据（不 include 任何 ATL/WTL/windows.h），
-// 所以能被单测直接覆盖；ui_frame.cpp 才是窗口层，负责把 Field 摆成原生控件、
-// 把控件消息写回 Field，再由 applyTo() 落到 core/config 的模型上。
+// 所以能被单测直接覆盖；dui_page.cpp 是页面层（把 Group/Field 渲染成 duilib 控件树，
+// 交互经 DuiPageEvents 回来写回模型）；ui_frame.cpp 是窗口层（外壳 + 交互处理），
+// 最终由 applyTo() 落到 core/config 的模型上。
 //
 // 页面名、分组名、字段名一律沿用 DFM 里的控件名（如 Gb_Targetsys_Desktop、Cb_ShowDevmgmt），
 // 这样「手工走查对照图纸」时能一对一核对；页签标题也与 DFM 的 Caption 逐字一致。

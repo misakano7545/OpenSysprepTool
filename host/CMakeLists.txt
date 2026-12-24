@@ -26,7 +26,7 @@ add_executable(ospt
   cli_scimport.cpp
   # 补丁安装（--hotfix：扫描 .msu/.cab/.exe → DISM /add-package）
   cli_hotfix.cpp
-  # M7a：主界面框架与配置页（原生控件 + WTL 薄封装）
+  # M7a：主界面框架（外壳：导航按钮 / 页脚 / 菜单；页面区已迁 duilib）
   ui/ui_frame.cpp
   cli_oem_logo.cpp
   ui/ui_pages.cpp
@@ -42,8 +42,8 @@ add_executable(ospt
   ui/task_dialog.cpp
   # M10：SC 的高级设置总窗体 TMFFUN（18 个页签，本轮排前三页）
   ui/tmffun.cpp
-  # duilib 原型：「系统封装」一页（宪章 §1 UI 迁移的第一步）
-  ui/dui_sysprep.cpp
+  # duilib 通用页面宿主：Page 模型 → duilib 控件树（全部页面共用一条渲染路径）
+  ui/dui_page.cpp
 )
 
 target_link_options(ospt PRIVATE

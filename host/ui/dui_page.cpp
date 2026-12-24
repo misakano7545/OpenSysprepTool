@@ -1,0 +1,2065 @@
+// duilib 页面宿主：Page 模型 → duilib 控件树。
+//
+// 为什么把页面渲染收进 duilib：此前「系统封装」页有一个 duilib 原型，其余六页 +
+// 运行/完成页是原生控件各写一遍 —— 两套渲染路径、两套交互代码，改一处要改两边。
+// 这里只留一条路：ui_pages.cpp 仍然描述版面（DFM 坐标的 Field/Group），
+// 本文件把 Group/Field 翻译成 duilib 控件树，交互回传给调用方写回模型，
+// skin.cpp 继续负责所有绘制（Sc* 控件只覆盖 DoPaint）。
+//
+// 画法直接复用 skin.cpp（paintLabel / paintButton / paintCheck / paintRadio /
+// paintGroupBox / paintProgress ...），所以观感与原版逐像素一致。
+
+// duilib 的 UITreeView.h 里有 `using namespace std;`，C++17 起 std::byte 会与
+// Windows 的 byte 冲突。必须在任何 STL 头之前关掉 std::byte。
+#define _HAS_STD_BYTE 0
+
+#include "dui_page.hpp"
+
+#include <cmath>
+
+#include <windows.h>
+
+#pragma warning(push, 0)
+#include "UIlib.h"
+#pragma warning(pop)
+
+#include <deque>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "skin.hpp"
+
+namespace osp::ui {
+namespace {
+
+using namespace DuiLib;
+
+constexpr int kGroupCaptionBand = 15; // 组内控件的 DFM Top 相对分组框标题带下沿（见 ui_frame 同名常量）
+constexpr int kSpinTimerId = 0x5D;    // 运行页转圈动画
+constexpr int kSpinStep = 24;
+
+std::wstring toWide(const std::string& text)
+{
+    if (text.empty())
+    {
+        return std::wstring();
+    }
+    const int size =
+        ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    if (size <= 0)
+    {
+        return std::wstring();
+    }
+    std::wstring out(static_cast<std::size_t>(size), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), size);
+    return out;
+}
+
+std::string toUtf8(const std::wstring& text)
+{
+    if (text.empty())
+    {
+        return std::string();
+    }
+    const int size = ::WideCharToMultiByte(
+        CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr
+    );
+    if (size <= 0)
+    {
+        return std::string();
+    }
+    std::string out(static_cast<std::size_t>(size), '\0');
+    ::WideCharToMultiByte(
+        CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), size, nullptr, nullptr
+    );
+    return out;
+}
+
+// duilib 的 CMarkup 认识 &amp; / &lt; / &gt; / &quot; / &apos; 这几个实体（_ParseMetaChar），
+// 裸的 & 或半角双引号会把属性解析搞崩（实测整页控件全丢），所以文本一律转义。
+std::wstring xmlValue(const std::wstring& text)
+{
+    std::wstring out;
+    out.reserve(text.size() + 8);
+    for (wchar_t ch : text)
+    {
+        switch (ch)
+        {
+        case L'&':
+            out += L"&amp;";
+            break;
+        case L'<':
+            out += L"&lt;";
+            break;
+        case L'>':
+            out += L"&gt;";
+            break;
+        case L'"':
+            out += L"&quot;";
+            break;
+        case L'\n':
+        case L'\r':
+        case L'\t':
+            out += L' ';
+            break;
+        default:
+            out += ch;
+            break;
+        }
+    }
+    return out;
+}
+
+std::wstring attr(const std::string& text)
+{
+    return xmlValue(toWide(text));
+}
+
+// 页面窗口客户区在整窗客户区里的 y（分组框的渐隐线要按行取背景色）
+int pageTopY(CControlUI* control)
+{
+    CPaintManagerUI* manager = control == nullptr ? nullptr : control->GetManager();
+    HWND host = manager == nullptr ? nullptr : manager->GetPaintWindow();
+    return host == nullptr ? 0 : skin::windowYOf(host);
+}
+
+// ---------------------------------------------------------------- 控件
+//
+// 每个控件只覆盖 DoPaint（画自己，转调 skin.cpp）+ 少量 SetAttribute。
+// 点击/勾选/下拉的状态与通知仍由 duilib 的基类负责（CButtonUI / COptionUI /
+// CCheckBoxUI / CEditUI / CComboUI），主窗体通过 Notify 收到。
+
+class CScGroupUI : public CControlUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScGroup");
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        skin::paintGroupBox(
+            dc,
+            m_rcItem,
+            std::wstring(m_sText.GetData()),
+            skin::pageBackgroundAt(pageTopY(this) + m_rcItem.top + 6)
+        );
+        return true;
+    }
+};
+
+// Pan_Line 那一类「分组」在图纸里其实是两栏之间的 1px 分隔线
+class CScLineUI : public CControlUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScLine");
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        skin::drawLine(
+            dc, m_rcItem.left, m_rcItem.top, m_rcItem.left, m_rcItem.bottom - 1, skin::palette().separator
+        );
+        return true;
+    }
+};
+
+class CScLabelUI : public CLabelUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScLabel");
+    }
+    void SetAttribute(LPCTSTR name, LPCTSTR value) override
+    {
+        if (::_tcsicmp(name, _T("salign")) == 0)
+        {
+            m_align = ::_ttoi(value);
+            return;
+        }
+        if (::_tcsicmp(name, _T("heading")) == 0)
+        {
+            m_heading = ::_tcsicmp(value, _T("true")) == 0;
+            return;
+        }
+        if (::_tcsicmp(name, _T("action")) == 0)
+        {
+            m_action = value;
+            return;
+        }
+        if (::_tcsicmp(name, _T("wrap")) == 0)
+        {
+            m_wrap = ::_tcsicmp(value, _T("true")) == 0;
+            return;
+        }
+        CLabelUI::SetAttribute(name, value);
+    }
+    void DoEvent(TEventUI& event) override
+    {
+        // 可点标签（SC 的「重新扫描」就是一枚标签）：与原生 SS_NOTIFY 一样发点击
+        if (!m_action.IsEmpty() && IsEnabled() && event.Type == UIEVENT_BUTTONUP)
+        {
+            if (m_pManager != nullptr)
+            {
+                m_pManager->SendNotify(this, DUI_MSGTYPE_CLICK);
+            }
+            return;
+        }
+        CLabelUI::DoEvent(event);
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        const std::wstring text(m_sText.GetData());
+        if (m_wrap)
+        {
+            RECT box = m_rcItem;
+            ::SetBkMode(dc, TRANSPARENT);
+            ::SetTextColor(dc, IsEnabled() ? skin::palette().text : RGB(0xD1, 0xD1, 0xD1));
+            HGDIOBJ old = ::SelectObject(dc, skin::uiFont());
+            ::DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &box, DT_LEFT | DT_WORDBREAK);
+            ::SelectObject(dc, old);
+            return true;
+        }
+        skin::paintLabel(
+            dc,
+            m_rcItem,
+            text,
+            m_align,
+            IsEnabled() ? skin::palette().text : RGB(0xD1, 0xD1, 0xD1),
+            m_heading ? skin::headingFont() : nullptr,
+            m_heading ? 0 : 2
+        );
+        return true;
+    }
+
+private:
+    int m_align = 0;
+    bool m_heading = false;
+    bool m_wrap = false;
+    CDuiString m_action;
+};
+
+class CScButtonUI : public CButtonUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScButton");
+    }
+    void SetAttribute(LPCTSTR name, LPCTSTR value) override
+    {
+        if (::_tcsicmp(name, _T("primary")) == 0)
+        {
+            m_primary = ::_tcsicmp(value, _T("true")) == 0;
+            return;
+        }
+        if (::_tcsicmp(name, _T("radius")) == 0)
+        {
+            m_radius = ::_ttoi(value);
+            return;
+        }
+        CButtonUI::SetAttribute(name, value);
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        const bool pressed = (m_uButtonState & UISTATE_PUSHED) != 0;
+        const bool focused = (m_uButtonState & UISTATE_FOCUSED) != 0;
+        const bool hot = (m_uButtonState & UISTATE_HOT) != 0;
+        if (hot && !pressed)
+        {
+            // 悬停描边提亮，和原生自绘按钮一致
+            RECT glow = m_rcItem;
+            skin::fillRoundRect(
+                dc, glow, 3, CLR_INVALID, m_primary ? RGB(0x7A, 0xBD, 0xF5) : skin::palette().accent
+            );
+        }
+        skin::paintButton(
+            dc, m_rcItem, std::wstring(m_sText.GetData()), pressed, focused, m_primary, m_radius
+        );
+        return true;
+    }
+
+private:
+    bool m_primary = false;
+    int m_radius = 0;
+};
+
+class CScCheckUI : public CCheckBoxUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScCheck");
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        if ((m_uButtonState & UISTATE_HOT) != 0)
+        {
+            RECT underline = {m_rcItem.left, m_rcItem.bottom - 1, m_rcItem.right, m_rcItem.bottom};
+            HBRUSH brush = ::CreateSolidBrush(skin::palette().controlLine);
+            ::FillRect(dc, &underline, brush);
+            ::DeleteObject(brush);
+        }
+        skin::paintCheck(dc, m_rcItem, std::wstring(m_sText.GetData()), GetCheck(), IsEnabled());
+        return true;
+    }
+};
+
+class CScOptionUI : public COptionUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScOption");
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        skin::paintRadio(dc, m_rcItem, std::wstring(m_sText.GetData()), IsSelected(), IsEnabled());
+        return true;
+    }
+};
+
+class CScEditUI : public CEditUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScEdit");
+    }
+    void SetAttribute(LPCTSTR name, LPCTSTR value) override
+    {
+        if (::_tcsicmp(name, _T("cue")) == 0)
+        {
+            m_cue = value;
+            return;
+        }
+        if (::_tcsicmp(name, _T("numberonly")) == 0)
+        {
+            SetNumberOnly(::_tcsicmp(value, _T("true")) == 0);
+            return;
+        }
+        if (::_tcsicmp(name, _T("readonly")) == 0)
+        {
+            SetReadOnly(::_tcsicmp(value, _T("true")) == 0);
+            return;
+        }
+        CEditUI::SetAttribute(name, value);
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        // CEditUI 构造时把底色设成 0xFFFFFFFF，基类 DoPaint 会先拿它整块填掉，
+        // 所以自己铺底 (247,248,249) + 1px 边 (171,189,198)，再画文字。
+        skin::fillRoundRect(dc, m_rcItem, 0, skin::kEditBackColor, skin::kEditFrameColor);
+        if (!IsEnabled())
+        {
+            RECT box = m_rcItem;
+            box.left += 4;
+            box.right -= 4;
+            skin::drawText(
+                dc, box, std::wstring(m_sText.GetData()), skin::uiFont(), RGB(0x9A, 0x9A, 0x9A), 0
+            );
+            return true;
+        }
+        if (m_pWindow == nullptr && m_sText.IsEmpty() && !m_cue.IsEmpty())
+        {
+            // 占位提示（原生的 EM_SETCUEBANNER）：空值且没在编辑时把字段名画淡
+            RECT box = m_rcItem;
+            box.left += 5;
+            box.right -= 4;
+            skin::drawText(dc, box, std::wstring(m_cue.GetData()), skin::uiFont(), RGB(0xA6, 0xA6, 0xA6), 0);
+            return true;
+        }
+        CEditUI::PaintText(dc);
+        return true;
+    }
+
+private:
+    CDuiString m_cue;
+};
+
+class CScComboItemUI : public CListLabelElementUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScComboItem");
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        const bool selected = IsSelected();
+        const bool hot = (m_uButtonState & UISTATE_HOT) != 0;
+        const COLORREF bg =
+            selected ? skin::palette().accent : (hot ? RGB(0xE8, 0xF1, 0xFB) : RGB(0xFF, 0xFF, 0xFF));
+        HBRUSH brush = ::CreateSolidBrush(bg);
+        ::FillRect(dc, &m_rcItem, brush);
+        ::DeleteObject(brush);
+        RECT box = {m_rcItem.left + 6, m_rcItem.top, m_rcItem.right - 4, m_rcItem.bottom};
+        skin::drawText(
+            dc,
+            box,
+            std::wstring(m_sText.GetData()),
+            skin::uiFont(),
+            selected ? RGB(0xFF, 0xFF, 0xFF) : skin::palette().text,
+            0
+        );
+        return true;
+    }
+};
+
+class CScComboUI : public CComboUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScCombo");
+    }
+    CDuiString GetText() const override
+    {
+        const int sel = GetCurSel();
+        if (sel < 0 || sel >= GetCount())
+        {
+            return CDuiString(_T(""));
+        }
+        return GetItemAt(sel)->GetText();
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        // 闭合态：白底 1px 边 (171,189,198) + 当前项文字 + 右侧下拉三角
+        skin::fillRoundRect(dc, m_rcItem, 0, RGB(0xFF, 0xFF, 0xFF), skin::kEditFrameColor);
+        RECT textBox = {m_rcItem.left + 5, m_rcItem.top, m_rcItem.right - 18, m_rcItem.bottom};
+        const int sel = GetCurSel();
+        std::wstring text;
+        if (sel >= 0 && sel < GetCount())
+        {
+            text = GetItemAt(sel)->GetText();
+        }
+        skin::drawText(
+            dc, textBox, text, skin::uiFont(), IsEnabled() ? skin::palette().text : RGB(0xA6, 0xA6, 0xA6), 0
+        );
+        const int cx = m_rcItem.right - 11;
+        const int cy = (m_rcItem.top + m_rcItem.bottom) / 2;
+        POINT arrow[3] = {{cx - 4, cy - 2}, {cx + 4, cy - 2}, {cx, cy + 3}};
+        HBRUSH brush = ::CreateSolidBrush(skin::palette().text);
+        HGDIOBJ oldBrush = ::SelectObject(dc, brush);
+        HGDIOBJ oldPen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+        ::Polygon(dc, arrow, 3);
+        ::SelectObject(dc, oldPen);
+        ::SelectObject(dc, oldBrush);
+        ::DeleteObject(brush);
+        return true;
+    }
+};
+
+class CScProgressUI : public CControlUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScProgress");
+    }
+    void SetAttribute(LPCTSTR name, LPCTSTR value) override
+    {
+        if (::_tcsicmp(name, _T("value")) == 0)
+        {
+            m_value = ::_ttoi(value);
+            return;
+        }
+        CControlUI::SetAttribute(name, value);
+    }
+    int value() const
+    {
+        return m_value;
+    }
+    void setValue(int percent)
+    {
+        if (m_value == percent)
+        {
+            return;
+        }
+        m_value = percent;
+        Invalidate();
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        skin::paintProgress(dc, m_rcItem, m_value);
+        return true;
+    }
+
+private:
+    int m_value = 0;
+};
+
+// 图纸里的 TImage：SC 的位图不能搬，这里按同一矩形自绘自己的图案。
+// 图案与原原生控件版的 OnDrawItem 一致（扫描示意 / 转圈圆弧 / 对勾 / 叉）。
+class CScImageUI : public CControlUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScImage");
+    }
+    int angle() const
+    {
+        return m_angle;
+    }
+    void setAngle(int angle)
+    {
+        m_angle = angle;
+        Invalidate();
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        const std::string id = toUtf8(std::wstring(GetName()));
+        const RECT area = m_rcItem;
+        const int width = area.right - area.left;
+        const int height = area.bottom - area.top;
+        if (width <= 0 || height <= 0)
+        {
+            return true;
+        }
+        HBRUSH background = ::CreateSolidBrush(skin::palette().pageBg);
+        ::FillRect(dc, &area, background);
+        ::DeleteObject(background);
+
+        const int size = width < height ? width : height;
+        const int left = area.left + (width - size) / 2;
+        const int top = area.top + (height - size) / 2;
+        const int right = left + size;
+        const int bottom = top + size;
+
+        if (id == "Pic_RunGif")
+        {
+            HPEN pen = ::CreatePen(PS_SOLID, size / 14 > 3 ? size / 14 : 3, RGB(0x2F, 0x6F, 0xD0));
+            HGDIOBJ oldPen = ::SelectObject(dc, pen);
+            const int inset = size / 8;
+            // AngleArc 会从「当前点」连一条线到弧起点，所以先 MoveToEx 到弧起点再画
+            // （原来 MoveToEx(0,0) 在整页坐标系里会从页面左上角拉出一条长线）。
+            const int cx = (left + right) / 2;
+            const int cy = (top + bottom) / 2;
+            const int radius = (size - inset * 2) / 2;
+            const double pi = 3.14159265358979323846;
+            for (int i = 0; i < 4; ++i)
+            {
+                const int start = (m_angle + i * 90) % 360;
+                const double radians = static_cast<double>(start) * pi / 180.0;
+                const int sx = cx + static_cast<int>(radius * std::cos(radians));
+                const int sy = cy - static_cast<int>(radius * std::sin(radians));
+                ::MoveToEx(dc, sx, sy, nullptr);
+                ::AngleArc(dc, cx, cy, radius, static_cast<float>(start), 60.0f);
+            }
+            ::SelectObject(dc, oldPen);
+            ::DeleteObject(pen);
+            return true;
+        }
+
+        if (id == "Pic_Scan" || id == "Pic_Scanning")
+        {
+            // SC 体检区示意图（84x66 设计空间等比缩放）：显示器 + 屏内闪电，见原 OnDrawItem
+            const double sx = static_cast<double>(width) / 84.0;
+            const double sy = static_cast<double>(height) / 66.0;
+            const auto dx = [&](double v) {
+                return area.left + static_cast<int>(v * sx + 0.5);
+            };
+            const auto dy = [&](double v) {
+                return area.top + static_cast<int>(v * sy + 0.5);
+            };
+            const int penWidth = static_cast<int>(sx + 0.5) > 1 ? static_cast<int>(sx + 0.5) : 1;
+            HPEN pen = ::CreatePen(PS_SOLID, penWidth, RGB(0x67, 0x67, 0x67));
+            HGDIOBJ oldPen = ::SelectObject(dc, pen);
+            HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+            const int radius = static_cast<int>(4 * sx + 0.5) > 2 ? static_cast<int>(4 * sx + 0.5) : 2;
+            ::RoundRect(dc, dx(1), dy(1), dx(82), dy(52), radius, radius);
+            ::RoundRect(dc, dx(4), dy(3), dx(79), dy(49), radius, radius);
+            ::RoundRect(dc, dx(36), dy(53), dx(47), dy(58), radius / 2, radius / 2);
+            ::RoundRect(dc, dx(28), dy(59), dx(55), dy(63), radius, radius);
+            POINT bolt[6] = {
+                {dx(67), dy(12)},
+                {dx(34), dy(30)},
+                {dx(45), dy(30)},
+                {dx(17), dy(40)},
+                {dx(50), dy(22)},
+                {dx(39), dy(22)},
+            };
+            ::Polygon(dc, bolt, 6);
+            if (id == "Pic_Scanning")
+            {
+                HPEN line = ::CreatePen(PS_SOLID, penWidth + 1 > 2 ? penWidth + 1 : 2, RGB(0x2F, 0x6F, 0xD0));
+                ::SelectObject(dc, line);
+                ::MoveToEx(dc, dx(8), dy(26), nullptr);
+                ::LineTo(dc, dx(75), dy(26));
+                ::DeleteObject(line);
+                ::SelectObject(dc, pen);
+            }
+            ::SelectObject(dc, oldBrush);
+            ::SelectObject(dc, oldPen);
+            ::DeleteObject(pen);
+            return true;
+        }
+
+        // 成功 / 失败：圆 + 对勾或叉
+        const bool success = id == "PIC_Success";
+        const COLORREF color = success ? RGB(0x2E, 0xA0, 0x43) : RGB(0xC0, 0x3A, 0x2B);
+        HBRUSH fill = ::CreateSolidBrush(color);
+        HPEN ring = ::CreatePen(PS_SOLID, 2, color);
+        HGDIOBJ oldBrush = ::SelectObject(dc, fill);
+        HGDIOBJ oldPen = ::SelectObject(dc, ring);
+        ::Ellipse(dc, left + 4, top + 4, right - 4, bottom - 4);
+        HPEN mark = ::CreatePen(PS_SOLID, size / 12 > 3 ? size / 12 : 3, RGB(255, 255, 255));
+        ::SelectObject(dc, mark);
+        if (success)
+        {
+            POINT points[3] = {
+                {left + size / 4, top + size / 2},
+                {left + size / 2 - size / 20, bottom - size / 3},
+                {right - size / 4, top + size / 3},
+            };
+            ::Polyline(dc, points, 3);
+        }
+        else
+        {
+            ::MoveToEx(dc, left + size / 4, top + size / 4, nullptr);
+            ::LineTo(dc, right - size / 4, bottom - size / 4);
+            ::MoveToEx(dc, right - size / 4, top + size / 4, nullptr);
+            ::LineTo(dc, left + size / 4, bottom - size / 4);
+        }
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
+        ::DeleteObject(fill);
+        ::DeleteObject(ring);
+        ::DeleteObject(mark);
+        return true;
+    }
+
+private:
+    int m_angle = 0;
+};
+
+// 列表（计划任务 Lv_Tasklist / 体检结果 Lv_ScanOut）：
+// 表头 + 网格 + 行选择 + 「处理」列点击回调，全部自己画（原来靠 ListView 主题）。
+class CScListUI : public CControlUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScList");
+    }
+    void setData(
+        std::vector<std::string> columns,
+        std::vector<std::vector<std::string>> rows,
+        std::vector<std::string> rowActions
+    )
+    {
+        m_columns.clear();
+        for (const std::string& column : columns)
+        {
+            m_columns.push_back(toWide(column));
+        }
+        m_rows.clear();
+        for (const std::vector<std::string>& row : rows)
+        {
+            std::vector<std::wstring> wide;
+            for (const std::string& cell : row)
+            {
+                wide.push_back(toWide(cell));
+            }
+            m_rows.push_back(std::move(wide));
+        }
+        m_rowActions = std::move(rowActions);
+        m_selected = -1;
+        m_topRow = 0;
+        Invalidate();
+    }
+    int rowCount() const
+    {
+        return static_cast<int>(m_rows.size());
+    }
+    std::wstring cellText(int row, int column) const
+    {
+        if (row < 0 || row >= static_cast<int>(m_rows.size()))
+        {
+            return std::wstring();
+        }
+        const std::vector<std::wstring>& cells = m_rows[static_cast<std::size_t>(row)];
+        if (column < 0 || column >= static_cast<int>(cells.size()))
+        {
+            return std::wstring();
+        }
+        return cells[static_cast<std::size_t>(column)];
+    }
+    void selectRow(int row)
+    {
+        m_selected = row;
+        Invalidate();
+    }
+    int selectedRow() const
+    {
+        return m_selected;
+    }
+    void DoEvent(TEventUI& event) override
+    {
+        if (event.Type == UIEVENT_SCROLLWHEEL)
+        {
+            scrollBy(LOWORD(event.wParam) == SB_LINEUP ? -1 : 1);
+            return;
+        }
+        if (event.Type == UIEVENT_BUTTONUP && IsEnabled() && ::PtInRect(&m_rcItem, event.ptMouse))
+        {
+            const int row = rowAt(event.ptMouse.y);
+            if (row >= 0)
+            {
+                m_selected = row;
+                Invalidate();
+                const int column = columnAt(event.ptMouse.x);
+                if (column == static_cast<int>(m_columns.size()) - 1 && !m_columns.empty() &&
+                    row < static_cast<int>(m_rowActions.size()) &&
+                    !m_rowActions[static_cast<std::size_t>(row)].empty())
+                {
+                    m_pendingRow = row;
+                    if (m_pManager != nullptr)
+                    {
+                        m_pManager->SendNotify(this, DUI_MSGTYPE_ITEMCLICK);
+                    }
+                }
+            }
+            return;
+        }
+        CControlUI::DoEvent(event);
+    }
+    // 模拟点某行的「处理」列：选中该行并发 itemclick（与真实鼠标点击同一条路径）
+    bool triggerRowAction(int row)
+    {
+        if (row < 0 || row >= rowCount() || row >= static_cast<int>(m_rowActions.size()) ||
+            m_rowActions[static_cast<std::size_t>(row)].empty())
+        {
+            return false;
+        }
+        m_selected = row;
+        m_pendingRow = row;
+        Invalidate();
+        if (m_pManager != nullptr)
+        {
+            m_pManager->SendNotify(this, DUI_MSGTYPE_ITEMCLICK);
+        }
+        return true;
+    }
+    const std::string& takePendingAction()
+    {
+        static const std::string kEmpty;
+        const int row = m_pendingRow;
+        m_pendingRow = -1;
+        if (row < 0 || row >= static_cast<int>(m_rowActions.size()))
+        {
+            return kEmpty;
+        }
+        return m_rowActions[static_cast<std::size_t>(row)];
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        skin::fillRoundRect(dc, m_rcItem, 0, RGB(0xFF, 0xFF, 0xFF), skin::palette().controlBorder);
+        const std::vector<int> widths = columnWidths();
+        RECT header = {
+            m_rcItem.left + 1, m_rcItem.top + 1, m_rcItem.right - 1, m_rcItem.top + 1 + kHeaderHeight
+        };
+        HBRUSH headerBrush = ::CreateSolidBrush(RGB(0xF5, 0xF6, 0xF7));
+        ::FillRect(dc, &header, headerBrush);
+        ::DeleteObject(headerBrush);
+        skin::drawLine(
+            dc, m_rcItem.left, header.bottom, m_rcItem.right - 1, header.bottom, skin::palette().controlLine
+        );
+
+        int x = m_rcItem.left + 1;
+        for (std::size_t c = 0; c < m_columns.size(); ++c)
+        {
+            const int width = c < widths.size() ? widths[c] : 0;
+            RECT cell = {x + 4, header.top, x + width - 2, header.bottom};
+            skin::drawText(dc, cell, m_columns[c], skin::uiFont(), skin::palette().text, 0);
+            if (c + 1 < m_columns.size())
+            {
+                skin::drawLine(
+                    dc,
+                    x + width - 1,
+                    header.top + 3,
+                    x + width - 1,
+                    header.bottom - 3,
+                    skin::palette().controlLine
+                );
+            }
+            x += width;
+        }
+
+        const int bodyTop = header.bottom + 1;
+        const int saved = ::SaveDC(dc);
+        ::IntersectClipRect(dc, m_rcItem.left + 1, bodyTop, m_rcItem.right - 1, m_rcItem.bottom - 1);
+        const int visibleRows = (m_rcItem.bottom - 1 - bodyTop) / kRowHeight + 1;
+        for (int row = m_topRow; row < rowCount() && row < m_topRow + visibleRows; ++row)
+        {
+            const int top = bodyTop + (row - m_topRow) * kRowHeight;
+            RECT line = {m_rcItem.left + 1, top, m_rcItem.right - 1, top + kRowHeight};
+            if (row == m_selected)
+            {
+                HBRUSH selected = ::CreateSolidBrush(RGB(0xD8, 0xEA, 0xFF));
+                ::FillRect(dc, &line, selected);
+                ::DeleteObject(selected);
+            }
+            if (row > 0)
+            {
+                skin::drawLine(dc, m_rcItem.left + 1, top, m_rcItem.right - 1, top, RGB(0xE4, 0xE7, 0xEA));
+            }
+            int cx = m_rcItem.left + 1;
+            for (std::size_t c = 0; c < m_columns.size(); ++c)
+            {
+                const int width = c < widths.size() ? widths[c] : 0;
+                RECT cell = {cx + 4, top, cx + width - 2, top + kRowHeight};
+                skin::drawText(
+                    dc, cell, cellText(row, static_cast<int>(c)), skin::uiFont(), skin::palette().text, 0
+                );
+                if (c + 1 < m_columns.size())
+                {
+                    skin::drawLine(
+                        dc,
+                        cx + width - 1,
+                        top + 1,
+                        cx + width - 1,
+                        top + kRowHeight - 1,
+                        RGB(0xE4, 0xE7, 0xEA)
+                    );
+                }
+                cx += width;
+            }
+            skin::drawLine(
+                dc,
+                m_rcItem.left + 1,
+                top + kRowHeight,
+                m_rcItem.right - 1,
+                top + kRowHeight,
+                RGB(0xE4, 0xE7, 0xEA)
+            );
+        }
+        ::RestoreDC(dc, saved);
+        return true;
+    }
+
+private:
+    static constexpr int kHeaderHeight = 24;
+    static constexpr int kRowHeight = 20;
+
+    std::vector<int> columnWidths() const
+    {
+        const int count = static_cast<int>(m_columns.size());
+        std::vector<int> widths(static_cast<std::size_t>(count), 0);
+        int total = static_cast<int>(m_rcItem.right - m_rcItem.left) - 4;
+        if (total < 120)
+        {
+            total = 120;
+        }
+        if (count == 1)
+        {
+            widths[0] = total;
+        }
+        else if (count == 2)
+        {
+            widths[0] = total * 3 / 10;
+            widths[1] = total - widths[0];
+        }
+        else if (count >= 3)
+        {
+            HDC dc = ::GetDC(m_pManager == nullptr ? nullptr : m_pManager->GetPaintWindow());
+            widths[0] = 56;
+            if (dc != nullptr)
+            {
+                HGDIOBJ old = ::SelectObject(dc, skin::uiFont());
+                SIZE extent = {};
+                if (::GetTextExtentPoint32W(
+                        dc, m_columns[0].c_str(), static_cast<int>(m_columns[0].size()), &extent
+                    ) != 0)
+                {
+                    widths[0] = extent.cx + 18 > 56 ? extent.cx + 18 : 56;
+                }
+                ::SelectObject(dc, old);
+                ::ReleaseDC(m_pManager == nullptr ? nullptr : m_pManager->GetPaintWindow(), dc);
+            }
+            widths[1] = 150;
+            const int rest = total - widths[0] - widths[1];
+            const int others = count - 2;
+            for (int c = 2; c < count; ++c)
+            {
+                widths[static_cast<std::size_t>(c)] = rest / others;
+            }
+            widths[static_cast<std::size_t>(count - 1)] += rest - (rest / others) * others;
+        }
+        return widths;
+    }
+    int rowAt(int y) const
+    {
+        const int bodyTop = static_cast<int>(m_rcItem.top) + 1 + kHeaderHeight + 1;
+        if (y < bodyTop)
+        {
+            return -1;
+        }
+        const int row = m_topRow + (y - bodyTop) / kRowHeight;
+        return row >= 0 && row < rowCount() ? row : -1;
+    }
+    int columnAt(int x) const
+    {
+        const std::vector<int> widths = columnWidths();
+        int cx = static_cast<int>(m_rcItem.left) + 1;
+        for (std::size_t c = 0; c < widths.size(); ++c)
+        {
+            if (x < cx + widths[c])
+            {
+                return static_cast<int>(c);
+            }
+            cx += widths[c];
+        }
+        return static_cast<int>(widths.size()) - 1;
+    }
+    void scrollBy(int delta)
+    {
+        const int bodyHeight = static_cast<int>(m_rcItem.bottom - m_rcItem.top) - 2 - kHeaderHeight;
+        const int visible = bodyHeight / kRowHeight + 1;
+        const int maxTop = rowCount() - visible > 0 ? rowCount() - visible : 0;
+        const int next = m_topRow + delta;
+        m_topRow = next < 0 ? 0 : (next > maxTop ? maxTop : next);
+        Invalidate();
+    }
+
+    std::vector<std::wstring> m_columns;
+    std::vector<std::vector<std::wstring>> m_rows;
+    std::vector<std::string> m_rowActions;
+    int m_selected = -1;
+    int m_topRow = 0;
+    int m_pendingRow = -1;
+};
+
+// 页面根容器：按整窗 y 铺过渡带背景（含 101..129 的淡蓝渐白）
+class CScPageUI : public CContainerUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScPage");
+    }
+    bool DoPaint(HDC dc, const RECT& rcPaint, CControlUI* stop) override
+    {
+        skin::fillPageBackground(dc, m_rcItem, pageTopY(this));
+        return CContainerUI::DoPaint(dc, rcPaint, stop);
+    }
+};
+
+// ---------------------------------------------------------------- 页面窗口
+
+class CPageWindow : public WindowImplBase
+{
+public:
+    // 模型（调用方持有）
+    Page* model = nullptr;
+    DuiPageEvents events;
+    std::vector<CControlUI*> flat; // 与模型扁平序号一一对应
+    // 控件名 → 控件。duilib 的 CPaintManagerUI::AttachDialog 在已有根时会
+    // m_mNameHash.Resize(0)（buckets 归零），之后内置 FindControl(name) 全部返回空，
+    // 所以重建后自己建名字表。
+    std::vector<std::pair<std::wstring, CControlUI*>> named;
+    // 被隐藏（visible=false）的字段及其图纸矩形：duilib 的容器排版会跳过隐藏项，
+    // 这里在挂完树后手工把坐标补上（隐藏只是不画/不响应，坐标仍要能核对）。
+    std::vector<std::pair<std::wstring, RECT>> hiddenBoxes;
+    // 全部字段的图纸矩形（与模型扁平序号一致）：悬停提示挂 tool 要用，
+    // 此时控件还没走过容器排版，GetPos() 还是空的。
+    std::vector<RECT> fieldBoxes;
+    HWND tooltip = nullptr;
+    std::deque<std::wstring> tooltipTexts;
+    bool spinActive = false;
+
+    HWND windowHandle() const
+    {
+        return m_hWnd;
+    }
+
+    std::wstring m_pendingXml;
+
+    void setPendingXml(const std::wstring& xml)
+    {
+        m_pendingXml = xml;
+    }
+
+    // 重建：把当前模型编成 XML，解析成新的控件树挂到窗口上
+    void rebuild()
+    {
+        if (m_hWnd == nullptr || model == nullptr)
+        {
+            return;
+        }
+        RECT client = {};
+        ::GetClientRect(m_hWnd, &client);
+        const std::wstring xml = buildXml(client.right, client.bottom);
+        CDialogBuilder builder;
+        CControlUI* root = builder.Create(
+            (LPCTSTR)xml.c_str(), _T("xml"), static_cast<IDialogBuilderCallback*>(this), &m_PaintManager
+        );
+        if (root == nullptr)
+        {
+            return;
+        }
+        m_PaintManager.AttachDialog(root);
+        fillControls();
+        placeHiddenControls();
+        refreshTooltip();
+        updateSpinTimer();
+        ::InvalidateRect(m_hWnd, nullptr, TRUE);
+        ::UpdateWindow(m_hWnd);
+    }
+
+    CControlUI* FindControl(LPCTSTR pstrName) const
+    {
+        return m_PaintManager.FindControl(pstrName);
+    }
+    CPaintManagerUI* paintManager()
+    {
+        return &m_PaintManager;
+    }
+
+    CControlUI* CreateControl(LPCTSTR pstrClass) override
+    {
+        if (::_tcsicmp(pstrClass, L"ScPage") == 0)
+        {
+            return new CScPageUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScGroup") == 0)
+        {
+            return new CScGroupUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScLine") == 0)
+        {
+            return new CScLineUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScLabel") == 0)
+        {
+            return new CScLabelUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScButton") == 0)
+        {
+            return new CScButtonUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScCheck") == 0)
+        {
+            return new CScCheckUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScOption") == 0)
+        {
+            return new CScOptionUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScEdit") == 0)
+        {
+            return new CScEditUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScCombo") == 0)
+        {
+            return new CScComboUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScProgress") == 0)
+        {
+            return new CScProgressUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScImage") == 0)
+        {
+            return new CScImageUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScList") == 0)
+        {
+            return new CScListUI();
+        }
+        return nullptr;
+    }
+
+    void Notify(TNotifyUI& msg) override
+    {
+        CControlUI* sender = msg.pSender;
+        if (sender == nullptr)
+        {
+            return;
+        }
+        const std::string id = toUtf8(std::wstring(sender->GetName()));
+        if (msg.sType == _T("click"))
+        {
+            const std::wstring cls(sender->GetClass());
+            if (cls == L"ScButton")
+            {
+                if (events.onAction != nullptr)
+                {
+                    events.onAction(events.ctx, id);
+                }
+            }
+            else if (cls == L"ScLabel")
+            {
+                // 可点标签（带 action 的）才会走到这里
+                if (events.onAction != nullptr)
+                {
+                    events.onAction(events.ctx, id);
+                }
+            }
+            return;
+        }
+        if (msg.sType == _T("selectchanged"))
+        {
+            // 复选/单选的选中态变化（COptionUI::Selected 之后发，此时状态已是新值）
+            const std::wstring cls(sender->GetClass());
+            if (cls == L"ScCheck")
+            {
+                CScCheckUI* check = static_cast<CScCheckUI*>(sender);
+                if (events.onToggle != nullptr)
+                {
+                    events.onToggle(events.ctx, id, check->GetCheck());
+                }
+            }
+            else if (cls == L"ScOption")
+            {
+                CScOptionUI* option = static_cast<CScOptionUI*>(sender);
+                if (events.onToggle != nullptr)
+                {
+                    events.onToggle(events.ctx, id, option->IsSelected());
+                }
+            }
+            return;
+        }
+        if (msg.sType == _T("textchanged"))
+        {
+            if (events.onEdit != nullptr)
+            {
+                events.onEdit(events.ctx, id, toUtf8(std::wstring(sender->GetText())));
+            }
+            return;
+        }
+        if (msg.sType == _T("itemselect"))
+        {
+            // 下拉选中项变了（CComboUI::SelectItem 发出，wParam = 新索引）
+            if (events.onCombo != nullptr)
+            {
+                events.onCombo(events.ctx, id, static_cast<int>(msg.wParam));
+            }
+            return;
+        }
+        if (msg.sType == _T("itemclick"))
+        {
+            // 列表「处理」列被点
+            const std::wstring cls(sender->GetClass());
+            if (cls == L"ScList")
+            {
+                CScListUI* list = static_cast<CScListUI*>(sender);
+                const std::string action = list->takePendingAction();
+                if (!action.empty() && events.onListAction != nullptr)
+                {
+                    events.onListAction(events.ctx, id, action);
+                }
+            }
+            return;
+        }
+    }
+
+    void advanceSpin()
+    {
+        if (model == nullptr)
+        {
+            return;
+        }
+        for (CControlUI* control : flat)
+        {
+            if (control == nullptr)
+            {
+                continue;
+            }
+            if (std::wstring(control->GetClass()) == L"ScImage")
+            {
+                CScImageUI* image = static_cast<CScImageUI*>(control);
+                image->setAngle((image->angle() + kSpinStep) % 360);
+            }
+        }
+    }
+
+protected:
+    CDuiString GetSkinFolder() override
+    {
+        return CDuiString(_T(""));
+    }
+    CDuiString GetSkinFile() override
+    {
+        return CDuiString(m_pendingXml.c_str());
+    }
+    LPCTSTR GetWindowClassName() const override
+    {
+        return _T("OSPTDuiPage");
+    }
+    LRESULT HandleCustomMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled) override
+    {
+        if (uMsg == WM_TIMER && wParam == kSpinTimerId)
+        {
+            advanceSpin();
+            bHandled = TRUE;
+            return 0;
+        }
+        if (uMsg == WM_PRINT)
+        {
+            // printWindowTree 走 WM_PRINT；duilib 只认 WM_PRINTCLIENT，这里直接转过去
+            LRESULT result = 0;
+            m_PaintManager.MessageHandler(WM_PRINTCLIENT, wParam, lParam, result);
+            bHandled = TRUE;
+            return result;
+        }
+        if (uMsg == WM_DESTROY)
+        {
+            killSpinTimer();
+            destroyTooltip();
+        }
+        bHandled = FALSE;
+        return 0;
+    }
+
+    void killSpinTimer()
+    {
+        if (spinActive)
+        {
+            ::KillTimer(m_hWnd, kSpinTimerId);
+            spinActive = false;
+        }
+    }
+    void updateSpinTimer()
+    {
+        bool needsSpin = false;
+        for (CControlUI* control : flat)
+        {
+            if (control != nullptr && std::wstring(control->GetClass()) == L"ScImage" &&
+                std::wstring(control->GetName()) == L"Pic_RunGif")
+            {
+                needsSpin = true;
+            }
+        }
+        if (needsSpin && !spinActive)
+        {
+            ::SetTimer(m_hWnd, kSpinTimerId, 80, nullptr);
+            spinActive = true;
+        }
+        else if (!needsSpin)
+        {
+            killSpinTimer();
+        }
+    }
+    void destroyTooltip()
+    {
+        if (tooltip != nullptr)
+        {
+            ::DestroyWindow(tooltip);
+            tooltip = nullptr;
+        }
+        tooltipTexts.clear();
+    }
+    void refreshTooltip()
+    {
+        if (tooltip == nullptr)
+        {
+            tooltip = ::CreateWindowExW(
+                WS_EX_TOPMOST,
+                TOOLTIPS_CLASSW,
+                nullptr,
+                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                0,
+                0,
+                0,
+                0,
+                m_hWnd,
+                nullptr,
+                ::GetModuleHandleW(nullptr),
+                nullptr
+            );
+            if (tooltip == nullptr)
+            {
+                return;
+            }
+            ::SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, 320);
+        }
+        // 先把旧工具都删掉再挂新的（重建后控件矩形变了）
+        const int count = static_cast<int>(::SendMessageW(tooltip, TTM_GETTOOLCOUNT, 0, 0));
+        for (int i = count; i > 0; --i)
+        {
+            TOOLINFOW tool = {};
+            tool.cbSize = sizeof(tool);
+            tool.hwnd = m_hWnd;
+            tool.uId = static_cast<UINT_PTR>(i);
+            ::SendMessageW(tooltip, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        }
+        tooltipTexts.clear();
+        if (model == nullptr)
+        {
+            return;
+        }
+        int index = 0;
+        for (const Group& group : model->groups)
+        {
+            for (const Field& field : group.fields)
+            {
+                const std::string tip = tooltipTextFor(field);
+                if (!tip.empty() && index < static_cast<int>(fieldBoxes.size()) &&
+                    flat[static_cast<std::size_t>(index)] != nullptr)
+                {
+                    const RECT box = fieldBoxes[static_cast<std::size_t>(index)];
+                    if (box.right > box.left && box.bottom > box.top && field.visible && group.visible)
+                    {
+                        tooltipTexts.push_back(toWide(tip));
+                        TOOLINFOW tool = {};
+                        tool.cbSize = sizeof(tool);
+                        tool.uFlags = TTF_SUBCLASS;
+                        tool.hwnd = m_hWnd;
+                        tool.uId = static_cast<UINT_PTR>(index + 1);
+                        tool.rect = box;
+                        tool.lpszText = const_cast<wchar_t*>(tooltipTexts.back().c_str());
+                        ::SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+                    }
+                }
+                ++index;
+            }
+        }
+    }
+
+    static std::string tooltipTextFor(const Field& field)
+    {
+        if (field.kind == FieldKind::Info && !field.value.empty())
+        {
+            std::string text = field.value;
+            if (!field.note.empty())
+            {
+                text += "\n\n" + field.note;
+            }
+            return text;
+        }
+        return field.note;
+    }
+
+    // 解析完树之后：按模型顺序拿到每个字段的控件、填列表/下拉数据
+    static void collectNames(CControlUI* control, std::vector<std::pair<std::wstring, CControlUI*>>& out)
+    {
+        if (control == nullptr)
+        {
+            return;
+        }
+        const CDuiString name = control->GetName();
+        if (!name.IsEmpty())
+        {
+            out.emplace_back(std::wstring(name.GetData()), control);
+        }
+        IContainerUI* container = static_cast<IContainerUI*>(control->GetInterface(DUI_CTR_ICONTAINER));
+        if (container == nullptr)
+        {
+            return;
+        }
+        for (int i = 0; i < container->GetCount(); ++i)
+        {
+            collectNames(container->GetItemAt(i), out);
+        }
+    }
+
+    void placeHiddenControls()
+    {
+        for (const auto& item : hiddenBoxes)
+        {
+            CControlUI* control = lookup(item.first);
+            if (control != nullptr)
+            {
+                control->SetPos(item.second, false);
+            }
+        }
+    }
+
+    CControlUI* lookup(const std::wstring& name) const
+    {
+        for (const auto& item : named)
+        {
+            if (item.first == name)
+            {
+                return item.second;
+            }
+        }
+        return nullptr;
+    }
+
+    void fillControls()
+    {
+        named.clear();
+        flat.assign(model == nullptr ? 0 : fieldCount(*model), nullptr);
+        if (model == nullptr)
+        {
+            return;
+        }
+        collectNames(m_PaintManager.GetRoot(), named);
+        int index = 0;
+        for (const Group& group : model->groups)
+        {
+            for (const Field& field : group.fields)
+            {
+                CControlUI* control = lookup(toWide(field.id));
+                if (control != nullptr)
+                {
+                    flat[static_cast<std::size_t>(index)] = control;
+                }
+                if (control != nullptr && field.kind == FieldKind::Combo)
+                {
+                    CScComboUI* combo = static_cast<CScComboUI*>(control);
+                    for (const std::string& option : field.options)
+                    {
+                        CScComboItemUI* item = new CScComboItemUI();
+                        item->SetFixedHeight(22);
+                        item->SetText(toWide(option).c_str());
+                        combo->Add(item);
+                    }
+                    if (field.comboIndex >= 0 && field.comboIndex < static_cast<int>(field.options.size()))
+                    {
+                        combo->SelectItem(field.comboIndex, false, false);
+                    }
+                }
+                if (control != nullptr && field.kind == FieldKind::List)
+                {
+                    static_cast<CScListUI*>(control)->setData(field.columns, field.rows, field.rowActions);
+                }
+                ++index;
+            }
+        }
+    }
+
+    // Page → XML。坐标 = DFM 坐标 × 缩放；组内控件叠加分组框原点 + 标题带 15px。
+    std::wstring buildXml(int clientWidth, int clientHeight)
+    {
+        (void)clientHeight;
+        hiddenBoxes.clear();
+        fieldBoxes.clear();
+        std::wstring xml;
+        xml.reserve(8192);
+        xml += L"<Window>";
+        xml += L"<Font id=\"0\" name=\"SimSun\" size=\"9\" default=\"true\"/>";
+        xml += L"<ScPage name=\"page\">";
+        if (model == nullptr)
+        {
+            xml += L"</ScPage></Window>";
+            return xml;
+        }
+        double scale = 1.0;
+        if (model->dfmLayout && model->clientWidth > 0 && clientWidth > 0)
+        {
+            scale = static_cast<double>(clientWidth) / static_cast<double>(model->clientWidth);
+        }
+
+        for (std::size_t g = 0; g < model->groups.size(); ++g)
+        {
+            const Group& group = model->groups[g];
+            const int originX = group.placed() ? static_cast<int>(group.x * scale) : 0;
+            const int originY = group.placed() ? static_cast<int>(group.y * scale) : 0;
+            if (!group.caption.empty())
+            {
+                RECT box = {
+                    originX,
+                    originY,
+                    originX + (group.width > 0 ? static_cast<int>(group.width * scale) : 1),
+                    originY + (group.height > 0 ? static_cast<int>(group.height * scale) : 1),
+                };
+                xml += L"<ScGroup name=\"";
+                xml += attr(group.id);
+                xml += L"\" float=\"true\"";
+                appendPos(xml, box);
+                if (!group.visible)
+                {
+                    xml += L" visible=\"false\"";
+                }
+                xml += L" text=\"";
+                xml += attr(group.caption);
+                xml += L"\"/>";
+            }
+            else if (group.id.rfind("Pan_Line", 0) == 0)
+            {
+                RECT box = {
+                    originX,
+                    originY,
+                    originX + (group.width > 0 ? static_cast<int>(group.width * scale) : 1),
+                    originY + (group.height > 0 ? static_cast<int>(group.height * scale) : 1),
+                };
+                xml += L"<ScLine name=\"";
+                xml += attr(group.id);
+                xml += L"\" float=\"true\"";
+                appendPos(xml, box);
+                if (!group.visible)
+                {
+                    xml += L" visible=\"false\"";
+                }
+                xml += L"/>";
+            }
+            const int band = group.placed() ? kGroupCaptionBand : 0;
+            for (const Field& field : group.fields)
+            {
+                const int left = originX + static_cast<int>(field.x * scale);
+                const int top = originY + band + static_cast<int>(field.y * scale);
+                RECT box = {
+                    left,
+                    top,
+                    left + (field.width > 0 ? static_cast<int>(field.width * scale) : 1),
+                    top + (field.height > 0 ? static_cast<int>(field.height * scale) : 1),
+                };
+                if (!field.placed())
+                {
+                    box = {0, 0, 1, 1};
+                }
+                const bool visible = field.visible && group.visible;
+                fieldBoxes.push_back(box);
+                if (!visible)
+                {
+                    hiddenBoxes.emplace_back(toWide(field.id), box);
+                }
+                appendField(xml, field, box, visible, g);
+            }
+        }
+        xml += L"</ScPage></Window>";
+        return xml;
+    }
+
+    static void appendPos(std::wstring& xml, const RECT& box)
+    {
+        xml += L" pos=\"";
+        xml += std::to_wstring(box.left);
+        xml += L",";
+        xml += std::to_wstring(box.top);
+        xml += L",";
+        xml += std::to_wstring(box.right);
+        xml += L",";
+        xml += std::to_wstring(box.bottom);
+        xml += L"\"";
+    }
+
+    static void appendCommon(std::wstring& xml, const Field& field, const RECT& box, bool visible)
+    {
+        xml += L" name=\"";
+        xml += attr(field.id);
+        xml += L"\" float=\"true\"";
+        appendPos(xml, box);
+        if (!visible)
+        {
+            xml += L" visible=\"false\"";
+        }
+        if (!field.enabled)
+        {
+            xml += L" enabled=\"false\"";
+        }
+    }
+
+    static void appendText(std::wstring& xml, const std::string& text)
+    {
+        xml += L" text=\"";
+        xml += attr(text);
+        xml += L"\"";
+    }
+
+    static void
+    appendField(std::wstring& xml, const Field& field, const RECT& box, bool visible, std::size_t groupIndex)
+    {
+        switch (field.kind)
+        {
+        case FieldKind::Info:
+        case FieldKind::Memo: {
+            xml += L"<ScLabel";
+            appendCommon(xml, field, box, visible);
+            xml += L" salign=\"";
+            xml += std::to_wstring(field.align);
+            xml += L"\"";
+            if (field.id == "Btn_ScanTip1")
+            {
+                xml += L" heading=\"true\"";
+            }
+            if (!field.action.empty())
+            {
+                xml += L" action=\"";
+                xml += attr(field.action);
+                xml += L"\"";
+            }
+            if (field.kind == FieldKind::Memo)
+            {
+                xml += L" wrap=\"true\"";
+                appendText(xml, field.value);
+            }
+            else
+            {
+                appendText(xml, field.value);
+            }
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Check: {
+            xml += L"<ScCheck";
+            appendCommon(xml, field, box, visible);
+            if (field.checked)
+            {
+                xml += L" selected=\"true\"";
+            }
+            appendText(xml, field.label);
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Radio: {
+            xml += L"<ScOption";
+            appendCommon(xml, field, box, visible);
+            xml += L" group=\"pg";
+            xml += std::to_wstring(groupIndex);
+            xml += L"\"";
+            if (field.checked)
+            {
+                xml += L" selected=\"true\"";
+            }
+            appendText(xml, field.label);
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Button: {
+            xml += L"<ScButton";
+            appendCommon(xml, field, box, visible);
+            const bool primary = field.id == "Btn_DeployRun" || field.id == "Btn_Syspreprun" ||
+                field.id == "Btn_Scan" || field.id == "Btn_Sysprepaset";
+            if (primary)
+            {
+                xml += L" primary=\"true\"";
+            }
+            if (field.id == "Btn_Sysprepaset")
+            {
+                xml += L" radius=\"4\"";
+            }
+            appendText(xml, field.label);
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Edit:
+        case FieldKind::Number: {
+            xml += L"<ScEdit";
+            appendCommon(xml, field, box, visible);
+            xml += L" font=\"0\" textpadding=\"4,2,4,2\" nativebkcolor=\"FFF7F8F9\" textcolor=\"FF595959\"";
+            if (field.kind == FieldKind::Number)
+            {
+                xml += L" numberonly=\"true\"";
+            }
+            if (!field.label.empty())
+            {
+                xml += L" cue=\"";
+                xml += attr(field.label);
+                xml += L"\"";
+            }
+            appendText(xml, field.value);
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Combo: {
+            xml += L"<ScCombo";
+            appendCommon(xml, field, box, visible);
+            xml += L" dropboxsize=\"0,220\"";
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Progress: {
+            xml += L"<ScProgress";
+            appendCommon(xml, field, box, visible);
+            xml += L" value=\"";
+            xml += std::to_wstring(field.progress);
+            xml += L"\"";
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::List: {
+            xml += L"<ScList";
+            appendCommon(xml, field, box, visible);
+            xml += L"/>";
+            break;
+        }
+        case FieldKind::Image: {
+            xml += L"<ScImage";
+            appendCommon(xml, field, box, visible);
+            xml += L"/>";
+            break;
+        }
+        }
+    }
+};
+
+} // namespace
+
+struct DuiPageHost::Impl
+{
+    CPageWindow* window = nullptr;
+};
+
+DuiPageHost::DuiPageHost() = default;
+
+DuiPageHost::~DuiPageHost()
+{
+    destroy();
+}
+
+bool DuiPageHost::create(HWND parent, DuiPageEvents events)
+{
+    if (impl_ != nullptr)
+    {
+        return false;
+    }
+    CPaintManagerUI::SetInstance(::GetModuleHandleW(nullptr));
+    auto* impl = new Impl();
+    impl->window = new CPageWindow();
+    impl->window->events = events;
+    impl->window->setPendingXml(L"<Window><Font id=\"0\" name=\"SimSun\" size=\"9\" "
+                                L"default=\"true\"/><ScPage name=\"page\"/></Window>");
+    RECT rect = {0, 0, 800, 398};
+    HWND hwnd = impl->window->Create(parent, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, rect, nullptr);
+    if (hwnd == nullptr)
+    {
+        delete impl->window;
+        delete impl;
+        return false;
+    }
+    impl_ = impl;
+    return true;
+}
+
+void DuiPageHost::destroy()
+{
+    if (impl_ == nullptr)
+    {
+        return;
+    }
+    if (::IsWindow(impl_->window->windowHandle()))
+    {
+        ::DestroyWindow(impl_->window->windowHandle());
+    }
+    delete impl_->window;
+    delete impl_;
+    impl_ = nullptr;
+}
+
+HWND DuiPageHost::hwnd() const
+{
+    return impl_ == nullptr ? nullptr : impl_->window->windowHandle();
+}
+
+void DuiPageHost::setModel(Page* page)
+{
+    if (impl_ != nullptr)
+    {
+        impl_->window->model = page;
+    }
+}
+
+Page* DuiPageHost::model() const
+{
+    return impl_ == nullptr ? nullptr : impl_->window->model;
+}
+
+void DuiPageHost::rebuild()
+{
+    if (impl_ != nullptr)
+    {
+        impl_->window->rebuild();
+    }
+}
+
+int DuiPageHost::controlCount() const
+{
+    return impl_ == nullptr ? 0 : static_cast<int>(impl_->window->flat.size());
+}
+
+DuiCtl DuiPageHost::controlAt(int flatIndex) const
+{
+    if (impl_ == nullptr || flatIndex < 0 || flatIndex >= static_cast<int>(impl_->window->flat.size()))
+    {
+        return nullptr;
+    }
+    return impl_->window->flat[static_cast<std::size_t>(flatIndex)];
+}
+
+HWND DuiPageHost::tooltip() const
+{
+    return impl_ == nullptr ? nullptr : impl_->window->tooltip;
+}
+
+// ---------------------------------------------------------------- 控件门面
+
+namespace {
+
+CControlUI* asControl(DuiCtl ctl)
+{
+    return static_cast<CControlUI*>(ctl);
+}
+
+std::wstring classOf(CControlUI* control)
+{
+    return control == nullptr ? std::wstring() : std::wstring(control->GetClass());
+}
+
+} // namespace
+
+std::wstring duiText(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr)
+    {
+        return std::wstring();
+    }
+    return std::wstring(ctl->GetText());
+}
+
+void duiSetText(DuiCtl control, const std::wstring& text)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr)
+    {
+        return;
+    }
+    ctl->SetText(text.c_str());
+    ctl->Invalidate();
+}
+
+void duiCommitEdit(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || ctl->GetManager() == nullptr)
+    {
+        return;
+    }
+    ctl->GetManager()->SendNotify(ctl, DUI_MSGTYPE_TEXTCHANGED);
+}
+
+bool duiClick(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || !ctl->IsEnabled())
+    {
+        return false;
+    }
+    const std::wstring cls = classOf(ctl);
+    if (cls == L"ScLabel")
+    {
+        if (ctl->GetManager() != nullptr)
+        {
+            ctl->GetManager()->SendNotify(ctl, DUI_MSGTYPE_CLICK);
+        }
+        return true;
+    }
+    if (cls == L"ScButton" || cls == L"ScCheck" || cls == L"ScOption")
+    {
+        return ctl->Activate();
+    }
+    return false;
+}
+
+bool duiChecked(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr)
+    {
+        return false;
+    }
+    const std::wstring cls = classOf(ctl);
+    if (cls == L"ScCheck")
+    {
+        return static_cast<CScCheckUI*>(ctl)->GetCheck();
+    }
+    if (cls == L"ScOption")
+    {
+        return static_cast<CScOptionUI*>(ctl)->IsSelected();
+    }
+    return false;
+}
+
+int duiComboCount(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return 0;
+    }
+    return static_cast<CScComboUI*>(ctl)->GetCount();
+}
+
+void duiComboSelect(DuiCtl control, int index)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return;
+    }
+    CScComboUI* combo = static_cast<CScComboUI*>(ctl);
+    if (index < 0 || index >= combo->GetCount())
+    {
+        return;
+    }
+    if (combo->GetCurSel() == index)
+    {
+        // 已是当前项：SelectItem 会直接返回，不通知；这里补一次通知保持与用户点选一致
+        if (combo->GetManager() != nullptr)
+        {
+            combo->GetManager()->SendNotify(combo, DUI_MSGTYPE_ITEMSELECT, static_cast<WPARAM>(index), 0);
+        }
+        return;
+    }
+    combo->SelectItem(index, false, true);
+}
+
+void duiComboSetIndex(DuiCtl control, int index)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return;
+    }
+    CScComboUI* combo = static_cast<CScComboUI*>(ctl);
+    combo->SelectItem(index, false, false);
+    combo->Invalidate();
+}
+
+int duiProgress(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScProgress")
+    {
+        return 0;
+    }
+    return static_cast<CScProgressUI*>(ctl)->value();
+}
+
+void duiSetProgress(DuiCtl control, int percent)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScProgress")
+    {
+        return;
+    }
+    static_cast<CScProgressUI*>(ctl)->setValue(percent);
+}
+
+int duiListCount(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScList")
+    {
+        return 0;
+    }
+    return static_cast<CScListUI*>(ctl)->rowCount();
+}
+
+std::wstring duiListText(DuiCtl control, int row, int column)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScList")
+    {
+        return std::wstring();
+    }
+    return static_cast<CScListUI*>(ctl)->cellText(row, column);
+}
+
+void duiListSelect(DuiCtl control, int row)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScList")
+    {
+        return;
+    }
+    static_cast<CScListUI*>(ctl)->selectRow(row);
+}
+
+int duiListSelected(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScList")
+    {
+        return -1;
+    }
+    return static_cast<CScListUI*>(ctl)->selectedRow();
+}
+
+bool duiListClickAction(DuiCtl control, int row)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScList")
+    {
+        return false;
+    }
+    return static_cast<CScListUI*>(ctl)->triggerRowAction(row);
+}
+
+void duiSetEnabled(DuiCtl control, bool enabled)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl != nullptr)
+    {
+        ctl->SetEnabled(enabled);
+        ctl->Invalidate();
+    }
+}
+
+bool duiIsEnabled(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    return ctl != nullptr && ctl->IsEnabled();
+}
+
+bool duiIsVisible(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    return ctl != nullptr && ctl->IsVisible();
+}
+
+RECT duiRect(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr)
+    {
+        return RECT{};
+    }
+    return ctl->GetPos();
+}
+
+const char* duiClass(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr)
+    {
+        return "";
+    }
+    const std::wstring cls(ctl->GetClass());
+    if (cls == L"ScLabel")
+    {
+        return "ScLabel";
+    }
+    if (cls == L"ScButton")
+    {
+        return "ScButton";
+    }
+    if (cls == L"ScCheck")
+    {
+        return "ScCheck";
+    }
+    if (cls == L"ScOption")
+    {
+        return "ScOption";
+    }
+    if (cls == L"ScEdit")
+    {
+        return "ScEdit";
+    }
+    if (cls == L"ScCombo")
+    {
+        return "ScCombo";
+    }
+    if (cls == L"ScProgress")
+    {
+        return "ScProgress";
+    }
+    if (cls == L"ScList")
+    {
+        return "ScList";
+    }
+    if (cls == L"ScImage")
+    {
+        return "ScImage";
+    }
+    return "ScOther";
+}
+
+} // namespace osp::ui

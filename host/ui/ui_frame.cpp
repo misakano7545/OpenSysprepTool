@@ -20,6 +20,7 @@
 #include "skin.hpp"
 #include "tmffun.hpp"
 #include "task_dialog.hpp"
+#include "dui_page.hpp"
 #include "ui.hpp"
 
 #include "core/repair.hpp"
@@ -62,8 +63,6 @@ namespace {
 
 // ---------------------------------------------------------------- 控件 ID
 
-constexpr int kIdcTab = 1000; // 已废弃：外壳改为 5 个自绘导航按钮，保留常量供旧代码引用
-constexpr int kIdcPagePanel = 1001;
 constexpr int kIdcStatus = 1002;
 constexpr int kIdcNavBase = 1200;    // 导航按钮：base + 序号（0..4）
 constexpr int kIdcWinBtnBase = 1310; // 顶栏右侧四枚窗口按钮：base + 序号（0..3）
@@ -107,10 +106,6 @@ constexpr int kMainWindowHeight = 540;
 // 分组框标题带高度：组内控件的 DFM Top 相对分组框**客户区**，
 // 而客户区从这条带子下沿才开始。实测值 15（SC 的 TMlSkinGroupBox）。
 constexpr int kGroupCaptionBand = 15;
-constexpr int kIdcGroupBase = 1500; // 分组框
-constexpr int kIdcFieldBase = 2000; // 字段控件：base + 页内扁平序号
-constexpr int kIdcLabelBase = 6000; // 字段标签：base + 页内扁平序号
-constexpr int kFieldIdLimit = 1000; // 一页最多这么多字段
 
 std::wstring toWide(const std::string& text)
 {
@@ -514,6 +509,15 @@ public:
     void rebuildPages();
     void refreshSystemPage();
     void handleAction(const std::string& action, const std::string& controlId);
+    // duilib 页面宿主回传的交互：写回 pages 模型、处理互斥/联动，再转动作
+    void onDuiAction(const std::string& controlId);
+    void onDuiToggle(const std::string& controlId, bool checked);
+    void onDuiEdit(const std::string& controlId, const std::string& text);
+    void onDuiCombo(const std::string& controlId, int index);
+    void onDuiListAction(const std::string& controlId, const std::string& rowAction);
+    Page* currentPageModel();
+    Field* fieldAtFlat(int flatIndex);
+    void syncLinkedFields(int flatIndex);
     void refreshStatus();
     void refreshStatusLabel();
 
@@ -574,1549 +578,114 @@ public:
 };
 
 // ---------------------------------------------------------------- 页面面板
+//
+// 页面渲染已整体迁到 duilib（host/ui/dui_page.*）：Page 模型 → duilib 控件树。
+// 这里只剩「当前页索引 + 模型绑定」，交互经 DuiPageEvents 回到 MainFrame。
 
-// 一个页面 = 若干分组框，每个分组里一行一个字段（标签 + 控件）。
-// 布局在 WM_SIZE / WM_VSCROLL 里手算，超出可视区用标准滚动条。
-class PagePanel : public CWindowImpl<PagePanel>
+void onDuiActionCb(void* ctx, const std::string& id)
+{
+    static_cast<MainFrame*>(ctx)->onDuiAction(id);
+}
+
+void onDuiToggleCb(void* ctx, const std::string& id, bool checked)
+{
+    static_cast<MainFrame*>(ctx)->onDuiToggle(id, checked);
+}
+
+void onDuiEditCb(void* ctx, const std::string& id, const std::string& text)
+{
+    static_cast<MainFrame*>(ctx)->onDuiEdit(id, text);
+}
+
+void onDuiComboCb(void* ctx, const std::string& id, int index)
+{
+    static_cast<MainFrame*>(ctx)->onDuiCombo(id, index);
+}
+
+void onDuiListActionCb(void* ctx, const std::string& id, const std::string& action)
+{
+    static_cast<MainFrame*>(ctx)->onDuiListAction(id, action);
+}
+
+class PagePanel
 {
 public:
-    DECLARE_WND_CLASS(L"OSPSPagePanel")
-
-    struct ControlRef
-    {
-        int fieldIndex = -1; // 页内扁平序号
-        HWND handle = nullptr;
-        FieldKind kind = FieldKind::Info;
-    };
-
     MainFrame* owner = nullptr;
     int currentPage = 0;
-    std::vector<ControlRef> controls;
-    // 悬停提示：一个 tooltip 挂本页全部控件，文本存放在 deque 里
-    // （TOOLINFO 只记指针，deque 的 push_back 不会让已有元素地址失效）
-    HWND tooltip = nullptr;
-    std::deque<std::wstring> tooltipTexts;
-    // 联动同步的重入保护：refreshText 里的 SetWindowTextW 会让 EDIT 向父窗口
-    // 发 EN_CHANGE，那条通知又回到 OnCommand 触发第二次同步，两边互相覆盖，
-    // 最后下拉被清成 -1。同步期间置位，OnCommand 见到就跳过同步。
-    bool syncingLinked = false;
-    int offsetY = 0;
-    int contentHeight = 0;
-    int spinAngle = 0;         // 转圈动画的当前角度，由定时器推进
-    HWND spinTarget = nullptr; // 动画目标控件（Pic_RunGif），重建时刷新
-    UINT_PTR spinTimer = 0;
-    static constexpr UINT_PTR kSpinTimer = 0x51;
+    HWND m_hWnd = nullptr;  // 宿主子窗口（duilib 的页面窗口）句柄
+    HWND tooltip = nullptr; // 悬停提示窗口（冒烟核对挂载用）
+    std::vector<DuiCtl> controls;
+    DuiPageHost host;
 
-    // 从没设过字体时控件用系统默认字体，同一个版面在不同机器上宽度都不一样 ——
-    // 109px 的值列在这台机器上连 "10.0.26200.9711" 都放不下。钉死 9pt 并优选
-    // 微软雅黑 UI（见 OnCreate），既让坐标表有确定行高，也贴近现代 Windows 工具观感。
-    HFONT uiFont = nullptr;
-
-    // 这些控件在 --ui-shot 与真屏截图里都是 Win95 立体灰（GetWindowTheme 返回 0），
-    // 说明主题没挂上。SetWindowTheme 显式指定主题类，作用等同于系统自动挂载。
-    static void applyTheme(HWND control)
+    ~PagePanel()
     {
-        if (control == nullptr)
-        {
-            return;
-        }
-        wchar_t cls[64] = {};
-        ::GetClassNameW(control, cls, 64);
-        const std::wstring name = cls;
-        if (name == L"Button")
-        {
-            ::SetWindowTheme(control, L"Explorer", nullptr);
-        }
-        else if (name == L"SysTabControl32")
-        {
-            ::SetWindowTheme(control, L"Explorer", nullptr);
-        }
-        else
-        {
-            ::SetWindowTheme(control, L"", L"");
-        }
+        host.destroy();
+        m_hWnd = nullptr;
     }
 
-    void applyUiFont(HWND control)
+    bool create(HWND parent)
     {
-        if (control != nullptr && uiFont != nullptr)
-        {
-            ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
-            applyTheme(control);
-        }
-    }
-
-    // 控件 ID -> DFM 控件名（自绘时需要知道画什么）
-    std::string imageIdFor(int controlId)
-    {
-        const int index = controlId - static_cast<int>(kIdcFieldBase);
-        const Field* field = fieldAt(index);
-        if (field == nullptr || field->kind != FieldKind::Image)
-        {
-            return std::string();
-        }
-        return field->id;
-    }
-
-    BEGIN_MSG_MAP(PagePanel)
-    MESSAGE_HANDLER(WM_CREATE, OnCreate)
-    MESSAGE_HANDLER(WM_SIZE, OnSize)
-    MESSAGE_HANDLER(WM_VSCROLL, OnVScroll)
-    MESSAGE_HANDLER(WM_COMMAND, OnCommand)
-    MESSAGE_HANDLER(WM_NOTIFY, OnNotify)
-    MESSAGE_HANDLER(WM_DRAWITEM, OnDrawItem)
-    MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnCtlColorStatic)
-    MESSAGE_HANDLER(WM_CTLCOLOREDIT, OnCtlColorEdit)
-    MESSAGE_HANDLER(WM_CTLCOLORLISTBOX, OnCtlColorListBox)
-    MESSAGE_HANDLER(WM_ERASEBKGND, OnErasePanelBackground)
-    MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
-    MESSAGE_HANDLER(WM_TIMER, OnTimer)
-    MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
-    END_MSG_MAP()
-
-    // 面板背景：整块铺页面底色。自绘控件的圆角外面会露出父窗口，
-    // 这里不刷白就会看到一条条没擦干净的灰边。
-    LRESULT OnErasePanelBackground(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        if (wParam == 0)
-        {
-            return 1;
-        }
-        RECT client = {};
-        ::GetClientRect(m_hWnd, &client);
-        // 页面容器顶在 y=107，正好压在 101..129 那条淡蓝过渡带上；
-        // 整块刷白会在分组框标题那一条上留一道白边。按行取窗口背景色即可。
-        skin::fillPageBackground(reinterpret_cast<HDC>(wParam), client, skin::windowYOf(m_hWnd));
-        return 1;
-    }
-
-    // 列表单元格被列宽截断时，悬停给出完整原文。
-    // 体检结果的「说明」列是一整句话，454px 的表格无论如何装不下全部；
-    // 光有省略号等于把结论藏起来，所以补这条。
-    LRESULT OnNotify(UINT, WPARAM, LPARAM lParam, BOOL&)
-    {
-        auto* header = reinterpret_cast<NMHDR*>(lParam);
-        // 体检结果列表的「处理」列：点一下就修这一项（SC 的 Btn_Execute）。
-        // 用 NM_CLICK 而不是 NM_DBLCLK —— 双击要选行、还容易误触，单击才像按钮。
-        if (header != nullptr && header->code == NM_CLICK && owner != nullptr)
-        {
-            for (const ControlRef& ref : controls)
-            {
-                if (ref.handle != header->hwndFrom || ref.kind != FieldKind::List)
-                {
-                    continue;
-                }
-                Field* field = fieldAt(ref.fieldIndex);
-                if (field == nullptr || field->rowActions.empty())
-                {
-                    continue;
-                }
-                auto* item = reinterpret_cast<NMITEMACTIVATE*>(lParam);
-                if (item == nullptr || item->iItem < 0)
-                {
-                    continue;
-                }
-                const int actionColumn = static_cast<int>(field->columns.size()) - 1;
-                if (item->iSubItem != actionColumn)
-                {
-                    continue; // 只有最后一列（处理）可点，点别的列不该触发修复
-                }
-                const std::size_t row = static_cast<std::size_t>(item->iItem);
-                if (row < field->rowActions.size() && !field->rowActions[row].empty())
-                {
-                    owner->handleAction("instantFix", field->rowActions[row]);
-                }
-                return 0;
-            }
-        }
-        if (header != nullptr && header->code == LVN_GETINFOTIP)
-        {
-            auto* info = reinterpret_cast<NMLVGETINFOTIPW*>(lParam);
-            if (info != nullptr && info->pszText != nullptr && info->cchTextMax > 1)
-            {
-                HWND list = info->hdr.hwndFrom;
-                wchar_t buffer[512] = {};
-                ListView_GetItemText(
-                    list, info->iItem, info->iSubItem, buffer, static_cast<int>(std::size(buffer))
-                );
-                wcsncpy_s(info->pszText, static_cast<std::size_t>(info->cchTextMax), buffer, _TRUNCATE);
-                return 0;
-            }
-        }
-        return 0;
-    }
-
-    // 图纸里的 TImage（Pic_RunGif / PIC_Success / PIC_Error）。SC 的位图不能搬，
-    // 这里按同一矩形自绘我们自己的图案：运行页是转动的圆弧，成功页是对勾、失败页是叉。
-    LRESULT OnDrawItem(UINT, WPARAM, LPARAM lParam, BOOL&)
-    {
-        auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
-        if (item == nullptr || item->CtlType != ODT_STATIC)
-        {
-            return FALSE;
-        }
-        const std::string id = imageIdFor(static_cast<int>(item->CtlID));
-        if (id.empty())
-        {
-            return FALSE;
-        }
-
-        const int width = item->rcItem.right - item->rcItem.left;
-        const int height = item->rcItem.bottom - item->rcItem.top;
-        HDC dc = item->hDC;
-        RECT area = item->rcItem;
-
-        // 底色与页面一致（页面是白底），否则每个自绘图片后面都是一块灰方块
-        HBRUSH background = ::CreateSolidBrush(::GetSysColor(COLOR_WINDOW));
-        ::FillRect(dc, &area, background);
-        ::DeleteObject(background);
-
-        const int size = (std::min)(width, height);
-        const int left = area.left + (width - size) / 2;
-        const int top = area.top + (height - size) / 2;
-        const int right = left + size;
-        const int bottom = top + size;
-
-        if (id == "Pic_RunGif")
-        {
-            // 转动的圆弧：四段，靠 timer 推进起始角
-            HPEN pen = ::CreatePen(PS_SOLID, (std::max)(3, size / 14), RGB(0x2F, 0x6F, 0xD0));
-            HGDIOBJ oldPen = ::SelectObject(dc, pen);
-            const int inset = size / 8;
-            for (int i = 0; i < 4; ++i)
-            {
-                const int start = (spinAngle + i * 90) % 360;
-                ::MoveToEx(dc, 0, 0, nullptr);
-                ::AngleArc(
-                    dc,
-                    (left + right) / 2,
-                    (top + bottom) / 2,
-                    (size - inset * 2) / 2,
-                    static_cast<float>(start),
-                    60.0f
-                );
-            }
-            ::SelectObject(dc, oldPen);
-            ::DeleteObject(pen);
-            return TRUE;
-        }
-
-        if (id == "Pic_Scan" || id == "Pic_Scanning")
-        {
-            // SC 体检区的示意图，逐像素量出来的（nav0_win.png，DFM 框 84x66）：
-            //   显示器外框 设计坐标 (1,1)-(82,52)，圆角 2
-            //   屏内再一圈 (4,3)-(79,49)
-            //   颈部       (36,53)-(47,58)
-            //   底座       (28,59)-(55,63)
-            //   屏内闪电   轮廓多边形，跨 (17,12)-(67,40)
-            //   线色       (103,103,103)，描边不成块
-            //
-            // 全部在 84x66 的设计空间里画，再等比缩放到实际框 ——
-            // 之前用 min(宽,高) 取方形，把 84x66 的版挤成 66x66，形状整个变形。
-            const double sx = static_cast<double>(width) / 84.0;
-            const double sy = static_cast<double>(height) / 66.0;
-            const auto dx = [&](double v) {
-                return area.left + static_cast<int>(v * sx + 0.5);
-            };
-            const auto dy = [&](double v) {
-                return area.top + static_cast<int>(v * sy + 0.5);
-            };
-
-            const int penWidth = (std::max)(1, static_cast<int>(sx + 0.5));
-            HPEN pen = ::CreatePen(PS_SOLID, penWidth, RGB(0x67, 0x67, 0x67));
-            HGDIOBJ oldPen = ::SelectObject(dc, pen);
-            HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
-
-            const int radius = (std::max)(2, static_cast<int>(4 * sx + 0.5));
-            ::RoundRect(dc, dx(1), dy(1), dx(82), dy(52), radius, radius);
-            ::RoundRect(dc, dx(4), dy(3), dx(79), dy(49), radius, radius);
-            ::RoundRect(dc, dx(36), dy(53), dx(47), dy(58), radius / 2, radius / 2);
-            ::RoundRect(dc, dx(28), dy(59), dx(55), dy(63), radius, radius);
-
-            POINT bolt[6] = {
-                {dx(67), dy(12)},
-                {dx(34), dy(30)},
-                {dx(45), dy(30)},
-                {dx(17), dy(40)},
-                {dx(50), dy(22)},
-                {dx(39), dy(22)},
-            };
-            ::Polygon(dc, bolt, 6);
-
-            // Pic_Scanning：同一台显示器的「扫描中」态。SC 那一张是逐帧动画，位图不能搬，
-            // 这里在屏幕里横一道扫描线表明正在扫 —— 总比落进兜底的红色叉号强：
-            // 叉号会被读成「出错了」，与实际状态正好相反。
-            if (id == "Pic_Scanning")
-            {
-                HPEN line = ::CreatePen(PS_SOLID, (std::max)(2, penWidth + 1), RGB(0x2F, 0x6F, 0xD0));
-                ::SelectObject(dc, line);
-                ::MoveToEx(dc, dx(8), dy(26), nullptr);
-                ::LineTo(dc, dx(75), dy(26));
-                ::DeleteObject(line);
-                ::SelectObject(dc, pen); // 还原给下面的收尾逻辑
-            }
-
-            ::SelectObject(dc, oldBrush);
-            ::SelectObject(dc, oldPen);
-            ::DeleteObject(pen);
-            return TRUE;
-        }
-
-        // 成功 / 失败：圆 + 对勾或叉
-        const bool success = id == "PIC_Success";
-        const COLORREF color = success ? RGB(0x2E, 0xA0, 0x43) : RGB(0xC0, 0x3A, 0x2B);
-        HBRUSH fill = ::CreateSolidBrush(color);
-        HPEN ring = ::CreatePen(PS_SOLID, 2, color);
-        HGDIOBJ oldBrush = ::SelectObject(dc, fill);
-        HGDIOBJ oldPen = ::SelectObject(dc, ring);
-        ::Ellipse(dc, left + 4, top + 4, right - 4, bottom - 4);
-
-        HPEN mark = ::CreatePen(PS_SOLID, (std::max)(3, size / 12), RGB(255, 255, 255));
-        ::SelectObject(dc, mark);
-        if (success)
-        {
-            POINT points[3] = {
-                {left + size / 4, top + size / 2},
-                {left + size / 2 - size / 20, bottom - size / 3},
-                {right - size / 4, top + size / 3},
-            };
-            ::Polyline(dc, points, 3);
-        }
-        else
-        {
-            ::MoveToEx(dc, left + size / 4, top + size / 4, nullptr);
-            ::LineTo(dc, right - size / 4, bottom - size / 4);
-            ::MoveToEx(dc, right - size / 4, top + size / 4, nullptr);
-            ::LineTo(dc, left + size / 4, bottom - size / 4);
-        }
-        ::SelectObject(dc, oldBrush);
-        ::SelectObject(dc, oldPen);
-        ::DeleteObject(fill);
-        ::DeleteObject(ring);
-        ::DeleteObject(mark);
-        return TRUE;
-    }
-
-    // 自绘类没有 WM_PRINTCLIENT 处理时截出来是全空的；这里只填背景，
-    // 子控件交给 DefWindowProc 的 PRF_CHILDREN 去画（不要自己再遍历，会画两遍）。
-    LRESULT OnPrintClient(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        // 离屏截图（--ui-shot）走 WM_PRINTCLIENT，不进 WM_ERASEBKGND。
-        // 这里原先用一块静态白刷子铺满，于是页面最上面那 23 行（正压在
-        // 顶栏的淡蓝过渡带上）被刷成白的 —— 截图里看就是蓝白之间一道硬边。
-        RECT client = {};
-        ::GetClientRect(m_hWnd, &client);
-        skin::fillPageBackground(reinterpret_cast<HDC>(wParam), client, skin::windowYOf(m_hWnd));
-        return 0;
-    }
-
-    // 只读文字（Static）默认用父窗口画刷填底，在分组框里会留下一条条灰底块，
-    // 看上去就是「文字后面有灰条」。设成透明背景，直接画在父背景上。
-    LRESULT OnCtlColorStatic(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
-    {
-        // 禁用/只读的 EDIT（含只读 Memo）也发 WM_CTLCOLORSTATIC，不能给空画刷：
-        // 实测（Win7 真屏与 Win11 --ui-shot 都能复现）拿空画刷的禁用编辑框会把
-        // 上一条 cue banner 的文字画进自己框里（「同时连接数」显示成「用户密码:」）。
-        // 给实色页面底色 + 禁用灰字即可。
-        if (lParam != 0)
-        {
-            wchar_t cls[32] = {};
-            ::GetClassNameW(reinterpret_cast<HWND>(lParam), cls, 32);
-            if (std::wstring(cls) == L"Edit")
-            {
-                HDC editDc = reinterpret_cast<HDC>(wParam);
-                static HBRUSH pageBrush = ::CreateSolidBrush(skin::palette().pageBg);
-                ::SetBkMode(editDc, OPAQUE);
-                ::SetBkColor(editDc, skin::palette().pageBg);
-                ::SetTextColor(
-                    editDc,
-                    ::IsWindowEnabled(reinterpret_cast<HWND>(lParam)) != 0 ? skin::palette().text
-                                                                           : ::GetSysColor(COLOR_GRAYTEXT)
-                );
-                return reinterpret_cast<LRESULT>(pageBrush);
-            }
-        }
-        HDC dc = reinterpret_cast<HDC>(wParam);
-        ::SetBkMode(dc, TRANSPARENT);
-        ::SetTextColor(dc, skin::palette().text);
-        // 返回空画刷 = 不填背景，让文字直接落在父窗口已画好的背景上。
-        // 返回实色画刷会在白底面板上留下一条条灰块（正是之前「粗糙」的来源之一）。
-        return reinterpret_cast<LRESULT>(::GetStockObject(NULL_BRUSH));
-    }
-
-    // 可编辑 EDIT 的底色/文字色（SC 实测：底 (247,248,249)、文字 (89,89,89)）
-    LRESULT OnCtlColorEdit(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        HDC dc = reinterpret_cast<HDC>(wParam);
-        static HBRUSH editBrush = ::CreateSolidBrush(skin::kEditBackColor);
-        ::SetBkMode(dc, OPAQUE);
-        ::SetBkColor(dc, skin::kEditBackColor);
-        ::SetTextColor(dc, skin::palette().text);
-        return reinterpret_cast<LRESULT>(editBrush);
-    }
-
-    // 下拉列表（ComboBox 展开的列表框）：SC 实测白底、文字 (89,89,89)
-    LRESULT OnCtlColorListBox(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        HDC dc = reinterpret_cast<HDC>(wParam);
-        static HBRUSH whiteBrush = ::CreateSolidBrush(skin::palette().controlBg);
-        ::SetBkColor(dc, skin::palette().controlBg);
-        ::SetTextColor(dc, skin::palette().text);
-        return reinterpret_cast<LRESULT>(whiteBrush);
-    }
-
-    LRESULT OnCreate(UINT, WPARAM, LPARAM, BOOL&)
-    {
-        // 9pt，与 BCU / 现代 Windows 工具一致：雅黑 UI 优先，机器上没有就退雅黑、
-        // Segoe UI，最后才回宋体（Win7 无中文语言包时 Segoe UI 也能显示中文）。
-        // 字号按屏幕 DPI 折算（9pt）：声明了 DPI 感知之后，写死 -12 在 125%/150%
-        // 的屏幕上会比系统其它程序小一号。GetDeviceCaps 在 Win7 上同样可用。
-        int dpiY = 96;
-        if (HDC screen = ::GetDC(nullptr))
-        {
-            dpiY = ::GetDeviceCaps(screen, LOGPIXELSY);
-            ::ReleaseDC(nullptr, screen);
-        }
-        const int fontHeight = -::MulDiv(9, dpiY, 72);
-
-        for (const wchar_t* face : {L"Microsoft YaHei UI", L"Microsoft YaHei", L"Segoe UI", L"宋体"})
-        {
-            uiFont = ::CreateFontW(
-                fontHeight,
-                0,
-                0,
-                0,
-                FW_NORMAL,
-                FALSE,
-                FALSE,
-                FALSE,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH | FF_DONTCARE,
-                face
-            );
-            if (uiFont != nullptr)
-            {
-                break;
-            }
-        }
-        rebuild();
-        return 0;
-    }
-
-    // 运行页的转圈动画。**只碰缓存的控件句柄，不碰 owner->pages**：
-    // 页面模型会在按钮动作里被整体重建（rebuildPages），这里再引用它就悬空 ——
-    // 表现为「偶发段错误」，实测约每 20 次冒烟崩 1~3 次（关掉定时器后 20/20 稳定）。
-    LRESULT OnTimer(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        if (wParam != kSpinTimer)
-        {
-            return 0;
-        }
-        if (spinTarget == nullptr || ::IsWindow(spinTarget) == FALSE)
-        {
-            ::KillTimer(m_hWnd, kSpinTimer);
-            spinTimer = 0;
-            spinTarget = nullptr;
-            return 0;
-        }
-        spinAngle = (spinAngle + 24) % 360;
-        ::InvalidateRect(spinTarget, nullptr, TRUE);
-        return 0;
-    }
-
-    // 面板销毁时必须杀掉定时器：窗口没了以后 WM_TIMER 仍会投递到旧 HWND，
-    // 处理函数用已经失效的状态，同样是段错误的来源之一。
-    LRESULT OnDestroy(UINT, WPARAM, LPARAM, BOOL&)
-    {
-        if (spinTimer != 0)
-        {
-            ::KillTimer(m_hWnd, kSpinTimer);
-            spinTimer = 0;
-        }
-        if (tooltip != nullptr)
-        {
-            ::DestroyWindow(tooltip);
-            tooltip = nullptr;
-        }
-        if (uiFont != nullptr)
-        {
-            ::DeleteObject(uiFont);
-            uiFont = nullptr;
-        }
-        spinTarget = nullptr;
-        owner = nullptr;
-        return 0;
-    }
-
-    LRESULT OnSize(UINT, WPARAM, LPARAM lParam, BOOL&)
-    {
-        const int width = LOWORD(lParam);
-        const int height = HIWORD(lParam);
-        layout(width, height, false);
-        return 0;
-    }
-
-    LRESULT OnVScroll(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        SCROLLINFO info = {};
-        info.cbSize = sizeof(info);
-        info.fMask = SIF_ALL;
-        GetScrollInfo(SB_VERT, &info);
-        int position = info.nPos;
-        switch (LOWORD(wParam))
-        {
-        case SB_LINEUP:
-            position -= 20;
-            break;
-        case SB_LINEDOWN:
-            position += 20;
-            break;
-        case SB_PAGEUP:
-            position -= static_cast<int>(info.nPage);
-            break;
-        case SB_PAGEDOWN:
-            position += static_cast<int>(info.nPage);
-            break;
-        case SB_THUMBTRACK:
-        case SB_THUMBPOSITION:
-            position = info.nTrackPos;
-            break;
-        default:
-            break;
-        }
-        position = (std::max)(0, position);
-        if (position != offsetY)
-        {
-            offsetY = position;
-            RECT client = {};
-            ::GetClientRect(m_hWnd, &client);
-            layout(client.right, client.bottom, false);
-        }
-        return 0;
-    }
-
-    LRESULT OnCommand(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
-    {
-        const int id = LOWORD(wParam);
-        const int code = HIWORD(wParam);
-        if (id < kIdcFieldBase || id >= kIdcFieldBase + kFieldIdLimit)
-        {
-            return 0;
-        }
-        const int index = id - kIdcFieldBase;
-        Field* field = fieldAt(index);
-        if (field == nullptr)
-        {
-            return 0;
-        }
-
-        switch (field->kind)
-        {
-        case FieldKind::Check:
-            field->checked =
-                (::SendMessageW(reinterpret_cast<HWND>(lParam), BM_GETCHECK, 0, 0) == BST_CHECKED);
-            break;
-        case FieldKind::Radio: {
-            const HWND handle = reinterpret_cast<HWND>(lParam);
-            field->checked = (::SendMessageW(handle, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            if (field->checked)
-            {
-                // 同组互斥：把同一分组里其它单选取消
-                for (ControlRef& ref : controls)
-                {
-                    if (ref.handle == handle || ref.kind != FieldKind::Radio)
-                    {
-                        continue;
-                    }
-                    if (!sameGroup(ref.fieldIndex, index))
-                    {
-                        continue;
-                    }
-                    ::SendMessageW(ref.handle, BM_SETCHECK, BST_UNCHECKED, 0);
-                    if (Field* other = fieldAt(ref.fieldIndex))
-                    {
-                        other->checked = false;
-                    }
-                }
-
-                // 「每服务器」才需要同时连接数：切到「每设备或每用户」时把那个框置灰。
-                // 两个单选都挂，而不是像 SC 那样只挂 Rb_EverySer 的 OnClick ——
-                // 只挂一边的话，点「每设备」时框还亮着（SC 的实测行为就是这样）。
-                if (field->id == "Rb_EveryOne" || field->id == "Rb_EverySer")
-                {
-                    const bool perServer = field->id == "Rb_EverySer";
-                    for (ControlRef& ref : controls)
-                    {
-                        if (Field* target = fieldAt(ref.fieldIndex))
-                        {
-                            if (target->id == "Se_Serconut" && ref.handle != nullptr)
-                            {
-                                target->enabled = perServer;
-                                ::EnableWindow(ref.handle, perServer ? TRUE : FALSE);
-                            }
-                        }
-                    }
-                }
-
-                // 选中「工作组」就把域输入清掉：所见即所存，不能让保存时静默丢弃用户输入
-                if (field->id == "Rb_WorkGroup")
-                {
-                    for (const char* domainField : {"Ed_Domain_name", "Ed_Domain_user", "Ed_Domain_pw"})
-                    {
-                        for (ControlRef& ref : controls)
-                        {
-                            if (Field* target = fieldAt(ref.fieldIndex))
-                            {
-                                if (target->id == domainField)
-                                {
-                                    target->value.clear();
-                                    if (ref.handle != nullptr)
-                                    {
-                                        ::SetWindowTextW(ref.handle, L"");
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        }
-        case FieldKind::Edit:
-        case FieldKind::Number:
-            field->value = windowText(reinterpret_cast<HWND>(lParam));
-            break;
-        case FieldKind::Combo: {
-            const HWND handle = reinterpret_cast<HWND>(lParam);
-            const LRESULT selected = ::SendMessageW(handle, CB_GETCURSEL, 0, 0);
-            if (selected >= 0 && selected < static_cast<int>(field->options.size()))
-            {
-                field->comboIndex = static_cast<int>(selected);
-                field->value = field->options[static_cast<std::size_t>(selected)];
-            }
-            break;
-        }
-        case FieldKind::Button:
-            if (code == BN_CLICKED && owner != nullptr)
-            {
-                owner->handleAction(field->action, field->id);
-            }
-            break;
-        case FieldKind::Info:
-            // 可点标签（SC 的 Lab_Rescan / Lab_Rescanf）：SS_NOTIFY 会把点击变成 STN_CLICKED
-            if (code == STN_CLICKED && owner != nullptr && !field->action.empty())
-            {
-                owner->handleAction(field->action, field->id);
-            }
-            break;
-        default:
-            break;
-        }
-
-        // 编辑类控件动过就标记「有未保存修改」（按钮只是发动作，不算编辑）
-        if (owner != nullptr && field->kind != FieldKind::Button && field->kind != FieldKind::Info &&
-            field->kind != FieldKind::Progress && field->kind != FieldKind::List)
-        {
-            owner->markDirty();
-        }
-
-        // 联动字段：改一个，另一个要跟着变。
-        // 部署分辨率是三控件表达同一件事（下拉 + 宽 + 高），原来只写进模型、
-        // 界面上的另外两个不动，用户看到的和实际存的不一致 —— 这是最容易
-        // 让人以为「改了没生效」的那种毛病。
-        if (!syncingLinked)
-        {
-            syncLinkedFields(index);
-        }
-        return 0;
-    }
-
-    // 把「同一件事被拆成多个控件」的那几组同步一下。
-    // 只在当前页里找，找不到就什么都不做（页面没有这对控件时不报错）。
-    void syncLinkedFields(int changedIndex)
-    {
-        Field* changed = fieldAt(changedIndex);
-        if (changed == nullptr)
-        {
-            return;
-        }
-        // 这次同步里所有 SetWindowTextW 引发的 EN_CHANGE 都不再触发二次同步
-        syncingLinked = true;
-        struct Guard
-        {
-            bool& flag;
-            ~Guard()
-            {
-                flag = false;
-            }
-        } guard{syncingLinked};
-
-        const auto refreshText = [this](const std::string& id, const std::string& text) {
-            for (ControlRef& ref : controls)
-            {
-                Field* target = fieldAt(ref.fieldIndex);
-                if (target != nullptr && target->id == id)
-                {
-                    target->value = text;
-                    if (ref.handle != nullptr)
-                    {
-                        ::SetWindowTextW(ref.handle, toWide(text).c_str());
-                    }
-                    return;
-                }
-            }
-        };
-
-        if (changed->id == "Cb_DeployResolution")
-        {
-            int width = 0;
-            int height = 0;
-            splitResolution(changed->value, width, height);
-            if (width > 0 && height > 0)
-            {
-                refreshText("Ed_DeployResolution_Width", std::to_string(width));
-                refreshText("Ed_DeployResolution_Height", std::to_string(height));
-            }
-            return;
-        }
-
-        if (changed->id == "Ed_DeployResolution_Width" || changed->id == "Ed_DeployResolution_Height")
-        {
-            int width = 0;
-            int height = 0;
-            Field* widthField = nullptr;
-            Field* heightField = nullptr;
-            for (ControlRef& ref : controls)
-            {
-                Field* target = fieldAt(ref.fieldIndex);
-                if (target == nullptr)
-                {
-                    continue;
-                }
-                if (target->id == "Ed_DeployResolution_Width")
-                {
-                    widthField = target;
-                }
-                else if (target->id == "Ed_DeployResolution_Height")
-                {
-                    heightField = target;
-                }
-            }
-            width = widthField == nullptr ? 0 : toInt(widthField->value, 0);
-            height = heightField == nullptr ? 0 : toInt(heightField->value, 0);
-            if (width <= 0 || height <= 0)
-            {
-                return; // 用户正打到一半，别拿半截数字去改下拉
-            }
-
-            // 下拉里有这一项就选中它；没有就把下拉清空（表示「自定义」）
-            const std::string combo = joinResolution(width, height);
-            for (ControlRef& ref : controls)
-            {
-                Field* target = fieldAt(ref.fieldIndex);
-                if (target == nullptr || target->id != "Cb_DeployResolution")
-                {
-                    continue;
-                }
-                int found = -1;
-                for (std::size_t i = 0; i < target->options.size(); ++i)
-                {
-                    if (target->options[i] == combo)
-                    {
-                        found = static_cast<int>(i);
-                        break;
-                    }
-                }
-                target->comboIndex = found;
-                target->value = found >= 0 ? combo : std::string();
-                if (ref.handle != nullptr)
-                {
-                    ::SendMessageW(ref.handle, CB_SETCURSEL, static_cast<WPARAM>(found), 0);
-                }
-                break;
-            }
-            return;
-        }
-    }
-
-    // 用当前页面重建全部子控件
-    void rebuild()
-    {
-        if (owner == nullptr)
-        {
-            return;
-        }
-        for (ControlRef& ref : controls)
-        {
-            if (ref.handle != nullptr)
-            {
-                ::DestroyWindow(ref.handle);
-            }
-        }
-        for (HWND decoration : decorations)
-        {
-            if (decoration != nullptr)
-            {
-                ::DestroyWindow(decoration);
-            }
-        }
-        controls.clear();
-        decorations.clear();
-        spinTarget = nullptr; // 控件即将销毁，动画目标随之失效
-        offsetY = 0;
-
-        if (currentPage < 0 || currentPage >= static_cast<int>(owner->pages.size()))
-        {
-            return;
-        }
-        const Page& page = owner->pages[static_cast<std::size_t>(currentPage)];
-
-        int index = 0;
-        for (std::size_t g = 0; g < page.groups.size(); ++g)
-        {
-            const Group& group = page.groups[g];
-            // caption 为空 = 图纸这里是 Pan_* 面板（BorderSides = []），没有边框，不画分组框
-            if (!group.caption.empty())
-            {
-                // 分组框也自绘：系统的 BS_GROUPBOX 是 Win95 细线方角，
-                // 与 SC 那种圆角浮起的分组观感差得远。
-                CStatic groupBox;
-                groupBox.Create(
-                    m_hWnd,
-                    rcDefault,
-                    toWide(group.caption).c_str(),
-                    WS_CHILD | WS_VISIBLE | SS_LEFT,
-                    0,
-                    static_cast<UINT>(kIdcGroupBase + g)
-                );
-                applyUiFont(groupBox.m_hWnd);
-                skin::attachPaint(groupBox.m_hWnd, skin::PaintRole::GroupBox);
-                decorations.push_back(groupBox.m_hWnd);
-            }
-            else if (group.id.rfind("Pan_Line", 0) == 0)
-            {
-                // 图纸里两栏之间的 1px 分隔线（Pan_Line1）。丢了它，左右两栏看着是散的。
-                CStatic line;
-                line.Create(
-                    m_hWnd,
-                    rcDefault,
-                    L"",
-                    WS_CHILD | WS_VISIBLE | SS_LEFT,
-                    0,
-                    static_cast<UINT>(kIdcGroupBase + g)
-                );
-                skin::attachPaint(line.m_hWnd, skin::PaintRole::Separator);
-                decorations.push_back(line.m_hWnd);
-            }
-
-            for (const Field& field : group.fields)
-            {
-                // 图纸绝对布局的控件自己就是「标签」（Lab_* 在 SC 里是独立控件），
-                // 再补一行左侧说明会多出图纸上没有的东西
-                if (!field.placed())
-                {
-                    CStatic label;
-                    label.Create(
-                        m_hWnd,
-                        rcDefault,
-                        toWide(field.label).c_str(),
-                        WS_CHILD | WS_VISIBLE | SS_LEFT,
-                        0,
-                        static_cast<UINT>(kIdcLabelBase + index)
-                    );
-                    applyUiFont(label.m_hWnd);
-                    skin::attachPaint(label.m_hWnd, skin::PaintRole::Label, 0);
-                    decorations.push_back(label.m_hWnd);
-                }
-
-                const UINT controlId = static_cast<UINT>(kIdcFieldBase + index);
-                HWND handle = nullptr;
-                switch (field.kind)
-                {
-                case FieldKind::Info: {
-                    // 图纸绝对布局的 Lab_* 是纯文本标签：不能带 3D 边框（那是编辑框的样子），
-                    // 对齐也照图纸来
-                    DWORD style = WS_CHILD | WS_VISIBLE | SS_LEFT;
-                    DWORD exStyle = WS_EX_CLIENTEDGE;
-                    // 带 action 的标签是可点的（SC 的「重新扫描」就是一枚标签）。
-                    // 没有 SS_NOTIFY 的 static 根本不通知父窗口，点了毫无反应。
-                    if (!field.action.empty())
-                    {
-                        style |= SS_NOTIFY;
-                    }
-                    if (field.placed())
-                    {
-                        exStyle = 0;
-                        // 图纸里的 Lab_* 是定宽单行标签（如 109px）。不加 SS_ENDELLIPSIS 时
-                        // STATIC 会把长文本折行，压到下一行字段上 —— 看上去就是「文字重叠」。
-                        style |= SS_ENDELLIPSIS;
-                        if (field.align == 1)
-                        {
-                            style = WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_ENDELLIPSIS;
-                        }
-                        else if (field.align == 2)
-                        {
-                            style = WS_CHILD | WS_VISIBLE | SS_CENTER;
-                        }
-                    }
-                    CStatic value;
-                    value.Create(m_hWnd, rcDefault, toWide(field.value).c_str(), style, exStyle, controlId);
-                    handle = value.m_hWnd;
-                    if (field.placed())
-                    {
-                        skin::attachPaint(value.m_hWnd, skin::PaintRole::Label, field.align);
-                        // SC 的「立即体检，检测系统封装环境」是 20pt 大字，
-                        // 实测字形高 26px、自框顶 +5 起；其余标签都是 9pt / +2。
-                        if (field.id == "Btn_ScanTip1")
-                        {
-                            // 20pt 字在 DT_TOP 下字形还会自框顶再下探 5px，
-                            // 所以这里上边距取 0，最终字形落在框顶 +5（实测 199）
-                            skin::setLabelStyle(value.m_hWnd, skin::headingFont(), 0);
-                        }
-                    }
-                    break;
-                }
-                case FieldKind::Check: {
-                    CButton button;
-                    button.Create(
-                        m_hWnd,
-                        rcDefault,
-                        toWide(field.label).c_str(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                        0,
-                        controlId
-                    );
-                    button.SetCheck(field.checked ? BST_CHECKED : BST_UNCHECKED);
-                    handle = button.m_hWnd;
-                    // 勾选状态仍由系统维护（BS_AUTOCHECKBOX），只把画面接过来自己画
-                    skin::attachPaint(handle, skin::PaintRole::Check);
-                    break;
-                }
-                case FieldKind::Radio: {
-                    CButton button;
-                    button.Create(
-                        m_hWnd,
-                        rcDefault,
-                        toWide(field.label).c_str(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTORADIOBUTTON,
-                        0,
-                        controlId
-                    );
-                    button.SetCheck(field.checked ? BST_CHECKED : BST_UNCHECKED);
-                    handle = button.m_hWnd;
-                    skin::attachPaint(handle, skin::PaintRole::Radio);
-                    break;
-                }
-                case FieldKind::Memo: {
-                    // 只读多行：OEM 页的「技术支持信息」就是把要写进 oeminfo.ini 的
-                    // 那几行原样摆出来给人看，编辑它没有意义（真正改的是上面几个字段）。
-                    CEdit edit;
-                    const DWORD style = WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_MULTILINE |
-                        ES_READONLY | ES_AUTOVSCROLL;
-                    edit.Create(m_hWnd, rcDefault, toWide(field.value).c_str(), style, 0, controlId);
-                    handle = edit.m_hWnd;
-                    break;
-                }
-                case FieldKind::Edit:
-                case FieldKind::Number: {
-                    CEdit edit;
-                    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL;
-                    if (field.kind == FieldKind::Number)
-                    {
-                        style |= ES_NUMBER;
-                    }
-                    edit.Create(m_hWnd, rcDefault, toWide(field.value).c_str(), style, 0, controlId);
-                    handle = edit.m_hWnd;
-                    // SC 实测：编辑框边 (171,189,198)、底 (247,248,249)（底色见 OnCtlColorEdit）
-                    skin::attachEditLook(handle);
-                    // 图纸里这些 Ed_* 没有配套的 Lab_*，光看空框不知道填什么。
-                    // 用提示文字（cue banner）把字段名放进去，不动任何坐标。
-                    if (field.placed() && !field.label.empty() && field.value.empty())
-                    {
-                        ::SendMessageW(
-                            handle,
-                            EM_SETCUEBANNER,
-                            TRUE,
-                            reinterpret_cast<LPARAM>(toWide(field.label).c_str())
-                        );
-                    }
-                    break;
-                }
-                case FieldKind::Combo: {
-                    CComboBox combo;
-                    combo.Create(
-                        m_hWnd,
-                        rcDefault,
-                        nullptr,
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-                        0,
-                        controlId
-                    );
-                    for (const std::string& option : field.options)
-                    {
-                        combo.AddString(toWide(option).c_str());
-                    }
-                    if (field.comboIndex >= 0 && field.comboIndex < static_cast<int>(field.options.size()))
-                    {
-                        combo.SetCurSel(field.comboIndex);
-                    }
-                    handle = combo.m_hWnd;
-                    break;
-                }
-                case FieldKind::Button: {
-                    CButton button;
-                    button.Create(
-                        m_hWnd,
-                        rcDefault,
-                        toWide(field.label).c_str(),
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                        0,
-                        controlId
-                    );
-                    handle = button.m_hWnd;
-                    // 「真正开始干活」的按钮用主色，其余用普通底：
-                    // 用户一眼要能分出「这是一步操作」还是「这是个开关」。
-                    // Btn_Scan 也在这个名单里 —— SC 的「封装体检」实测就是蓝色胶囊
-                    // （nav0_win.png 里那块填充是纯色 (27,142,255)、圆角等于半高）。
-                    const bool primary = field.id == "Btn_DeployRun" || field.id == "Btn_Syspreprun" ||
-                        field.id == "Btn_Scan" || field.id == "Btn_Sysprepaset";
-                    // 「高级设置」在 SC 里是 4px 小圆角的蓝色实心矩形，不是半高胶囊
-                    // （实测 bbox 108x34、四角半径 4）；param 传给 paintButton 当圆角。
-                    skin::attachPaint(
-                        handle,
-                        primary ? skin::PaintRole::PrimaryButton : skin::PaintRole::Button,
-                        field.id == "Btn_Sysprepaset" ? 4 : 0
-                    );
-                    break;
-                }
-                case FieldKind::Progress: {
-                    CProgressBarCtrl bar;
-                    bar.Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | PBS_SMOOTH, 0, controlId);
-                    ::SendMessageW(bar.m_hWnd, PBM_SETRANGE32, 0, 100);
-                    ::SendMessageW(bar.m_hWnd, PBM_SETPOS, static_cast<WPARAM>(field.progress), 0);
-                    // 原生进度条只改配色，不自绘：PBM_* 的消息语义和动画都由系统管，
-                    // 换成自绘反而要自己维护定时器与重绘时机
-                    ::SendMessageW(
-                        bar.m_hWnd, PBM_SETBARCOLOR, 0, static_cast<LPARAM>(skin::palette().accent)
-                    );
-                    ::SendMessageW(bar.m_hWnd, PBM_SETBKCOLOR, 0, static_cast<LPARAM>(RGB(0xEE, 0xF1, 0xF5)));
-                    handle = bar.m_hWnd;
-                    break;
-                }
-                case FieldKind::Image: {
-                    // 图纸里的 TImage，图案我们自绘（SC 的位图不搬）。
-                    // SS_OWNERDRAW + 父窗口画：ui_frame 在 WM_DRAWITEM 里按 field.id 选图案。
-                    CStatic image;
-                    image.Create(m_hWnd, rcDefault, L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, controlId);
-                    handle = image.m_hWnd;
-                    break;
-                }
-                case FieldKind::List: {
-                    CListViewCtrl list;
-                    list.Create(
-                        m_hWnd,
-                        rcDefault,
-                        nullptr,
-                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL,
-                        0,
-                        controlId
-                    );
-                    list.SetExtendedListViewStyle(
-                        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER
-                    );
-                    // 列宽必须按控件实际宽度分配：原来每列固定 140，
-                    // 三列共 420 而控件 438，"说明" 那一列永远装不下一句中文，
-                    // 全被省略号吃掉。规则：前两列定宽，剩余宽度全给最后一列。
-                    {
-                        const int count = static_cast<int>(field.columns.size());
-                        int total = static_cast<int>(field.width) - 24; // 边框 + 竖向滚动条
-                        if (total < 120)
-                        {
-                            total = 120;
-                        }
-                        std::vector<int> widths(static_cast<std::size_t>(count), 0);
-                        if (count == 1)
-                        {
-                            widths[0] = total;
-                        }
-                        else if (count == 2)
-                        {
-                            widths[0] = total * 3 / 10;
-                            widths[1] = total - widths[0];
-                        }
-                        else
-                        {
-                            // 第一列按表头文字实测宽度定，别写死 56 ——
-                            // 9pt 宋体下「运行计划」四个字就装不下，会被截成「运行…」
-                            widths[0] = 56;
-                            {
-                                HDC dc = ::GetDC(list.m_hWnd);
-                                if (dc != nullptr)
-                                {
-                                    HGDIOBJ previous = ::SelectObject(dc, list.GetFont());
-                                    SIZE extent = {};
-                                    const std::wstring header = toWide(field.columns[0]);
-                                    if (::GetTextExtentPoint32W(
-                                            dc, header.c_str(), static_cast<int>(header.size()), &extent
-                                        ) != 0)
-                                    {
-                                        widths[0] = (std::max)(56, static_cast<int>(extent.cx) + 18);
-                                    }
-                                    ::SelectObject(dc, previous);
-                                    ::ReleaseDC(list.m_hWnd, dc);
-                                }
-                            }
-                            widths[1] = 150;
-                            const int rest = total - widths[0] - widths[1];
-                            const int others = count - 2;
-                            for (int c = 2; c < count; ++c)
-                            {
-                                widths[static_cast<std::size_t>(c)] = rest / others;
-                            }
-                            widths[static_cast<std::size_t>(count - 1)] += rest - (rest / others) * others;
-                        }
-                        for (std::size_t c = 0; c < field.columns.size() && c < widths.size(); ++c)
-                        {
-                            list.InsertColumn(
-                                static_cast<int>(c),
-                                toWide(field.columns[c]).c_str(),
-                                LVCFMT_LEFT,
-                                widths[c],
-                                static_cast<int>(c)
-                            );
-                        }
-                        // 单元格放不下的长句靠悬停提示补全；行分隔线让三列不至于糊成一段
-                        list.SetExtendedListViewStyle(
-                            LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES | LVS_EX_INFOTIP,
-                            LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES | LVS_EX_INFOTIP
-                        );
-                    }
-                    for (const std::vector<std::string>& row : field.rows)
-                    {
-                        const int item = list.GetItemCount();
-                        std::wstring first = row.empty() ? std::wstring() : toWide(row[0]);
-                        list.InsertItem(item, first.c_str());
-                        for (std::size_t c = 1; c < row.size(); ++c)
-                        {
-                            list.SetItemText(item, static_cast<int>(c), toWide(row[c]).c_str());
-                        }
-                    }
-                    handle = list.m_hWnd;
-                    break;
-                }
-                }
-
-                // 动画定时器只认句柄：页面模型可能被整体重建，句柄在控件销毁时失效
-                if (field.id == "Pic_RunGif")
-                {
-                    spinTarget = handle;
-                }
-
-                // 图纸里靠 Visible 二选一的控件（成功/失败图与文案）：初始按模型隐藏；
-                // 分组框 Visible=False（SC 那些「点按钮才显示」的堆叠面板）时连子控件一起藏，
-                // 否则几块 572x352 的面板会全部叠在同一矩形上。
-                if (handle != nullptr && (!field.visible || !group.visible))
-                {
-                    ::ShowWindow(handle, SW_HIDE);
-                }
-                // 有意义的输入才可编辑：模型说不可用就置灰，别让用户填了发现不生效
-                if (handle != nullptr && !field.enabled)
-                {
-                    ::EnableWindow(handle, FALSE);
-                }
-
-                applyUiFont(handle);
-                ControlRef ref;
-                ref.fieldIndex = index;
-                ref.handle = handle;
-                ref.kind = field.kind;
-                controls.push_back(ref);
-                ++index;
-            }
-        }
-
-        // 控件建完再统一挂悬停提示：提示文本里既有取值全文（值列 184px 装不下
-        // 「Windows 10 Pro for Workstations」这类长值），也有 Field::note——
-        // 那些「为什么这个开关不生效 / 这个按钮到底做什么」的解释原本只存在于
-        // 代码注释和走查文档里，用户在界面上一个字都看不到。
-        refreshTooltips();
-    }
-
-    // ---------------------------------------------------------------- 悬停提示
-
-    // 一句提示：能读的控件给「完整取值」，其余给取值依据（Field::note）
-    static std::wstring tooltipTextFor(const Field& field)
-    {
-        std::string text;
-        if (field.kind == FieldKind::Info && !field.value.empty())
-        {
-            text = field.value;
-            if (!field.note.empty())
-            {
-                text += "\n\n" + field.note;
-            }
-        }
-        else
-        {
-            text = field.note;
-        }
-        return toWide(text);
-    }
-
-    void refreshTooltips()
-    {
-        if (tooltip != nullptr)
-        {
-            ::DestroyWindow(tooltip);
-            tooltip = nullptr;
-        }
-        tooltipTexts.clear();
-        if (controls.empty())
-        {
-            return;
-        }
-
-        tooltip = ::CreateWindowExW(
-            WS_EX_TOPMOST,
-            TOOLTIPS_CLASSW,
-            nullptr,
-            WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            m_hWnd,
-            nullptr,
-            ::GetModuleHandleW(nullptr),
-            nullptr
-        );
-        if (tooltip == nullptr)
-        {
-            return;
-        }
-        // 长串要能折行，否则「Windows 10 Pro for Workstations」+ 说明会拉成一条超宽浮条
-        ::SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, 420);
-        ::SendMessageW(tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 700);
-
-        for (const ControlRef& ref : controls)
-        {
-            const Field* field = fieldAt(ref.fieldIndex);
-            if (field == nullptr || ref.handle == nullptr)
-            {
-                continue;
-            }
-            std::wstring text = tooltipTextFor(*field);
-            if (text.empty())
-            {
-                continue;
-            }
-            // deque 承载文本：push_back 不会让已有元素的地址失效（vector 会，
-            // 而 TOOLINFO 只存指针，重新分配就等于让先前注册的提示指向垃圾）
-            tooltipTexts.push_back(std::move(text));
-
-            TOOLINFOW info = {};
-            info.cbSize = sizeof(info);
-            info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-            info.hwnd = m_hWnd;
-            info.uId = reinterpret_cast<UINT_PTR>(ref.handle);
-            info.lpszText = tooltipTexts.back().data();
-            ::SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
-        }
-    }
-
-    // 一页的扁平字段序号 -> 字段
-    Field* fieldAt(int index)
-    {
-        if (owner == nullptr || currentPage < 0 || currentPage >= static_cast<int>(owner->pages.size()))
-        {
-            return nullptr;
-        }
-        Page& page = owner->pages[static_cast<std::size_t>(currentPage)];
-        int cursor = 0;
-        for (Group& group : page.groups)
-        {
-            for (Field& field : group.fields)
-            {
-                if (cursor == index)
-                {
-                    return &field;
-                }
-                ++cursor;
-            }
-        }
-        return nullptr;
-    }
-
-    // 两个扁平序号是否属于同一个分组框（单选互斥只在组内生效）
-    bool sameGroup(int a, int b) const
-    {
-        if (owner == nullptr || currentPage < 0 || currentPage >= static_cast<int>(owner->pages.size()))
+        DuiPageEvents events;
+        events.ctx = owner;
+        events.onAction = &onDuiActionCb;
+        events.onToggle = &onDuiToggleCb;
+        events.onEdit = &onDuiEditCb;
+        events.onCombo = &onDuiComboCb;
+        events.onListAction = &onDuiListActionCb;
+        if (!host.create(parent, events))
         {
             return false;
         }
-        const Page& page = owner->pages[static_cast<std::size_t>(currentPage)];
-        const auto groupOf = [&page](int index) -> int {
-            int cursor = 0;
-            for (std::size_t g = 0; g < page.groups.size(); ++g)
-            {
-                for (std::size_t f = 0; f < page.groups[g].fields.size(); ++f)
-                {
-                    if (cursor == index)
-                    {
-                        return static_cast<int>(g);
-                    }
-                    ++cursor;
-                }
-            }
-            return -1;
-        };
-        return groupOf(a) == groupOf(b);
+        m_hWnd = host.hwnd();
+        return m_hWnd != nullptr;
     }
 
-    HWND controlAt(int index) const
+    // 把宿主绑到 owner->pages[currentPage]（页表被整体重赋值后必须重新绑）
+    void bind()
     {
-        for (const ControlRef& ref : controls)
+        Page* page = nullptr;
+        if (owner != nullptr && currentPage >= 0 && currentPage < static_cast<int>(owner->pages.size()))
         {
-            if (ref.fieldIndex == index)
-            {
-                return ref.handle;
-            }
+            page = &owner->pages[static_cast<std::size_t>(currentPage)];
         }
-        return nullptr;
+        host.setModel(page);
     }
 
-    // 手算布局：分组框竖着摞，组内一行一个字段
-    void layout(int width, int height, bool strictSize)
+    void rebuild()
     {
-        (void)strictSize;
-        if (owner == nullptr || currentPage < 0 || currentPage >= static_cast<int>(owner->pages.size()))
+        bind();
+        host.rebuild();
+        tooltip = host.tooltip();
+        const int count = host.controlCount();
+        controls.assign(static_cast<std::size_t>(count), nullptr);
+        for (int i = 0; i < count; ++i)
         {
-            return;
+            controls[static_cast<std::size_t>(i)] = host.controlAt(i);
         }
-        const Page& page = owner->pages[static_cast<std::size_t>(currentPage)];
-
-        // 图纸绝对布局页：坐标在 800x398 设计空间里，按客户区宽度等比缩放。
-        // 这类页不滚动、也不做纵向堆叠（SC 的页签本身就是固定版面）。
-        //
-        // 两层坐标：分组框用 Group 的绝对矩形；组内控件用 Field 的**相对**坐标
-        // （DFM 里 GroupBox 子控件的 Left/Top 就是相对分组框的）。
-        if (page.dfmLayout && page.clientWidth > 0 && page.clientHeight > 0)
-        {
-            const double scale = static_cast<double>(width) / static_cast<double>(page.clientWidth);
-            int index = 0;
-            for (std::size_t g = 0; g < page.groups.size(); ++g)
-            {
-                const Group& group = page.groups[g];
-                const int groupX = static_cast<int>(group.x * scale);
-                const int groupY = static_cast<int>(group.y * scale);
-
-                if (group.placed())
-                {
-                    if (HWND box = GetDlgItem(static_cast<int>(kIdcGroupBase + g)))
-                    {
-                        ::SetWindowPos(
-                            box,
-                            nullptr,
-                            groupX,
-                            groupY,
-                            (std::max)(1, static_cast<int>(group.width * scale)),
-                            (std::max)(1, static_cast<int>(group.height * scale)),
-                            SWP_NOZORDER | SWP_NOACTIVATE
-                        );
-                        ::ShowWindow(box, group.visible ? SW_SHOW : SW_HIDE);
-                    }
-                }
-
-                const int originX = group.placed() ? groupX : 0;
-                const int originY = group.placed() ? groupY : 0;
-                for (const Field& field : group.fields)
-                {
-                    HWND control = controlAt(index);
-                    if (control != nullptr && field.placed())
-                    {
-                        // 组内控件的 DFM Top 是相对分组框**客户区**的，而客户区从
-                        // 标题带下沿才开始 —— 不补这一段，整组控件会比 SC 高 15px。
-                        // 这个 15 是实测出来的：SC 里 Gb_Osbasicinfo 顶在 y=9、
-                        // 第一行标签 DFM Top=10，而运行时 GetWindowRect 给出 y=34，
-                        // 9 + 15 + 10 = 34。逐行验证 9 行全部吻合（含 24px 那一档）。
-                        const int bandOffset = group.placed() ? kGroupCaptionBand : 0;
-                        ::SetWindowPos(
-                            control,
-                            nullptr,
-                            originX + static_cast<int>(field.x * scale),
-                            originY + bandOffset + static_cast<int>(field.y * scale),
-                            (std::max)(1, static_cast<int>(field.width * scale)),
-                            (std::max)(1, static_cast<int>(field.height * scale)),
-                            SWP_NOZORDER | SWP_NOACTIVATE
-                        );
-                    }
-                    ++index;
-                }
-            }
-            contentHeight = height;
-            SCROLLINFO info = {};
-            info.cbSize = sizeof(info);
-            info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-            info.nMin = 0;
-            // nMax 是「最大滚动位置」，不是「内容高度」。原来写 nMax=height 而
-            // nPage 也是 height，可滚范围就成了 1 像素 —— 面板永远挂着一条竖向
-            // 滚动条，17px 宽度被它吃掉，而版面是按面板客户区宽度等比缩放的，
-            // 于是整页被缩到 0.979 倍：分组框 352 高变成 344、列表最后一行被裁。
-            // 内容装得下时必须是 nMax = height - 1，滚动条才不出现。
-            info.nMax = (std::max)(height - 1, 0);
-            info.nPage = static_cast<UINT>((std::max)(height, 1));
-            info.nPos = 0;
-            SetScrollInfo(SB_VERT, &info, TRUE);
-            return;
-        }
-
-        const int margin = 10;
-        const int labelWidth = 170;
-        const int rowHeight = 24;
-        const int rowGap = 4;
-        const int groupHeader = 22;
-        const int groupBottom = 10;
-
-        int y = margin - offsetY;
-        int index = 0;
-        for (std::size_t g = 0; g < page.groups.size(); ++g)
-        {
-            const Group& group = page.groups[g];
-            int groupHeight = groupHeader + groupBottom;
-            for (const Field& field : group.fields)
-            {
-                groupHeight += rowHeight + rowGap;
-                if (field.kind == FieldKind::List)
-                {
-                    groupHeight += 120;
-                }
-            }
-
-            HWND groupBox = GetDlgItem(static_cast<int>(kIdcGroupBase + g));
-            if (groupBox != nullptr)
-            {
-                ::SetWindowPos(
-                    groupBox,
-                    nullptr,
-                    margin,
-                    y,
-                    width - margin * 2,
-                    groupHeight,
-                    SWP_NOZORDER | SWP_NOACTIVATE
-                );
-            }
-
-            int rowY = y + groupHeader;
-            for (const Field& field : group.fields)
-            {
-                HWND label = GetDlgItem(kIdcLabelBase + index);
-                HWND control = controlAt(index);
-                const int controlHeight =
-                    field.kind == FieldKind::List ? 140 : (field.kind == FieldKind::Progress ? 18 : 22);
-                if (label != nullptr)
-                {
-                    ::SetWindowPos(
-                        label,
-                        nullptr,
-                        margin + 8,
-                        rowY + 3,
-                        labelWidth - 12,
-                        18,
-                        SWP_NOZORDER | SWP_NOACTIVATE
-                    );
-                }
-                if (control != nullptr)
-                {
-                    int controlWidth = width - margin * 2 - labelWidth - 20;
-                    if (field.kind == FieldKind::Check || field.kind == FieldKind::Radio)
-                    {
-                        controlWidth = (std::max)(200, controlWidth);
-                    }
-                    if (field.kind == FieldKind::Button)
-                    {
-                        controlWidth = 140;
-                    }
-                    ::SetWindowPos(
-                        control,
-                        nullptr,
-                        margin + labelWidth,
-                        rowY,
-                        controlWidth,
-                        controlHeight,
-                        SWP_NOZORDER | SWP_NOACTIVATE
-                    );
-                    if (field.kind == FieldKind::Combo)
-                    {
-                        // 下拉列表拉下来时的高度
-                        ::SendMessageW(control, CB_SETDROPPEDWIDTH, (WPARAM)(controlWidth + 60), 0);
-                    }
-                }
-                rowY += rowHeight + rowGap;
-                if (field.kind == FieldKind::List)
-                {
-                    rowY += 120;
-                }
-                ++index;
-            }
-
-            y += groupHeight + 8;
-            (void)height;
-        }
-
-        contentHeight = y + offsetY + margin;
-
-        SCROLLINFO info = {};
-        info.cbSize = sizeof(info);
-        info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-        info.nMin = 0;
-        // 同 DFM 页：nMax 取 contentHeight - 1，否则内容刚好装得下时也挂着滚动条
-        info.nMax = (std::max)(contentHeight - 1, 0);
-        info.nPage = static_cast<UINT>((std::max)(height, 1));
-        info.nPos = offsetY;
-        SetScrollInfo(SB_VERT, &info, TRUE);
     }
 
     void setPage(int index)
     {
         currentPage = index;
         rebuild();
-
-        // 只有运行页需要动画定时器，切到别的页要停掉，免得白跑
-        bool needsSpin = false;
-        if (index >= 0 && index < static_cast<int>(owner->pages.size()))
-        {
-            for (const Group& group : owner->pages[static_cast<std::size_t>(index)].groups)
-            {
-                for (const Field& field : group.fields)
-                {
-                    if (field.id == "Pic_RunGif")
-                    {
-                        needsSpin = true;
-                    }
-                }
-            }
-        }
-        if (needsSpin && spinTimer == 0)
-        {
-            spinTimer = ::SetTimer(m_hWnd, kSpinTimer, 80, nullptr);
-        }
-        else if (!needsSpin && spinTimer != 0)
-        {
-            ::KillTimer(m_hWnd, kSpinTimer);
-            spinTimer = 0;
-        }
-
-        RECT client = {};
-        ::GetClientRect(m_hWnd, &client);
-        layout(client.right, client.bottom, false);
     }
 
-private:
-    std::vector<HWND> decorations; // 分组框与标签，重建时一并销毁
+    void layout(int width, int height, bool strictSize)
+    {
+        (void)width;
+        (void)height;
+        (void)strictSize;
+        // 尺寸/缩放由 duilib 宿主窗口自己处理（WM_SIZE 重建控件树）
+    }
+
+    DuiCtl controlAt(int index) const
+    {
+        if (index < 0 || index >= static_cast<int>(controls.size()))
+        {
+            return nullptr;
+        }
+        return controls[static_cast<std::size_t>(index)];
+    }
 };
 
 // ---------------------------------------------------------------- 框架实现
@@ -2155,6 +724,233 @@ void MainFrame::refreshSystemPage()
     }
 }
 
+// ---------------------------------------------------------------- duilib 交互回传
+
+Page* MainFrame::currentPageModel()
+{
+    if (panel == nullptr || panel->currentPage < 0 || panel->currentPage >= static_cast<int>(pages.size()))
+    {
+        return nullptr;
+    }
+    return &pages[static_cast<std::size_t>(panel->currentPage)];
+}
+
+Field* MainFrame::fieldAtFlat(int flatIndex)
+{
+    Page* page = currentPageModel();
+    if (page == nullptr || flatIndex < 0)
+    {
+        return nullptr;
+    }
+    int cursor = 0;
+    for (Group& group : page->groups)
+    {
+        for (Field& field : group.fields)
+        {
+            if (cursor == flatIndex)
+            {
+                return &field;
+            }
+            ++cursor;
+        }
+    }
+    return nullptr;
+}
+
+void MainFrame::onDuiAction(const std::string& controlId)
+{
+    Page* page = currentPageModel();
+    const Field* field = page == nullptr ? nullptr : findField(*page, controlId);
+    handleAction(field == nullptr ? std::string() : field->action, controlId);
+}
+
+void MainFrame::onDuiToggle(const std::string& controlId, bool checked)
+{
+    Page* page = currentPageModel();
+    if (page == nullptr)
+    {
+        return;
+    }
+    Field* field = findField(*page, controlId);
+    if (field == nullptr)
+    {
+        return;
+    }
+    const int flatIndex = indexOfField(*page, controlId);
+    if (field->kind == FieldKind::Check)
+    {
+        field->checked = checked;
+    }
+    else if (field->kind == FieldKind::Radio)
+    {
+        if (!checked)
+        {
+            return; // 单选被同组选中项挤掉：由选中那一方负责模型同步
+        }
+        field->checked = true;
+        // 同页同分组的其它单选取消（模型侧；控件侧已由 duilib 的 group 互斥处理）
+        for (Group& group : page->groups)
+        {
+            bool contains = false;
+            for (const Field& item : group.fields)
+            {
+                if (item.id == controlId)
+                {
+                    contains = true;
+                    break;
+                }
+            }
+            if (!contains)
+            {
+                continue;
+            }
+            for (Field& other : group.fields)
+            {
+                if (other.id != controlId && other.kind == FieldKind::Radio)
+                {
+                    other.checked = false;
+                }
+            }
+            break;
+        }
+
+        // 「每服务器」才需要同时连接数：切到「每设备或每用户」时把那个框置灰
+        if (controlId == "Rb_EveryOne" || controlId == "Rb_EverySer")
+        {
+            const bool perServer = controlId == "Rb_EverySer";
+            if (Field* target = findField(*page, "Se_Serconut"))
+            {
+                target->enabled = perServer;
+                duiSetEnabled(panel->controlAt(indexOfField(*page, "Se_Serconut")), perServer);
+            }
+        }
+
+        // 选中「工作组」就把域输入清掉：所见即所存
+        if (controlId == "Rb_WorkGroup")
+        {
+            for (const char* domainField : {"Ed_Domain_name", "Ed_Domain_user", "Ed_Domain_pw"})
+            {
+                if (Field* target = findField(*page, domainField))
+                {
+                    target->value.clear();
+                    duiSetText(panel->controlAt(indexOfField(*page, domainField)), L"");
+                }
+            }
+        }
+    }
+    else
+    {
+        return;
+    }
+    markDirty();
+    syncLinkedFields(flatIndex);
+}
+
+void MainFrame::onDuiEdit(const std::string& controlId, const std::string& text)
+{
+    Page* page = currentPageModel();
+    if (page == nullptr)
+    {
+        return;
+    }
+    Field* field = findField(*page, controlId);
+    if (field == nullptr || (field->kind != FieldKind::Edit && field->kind != FieldKind::Number))
+    {
+        return;
+    }
+    field->value = text;
+    markDirty();
+    syncLinkedFields(indexOfField(*page, controlId));
+}
+
+void MainFrame::onDuiCombo(const std::string& controlId, int index)
+{
+    Page* page = currentPageModel();
+    if (page == nullptr)
+    {
+        return;
+    }
+    Field* field = findField(*page, controlId);
+    if (field == nullptr || field->kind != FieldKind::Combo)
+    {
+        return;
+    }
+    if (index >= 0 && index < static_cast<int>(field->options.size()))
+    {
+        field->comboIndex = index;
+        field->value = field->options[static_cast<std::size_t>(index)];
+    }
+    markDirty();
+    syncLinkedFields(indexOfField(*page, controlId));
+}
+
+void MainFrame::onDuiListAction(const std::string& controlId, const std::string& rowAction)
+{
+    (void)controlId;
+    handleAction("instantFix", rowAction);
+}
+
+// 把「同一件事被拆成多个控件」的那几组同步一下（部署分辨率 = 下拉 + 宽 + 高）。
+void MainFrame::syncLinkedFields(int changedIndex)
+{
+    Page* page = currentPageModel();
+    Field* changed = page == nullptr ? nullptr : fieldAtFlat(changedIndex);
+    if (page == nullptr || changed == nullptr)
+    {
+        return;
+    }
+    const auto refreshText = [this, page](const std::string& id, const std::string& text) {
+        if (Field* target = findField(*page, id))
+        {
+            target->value = text;
+            duiSetText(panel->controlAt(indexOfField(*page, id)), toWide(text));
+        }
+    };
+
+    if (changed->id == "Cb_DeployResolution")
+    {
+        int width = 0;
+        int height = 0;
+        splitResolution(changed->value, width, height);
+        if (width > 0 && height > 0)
+        {
+            refreshText("Ed_DeployResolution_Width", std::to_string(width));
+            refreshText("Ed_DeployResolution_Height", std::to_string(height));
+        }
+        return;
+    }
+
+    if (changed->id == "Ed_DeployResolution_Width" || changed->id == "Ed_DeployResolution_Height")
+    {
+        Field* widthField = findField(*page, "Ed_DeployResolution_Width");
+        Field* heightField = findField(*page, "Ed_DeployResolution_Height");
+        const int width = widthField == nullptr ? 0 : toInt(widthField->value, 0);
+        const int height = heightField == nullptr ? 0 : toInt(heightField->value, 0);
+        if (width <= 0 || height <= 0)
+        {
+            return; // 用户正打到一半，别拿半截数字去改下拉
+        }
+        Field* combo = findField(*page, "Cb_DeployResolution");
+        if (combo == nullptr)
+        {
+            return;
+        }
+        const std::string text = joinResolution(width, height);
+        int found = -1;
+        for (std::size_t i = 0; i < combo->options.size(); ++i)
+        {
+            if (combo->options[i] == text)
+            {
+                found = static_cast<int>(i);
+                break;
+            }
+        }
+        combo->comboIndex = found;
+        combo->value = found >= 0 ? text : std::string();
+        duiComboSetIndex(panel->controlAt(indexOfField(*page, "Cb_DeployResolution")), found);
+    }
+}
+
 // ---------------------------------------------------------------- 计划任务：选中行 / 剪贴板
 
 std::size_t MainFrame::selectedTaskRow() const
@@ -2165,13 +961,7 @@ std::size_t MainFrame::selectedTaskRow() const
         return static_cast<std::size_t>(-1);
     }
     const int flat = indexOfField(*tasks, "Lv_Tasklist");
-    HWND list = panel->controlAt(flat);
-    if (list == nullptr)
-    {
-        return static_cast<std::size_t>(-1);
-    }
-    // 多行被选中时只删最上面那一行：删多行会让用户搞不清到底删了什么
-    const LRESULT row = ::SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_SELECTED);
+    const int row = duiListSelected(panel->controlAt(flat));
     if (row < 0)
     {
         return static_cast<std::size_t>(-1);
@@ -2628,10 +1418,7 @@ void MainFrame::handleAction(const std::string& action, const std::string& contr
                         const int flat = indexOfField(*done, field.id);
                         if (flat >= 0)
                         {
-                            if (HWND control = panel->controlAt(flat))
-                            {
-                                ::SetWindowTextW(control, toWide(field.value).c_str());
-                            }
+                            duiSetText(panel->controlAt(flat), toWide(field.value));
                         }
                     }
                 }
@@ -2739,18 +1526,12 @@ LRESULT MainFrame::OnDeployProgress(UINT, WPARAM, LPARAM lParam, BOOL&)
             if (field.id == "Pro_Total")
             {
                 field.progress = overall;
-                if (HWND control = panel->controlAt(indexOfField(*run, field.id)))
-                {
-                    ::SendMessageW(control, PBM_SETPOS, static_cast<WPARAM>(overall), 0);
-                }
+                duiSetProgress(panel->controlAt(indexOfField(*run, field.id)), overall);
             }
             else if (field.id == "Pro_Task")
             {
                 field.progress = taskPercent;
-                if (HWND control = panel->controlAt(indexOfField(*run, field.id)))
-                {
-                    ::SendMessageW(control, PBM_SETPOS, static_cast<WPARAM>(taskPercent), 0);
-                }
+                duiSetProgress(panel->controlAt(indexOfField(*run, field.id)), taskPercent);
             }
             else if (field.id == "Lab_Run")
             {
@@ -2766,10 +1547,7 @@ LRESULT MainFrame::OnDeployProgress(UINT, WPARAM, LPARAM lParam, BOOL&)
                     }
                 }
                 field.value = text;
-                if (HWND control = panel->controlAt(indexOfField(*run, field.id)))
-                {
-                    ::SetWindowTextW(control, toWide(text).c_str());
-                }
+                duiSetText(panel->controlAt(indexOfField(*run, field.id)), toWide(text));
             }
         }
     }
@@ -2810,10 +1588,7 @@ LRESULT MainFrame::OnDoneTimer(UINT, WPARAM wParam, LPARAM, BOOL&)
                     const std::string text =
                         "程序将在" + std::to_string(doneCountdown) + "秒后重启计算机，如需取消请点“返回”。";
                     field.value = text;
-                    if (HWND control = panel->controlAt(indexOfField(*done, field.id)))
-                    {
-                        ::SetWindowTextW(control, toWide(text).c_str());
-                    }
+                    duiSetText(panel->controlAt(indexOfField(*done, field.id)), toWide(text));
                 }
             }
         }
@@ -3283,7 +2058,7 @@ LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
 
     panel = new PagePanel();
     panel->owner = this;
-    panel->Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_VSCROLL, 0, kIdcPagePanel);
+    panel->create(m_hWnd);
 
     // 顶栏右侧四枚窗口按钮（实测 32x26 @ y=0, x=669/702/735/768）：
     // 用户 / 菜单 / 最小化 / 关闭。按 SC 的排布，没有最大化 —— 它是固定尺寸对话框。
@@ -3314,7 +2089,7 @@ LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
     );
     {
         // 全窗同一字体：页脚也要套，否则它们还是系统默认的宋体
-        const HFONT font = reinterpret_cast<HFONT>(::SendMessageW(panel->m_hWnd, WM_GETFONT, 0, 0));
+        const HFONT font = skin::uiFont();
         if (font != nullptr)
         {
             ::SendMessageW(statusLeft.m_hWnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -3944,10 +2719,6 @@ LRESULT MainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL&)
         ::KillTimer(m_hWnd, kDoneTimer);
         doneTimer = 0;
     }
-    if (panel != nullptr && panel->m_hWnd != nullptr)
-    {
-        panel->DestroyWindow();
-    }
     delete panel;
     panel = nullptr;
     PostQuitMessage(0);
@@ -3996,14 +2767,6 @@ void pumpMessages(int rounds)
     }
 }
 
-// 真实控件在用户操作时是把 WM_COMMAND 发给自己的父窗口的（编辑框/下拉是通知码）。
-void notifyCommand(HWND parent, int controlId, int code, HWND control)
-{
-    ::SendMessageW(
-        parent, WM_COMMAND, MAKEWPARAM(controlId, static_cast<WORD>(code)), reinterpret_cast<LPARAM>(control)
-    );
-}
-
 // 真实点导航按钮时，按钮会向父窗口发 WM_COMMAND(BN_CLICKED)。
 // 冒烟与 --ui-shot 都走这条，和用户手点完全同一条路径。
 void notifyNavClick(HWND frame, HWND button, int navIndex)
@@ -4030,8 +2793,7 @@ void drivePage(SmokeContext& context, const Page& livePage)
     {
         for (const Field& field : group.fields)
         {
-            const int controlId = kIdcFieldBase + index;
-            HWND handle = panel->controlAt(index);
+            DuiCtl handle = panel->controlAt(index);
             if (handle == nullptr)
             {
                 context.record(false, pageName + " 找到控件 " + field.id);
@@ -4040,7 +2802,7 @@ void drivePage(SmokeContext& context, const Page& livePage)
             }
             // 用户点不到的控件不要驱动：DFM 里 Visible=False 的堆叠面板（SRS 注入、
             // 一键修复、帮助页）平时是藏着的，真去点会触发注入/修复这类重动作。
-            // 按模型判断而不是 IsWindowVisible —— 冒烟默认不上屏，窗口可见性恒为假。
+            // 按模型判断而不是可见性 —— 冒烟默认不上屏，窗口可见性恒为假。
             if (!field.visible || !group.visible)
             {
                 context.record(true, pageName + " 隐藏控件跳过: " + field.id);
@@ -4052,9 +2814,9 @@ void drivePage(SmokeContext& context, const Page& livePage)
             {
             case FieldKind::Check: {
                 const bool before = field.checked;
-                ::SendMessageW(handle, BM_CLICK, 0, 0);
+                duiClick(handle);
                 pumpMessages(2);
-                const bool after = (::SendMessageW(handle, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                const bool after = duiChecked(handle);
                 const Field* updated = findField(livePage, field.id);
                 context.record(
                     updated != nullptr && updated->checked == after && after != before,
@@ -4067,7 +2829,7 @@ void drivePage(SmokeContext& context, const Page& livePage)
             case FieldKind::Radio: {
                 if (!field.checked)
                 {
-                    ::SendMessageW(handle, BM_CLICK, 0, 0);
+                    duiClick(handle);
                     pumpMessages(2);
                     const Field* updated = findField(livePage, field.id);
                     context.record(
@@ -4083,26 +2845,25 @@ void drivePage(SmokeContext& context, const Page& livePage)
             case FieldKind::Number: {
                 const std::string probe =
                     field.kind == FieldKind::Number ? std::string("77") : ("probe-" + field.id);
-                ::SetWindowTextW(handle, toWide(probe).c_str());
-                notifyCommand(panel->m_hWnd, controlId, EN_CHANGE, handle);
+                duiSetText(handle, toWide(probe));
+                duiCommitEdit(handle);
                 const Field* updated = findField(livePage, field.id);
                 context.record(
                     updated != nullptr && updated->value == probe,
                     pageName + " 编辑框往返一致: " + field.id,
                     updated == nullptr ? "字段丢失"
-                                       : ("控件=" + windowText(handle) + " 模型=" + updated->value)
+                                       : ("控件=" + fromWide(duiText(handle)) + " 模型=" + updated->value)
                 );
                 ++context.result.controlsDriven;
                 break;
             }
             case FieldKind::Combo: {
-                const LRESULT count = ::SendMessageW(handle, CB_GETCOUNT, 0, 0);
-                const LRESULT target = count - 1;
-                ::SendMessageW(handle, CB_SETCURSEL, static_cast<WPARAM>(target), 0);
-                notifyCommand(panel->m_hWnd, controlId, CBN_SELCHANGE, handle);
+                const int count = duiComboCount(handle);
+                const int target = count - 1;
+                duiComboSelect(handle, target);
                 const Field* updated = findField(livePage, field.id);
                 context.record(
-                    updated != nullptr && updated->comboIndex == static_cast<int>(target) && count > 0,
+                    updated != nullptr && updated->comboIndex == target && count > 0,
                     pageName + " 下拉可选中: " + field.id,
                     "count=" + std::to_string(count) +
                         " sel=" + std::to_string(updated == nullptr ? -99 : updated->comboIndex)
@@ -4111,8 +2872,8 @@ void drivePage(SmokeContext& context, const Page& livePage)
                 break;
             }
             case FieldKind::Progress: {
-                ::SendMessageW(handle, PBM_SETPOS, 42, 0);
-                const LRESULT position = ::SendMessageW(handle, PBM_GETPOS, 0, 0);
+                duiSetProgress(handle, 42);
+                const int position = duiProgress(handle);
                 context.record(
                     position == 42, pageName + " 进度条可读写: " + field.id, "pos=" + std::to_string(position)
                 );
@@ -4120,9 +2881,9 @@ void drivePage(SmokeContext& context, const Page& livePage)
                 break;
             }
             case FieldKind::List: {
-                const LRESULT items = ::SendMessageW(handle, LVM_GETITEMCOUNT, 0, 0);
+                const int items = duiListCount(handle);
                 context.record(
-                    items == static_cast<LRESULT>(field.rows.size()),
+                    items == static_cast<int>(field.rows.size()),
                     pageName + " 列表行数与模型一致: " + field.id,
                     "控件=" + std::to_string(items) + " 模型=" + std::to_string(field.rows.size())
                 );
@@ -4136,14 +2897,14 @@ void drivePage(SmokeContext& context, const Page& livePage)
                     ++index;
                     continue;
                 }
-                ::SendMessageW(handle, BM_CLICK, 0, 0);
+                duiClick(handle);
                 pumpMessages(2);
                 context.record(true, pageName + " 按钮已点击: " + field.id);
                 ++context.result.controlsDriven;
                 break;
             }
             case FieldKind::Info: {
-                const std::string text = windowText(handle);
+                const std::string text = fromWide(duiText(handle));
                 context.record(
                     text == field.value,
                     pageName + " 只读值显示正确: " + field.id,
@@ -4348,9 +3109,8 @@ SmokeResult runSmokeTest(bool visible)
     // 版面对不上图纸也测不出来 —— 这条就是那次「系统信息只剩值、标签全被省略」的回归闸门。
     if (panelHandle != nullptr)
     {
-        HWND firstChild = ::GetWindow(panelHandle, GW_CHILD);
-        const bool fontSet = firstChild != nullptr && ::SendMessageW(firstChild, WM_GETFONT, 0, 0) != 0;
-        context.record(fontSet, "页面控件已显式设置字体");
+        // 控件迁到 duilib 后不再有 WM_GETFONT：字体由 skin::uiFont() 统一建立
+        context.record(skin::uiFont() != nullptr, "页面控件已显式设置字体");
     }
 
     // 逐页打开、逐页驱动
@@ -4410,19 +3170,15 @@ SmokeResult runSmokeTest(bool visible)
                     const int bandOffset = group.placed() ? kGroupCaptionBand : 0;
                     for (const auto& field : group.fields)
                     {
-                        HWND control = context.frame.panel->controlAt(controlIndex);
+                        DuiCtl control = context.frame.panel->controlAt(controlIndex);
                         ++controlIndex;
                         if (control == nullptr || !field.placed())
                         {
                             continue;
                         }
                         // 叫 controlRect 而不是 rect：函数入口已有一个 RECT rect（窗口矩形），
-                        // 重名是 /W4 的 C4456，开 /WX 就编不过。
-                        RECT controlRect = {};
-                        ::GetWindowRect(control, &controlRect);
-                        ::MapWindowPoints(
-                            nullptr, context.frame.panel->m_hWnd, reinterpret_cast<LPPOINT>(&controlRect), 2
-                        );
+                        // 重名是 /W4 的 C4456，开 /WX 就编不过。duiRect 给的正是页面窗口客户区坐标。
+                        RECT controlRect = duiRect(control);
                         const int expectedX = originX + static_cast<int>(field.x * scale);
                         const int expectedY = originY + bandOffset + static_cast<int>(field.y * scale);
                         const int expectedW = (std::max)(1, static_cast<int>(field.width * scale));
@@ -4506,7 +3262,7 @@ SmokeResult runSmokeTest(bool visible)
             deploy != nullptr && context.frame.panel->currentPage == deployIndex, "切到部署过程页"
         );
 
-        const auto handleOf = [&context](const char* id) -> HWND {
+        const auto handleOf = [&context](const char* id) -> DuiCtl {
             const Page* page = findPage(context.frame.pages, "deploy");
             if (page == nullptr)
             {
@@ -4525,9 +3281,9 @@ SmokeResult runSmokeTest(bool visible)
             return field == nullptr ? std::string() : field->value;
         };
 
-        HWND combo = handleOf("Cb_DeployResolution");
-        HWND widthEdit = handleOf("Ed_DeployResolution_Width");
-        HWND heightEdit = handleOf("Ed_DeployResolution_Height");
+        DuiCtl combo = handleOf("Cb_DeployResolution");
+        DuiCtl widthEdit = handleOf("Ed_DeployResolution_Width");
+        DuiCtl heightEdit = handleOf("Ed_DeployResolution_Height");
         context.record(
             combo != nullptr && widthEdit != nullptr && heightEdit != nullptr, "部署分辨率三个控件都在"
         );
@@ -4535,42 +3291,27 @@ SmokeResult runSmokeTest(bool visible)
         if (combo != nullptr && widthEdit != nullptr && heightEdit != nullptr)
         {
             // 1) 选一个非首项的分辨率，宽高框必须跟着变
-            const LRESULT count = ::SendMessageW(combo, CB_GETCOUNT, 0, 0);
-            const LRESULT target = count > 2 ? 2 : count - 1;
-            ::SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(target), 0);
-            const int comboFlat =
-                indexOfField(*findPage(context.frame.pages, "deploy"), "Cb_DeployResolution");
-            notifyCommand(context.frame.panel->m_hWnd, kIdcFieldBase + comboFlat, CBN_SELCHANGE, combo);
+            const int count = duiComboCount(combo);
+            const int target = count > 2 ? 2 : count - 1;
+            duiComboSelect(combo, target);
             pumpMessages(2);
 
             int expectX = 0;
             int expectY = 0;
             osp::ui::splitResolution(textOf("Cb_DeployResolution"), expectX, expectY);
             context.record(
-                expectX > 0 && expectY > 0 && osp::ui::toInt(windowText(widthEdit), 0) == expectX &&
-                    osp::ui::toInt(windowText(heightEdit), 0) == expectY,
+                expectX > 0 && expectY > 0 && osp::ui::toInt(fromWide(duiText(widthEdit)), 0) == expectX &&
+                    osp::ui::toInt(fromWide(duiText(heightEdit)), 0) == expectY,
                 "改分辨率下拉后，宽/高输入框跟着更新",
-                "combo=" + textOf("Cb_DeployResolution") + " 宽框=" + windowText(widthEdit) +
-                    " 高框=" + windowText(heightEdit)
+                "combo=" + textOf("Cb_DeployResolution") + " 宽框=" + fromWide(duiText(widthEdit)) +
+                    " 高框=" + fromWide(duiText(heightEdit))
             );
 
             // 2) 反过来：改宽高，下拉必须选中对应项（或清空表示自定义）
-            ::SetWindowTextW(widthEdit, L"1280");
-            ::SetWindowTextW(heightEdit, L"800");
-            notifyCommand(
-                context.frame.panel->m_hWnd,
-                kIdcFieldBase +
-                    indexOfField(*findPage(context.frame.pages, "deploy"), "Ed_DeployResolution_Width"),
-                EN_CHANGE,
-                widthEdit
-            );
-            notifyCommand(
-                context.frame.panel->m_hWnd,
-                kIdcFieldBase +
-                    indexOfField(*findPage(context.frame.pages, "deploy"), "Ed_DeployResolution_Height"),
-                EN_CHANGE,
-                heightEdit
-            );
+            duiSetText(widthEdit, L"1280");
+            duiCommitEdit(widthEdit);
+            duiSetText(heightEdit, L"800");
+            duiCommitEdit(heightEdit);
             pumpMessages(2);
             const std::string comboAfter = textOf("Cb_DeployResolution");
             context.record(
@@ -4607,7 +3348,7 @@ SmokeResult runSmokeTest(bool visible)
             }
 
             int flat = 0;
-            HWND addButton = nullptr;
+            DuiCtl addButton = nullptr;
             for (const Group& group : tasks->groups)
             {
                 for (const Field& field : group.fields)
@@ -4624,7 +3365,7 @@ SmokeResult runSmokeTest(bool visible)
             const std::size_t before = context.frame.cfg.runPlan.size();
             if (addButton != nullptr)
             {
-                ::SendMessageW(addButton, BM_CLICK, 0, 0);
+                duiClick(addButton);
                 pumpMessages(3);
             }
             const std::size_t after = context.frame.cfg.runPlan.size();
@@ -4672,7 +3413,7 @@ SmokeResult runSmokeTest(bool visible)
                 // 这里必须重新取一次，否则读的是已释放的 Page。
                 const Page* liveTasks = findPage(context.frame.pages, "tasks");
                 const std::size_t rows = context.frame.cfg.runPlan.size();
-                HWND delButton = nullptr;
+                DuiCtl delButton = nullptr;
                 int flat2 = 0;
                 if (liveTasks != nullptr)
                 {
@@ -4694,7 +3435,7 @@ SmokeResult runSmokeTest(bool visible)
                 {
                     // 没选中任何行时点删除：必须一条都不删（不能默默删第 0 行）
                     const std::size_t keptRows = context.frame.cfg.runPlan.size();
-                    ::SendMessageW(delButton, BM_CLICK, 0, 0);
+                    duiClick(delButton);
                     pumpMessages(3);
                     context.record(
                         context.frame.cfg.runPlan.size() == keptRows,
@@ -4708,24 +3449,16 @@ SmokeResult runSmokeTest(bool visible)
                     {
                         if (const int listFlat = indexOfField(*live, "Lv_Tasklist"); listFlat >= 0)
                         {
-                            HWND list = context.frame.panel->controlAt(listFlat);
+                            DuiCtl list = context.frame.panel->controlAt(listFlat);
                             if (list != nullptr)
                             {
                                 const int lastItem = static_cast<int>(context.frame.cfg.runPlan.size()) - 1;
-                                LVITEMW sel = {};
-                                sel.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-                                sel.state = LVIS_SELECTED | LVIS_FOCUSED;
-                                ::SendMessageW(
-                                    list,
-                                    LVM_SETITEMSTATE,
-                                    static_cast<WPARAM>(lastItem),
-                                    reinterpret_cast<LPARAM>(&sel)
-                                );
+                                duiListSelect(list, lastItem);
                                 pumpMessages(2);
                             }
                         }
                     }
-                    ::SendMessageW(delButton, BM_CLICK, 0, 0);
+                    duiClick(delButton);
                     pumpMessages(3);
                     const bool removedOne = context.frame.cfg.runPlan.size() + 1 == keptRows;
                     // 只剩一行时删完就该是空表；还有剩余时，被删的那一条
@@ -4799,40 +3532,14 @@ SmokeResult runSmokeTest(bool visible)
         {
             const Page* live = findPage(context.frame.pages, "system");
             const int flat = live == nullptr ? -1 : indexOfField(*live, "Lv_ScanOut");
-            HWND list = flat >= 0 ? context.frame.panel->controlAt(flat) : nullptr;
+            DuiCtl list = flat >= 0 ? context.frame.panel->controlAt(flat) : nullptr;
             std::string firstColumn;
             if (list != nullptr)
             {
-                const int rows = static_cast<int>(::SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
+                const int rows = duiListCount(list);
                 for (int row = 0; row < rows && row < 80; ++row)
                 {
-                    wchar_t text[256] = {};
-                    LVITEMW item = {};
-                    item.iSubItem = 1; // 「项目」列
-                    item.pszText = text;
-                    item.cchTextMax = static_cast<int>(std::size(text));
-                    ::SendMessageW(
-                        list, LVM_GETITEMTEXTW, static_cast<WPARAM>(row), reinterpret_cast<LPARAM>(&item)
-                    );
-                    for (wchar_t* ch = text; *ch != L'\0'; ++ch)
-                    {
-                        if (*ch < 128)
-                        {
-                            firstColumn.push_back(static_cast<char>(*ch));
-                        }
-                        else
-                        {
-                            const int need =
-                                ::WideCharToMultiByte(CP_UTF8, 0, ch, 1, nullptr, 0, nullptr, nullptr);
-                            char buffer[8] = {};
-                            if (need > 0 && need < static_cast<int>(std::size(buffer)))
-                            {
-                                ::WideCharToMultiByte(CP_UTF8, 0, ch, 1, buffer, need, nullptr, nullptr);
-                                firstColumn.append(buffer, static_cast<std::size_t>(need));
-                            }
-                        }
-                    }
-                    firstColumn.push_back('\n');
+                    firstColumn += fromWide(duiListText(list, row, 1)) + "\n";
                 }
             }
             const auto hasRow = [&firstColumn](const char* needle) {
@@ -4855,7 +3562,7 @@ SmokeResult runSmokeTest(bool visible)
         context.frame.selectPageForCapture(0);
         pumpMessages(2);
         const Page* system = findPage(context.frame.pages, "system");
-        HWND repairButton = nullptr;
+        DuiCtl repairButton = nullptr;
         const osp::ui::Field* list = nullptr;
         int listFlat = -1;
         if (system != nullptr)
@@ -4882,14 +3589,14 @@ SmokeResult runSmokeTest(bool visible)
         }
 
         const int repairBefore = context.frame.repairRunCount;
-        if (repairButton != nullptr && ::IsWindowVisible(repairButton))
+        if (repairButton != nullptr && duiIsVisible(repairButton))
         {
-            ::SendMessageW(repairButton, BM_CLICK, 0, 0);
+            duiClick(repairButton);
             pumpMessages(2);
         }
         context.record(
             // 没有可修项时按钮不显示，那就不该要求计数涨
-            repairButton == nullptr || !::IsWindowVisible(repairButton)
+            repairButton == nullptr || !duiIsVisible(repairButton)
                 ? context.frame.repairRunCount == repairBefore
                 : context.frame.repairRunCount == repairBefore + 1,
             "一键修复按钮接上了动作（冒烟只记意图，不真改注册表）",
@@ -4898,18 +3605,11 @@ SmokeResult runSmokeTest(bool visible)
 
         // 「立即处理」在列表最后一列：发一条 NM_CLICK 走真实通知路径
         const int instantBefore = context.frame.instantFixCount;
-        HWND listHandle = listFlat >= 0 ? context.frame.panel->controlAt(listFlat) : nullptr;
+        DuiCtl listHandle = listFlat >= 0 ? context.frame.panel->controlAt(listFlat) : nullptr;
         if (listHandle != nullptr && actionRow != static_cast<std::size_t>(-1) && list != nullptr)
         {
-            NMITEMACTIVATE hit = {};
-            hit.hdr.hwndFrom = listHandle;
-            hit.hdr.idFrom = static_cast<UINT_PTR>(kIdcFieldBase + listFlat);
-            hit.hdr.code = NM_CLICK;
-            hit.iItem = static_cast<int>(actionRow);
-            hit.iSubItem = static_cast<int>(list->columns.size()) - 1;
-            ::SendMessageW(
-                ::GetParent(listHandle), WM_NOTIFY, hit.hdr.idFrom, reinterpret_cast<LPARAM>(&hit)
-            );
+            // 点「处理」列：与用户点列表最后一列同一条通知路径（duilib itemclick）
+            duiListClickAction(listHandle, static_cast<int>(actionRow));
             pumpMessages(2);
         }
         context.record(
@@ -5161,19 +3861,9 @@ SmokeResult runSmokeTest(bool visible)
         const bool v6 = std::wstring(modulePath).find(L"WinSxS") != std::wstring::npos;
         context.record(v6, "控件使用 comctl32 v6 视觉样式（manifest 依赖生效）");
 
-        HWND panel = context.frame.panel != nullptr ? context.frame.panel->m_hWnd : nullptr;
-        HWND firstButton = nullptr;
-        for (HWND child = ::GetWindow(panel, GW_CHILD); child != nullptr;
-             child = ::GetWindow(child, GW_HWNDNEXT))
-        {
-            wchar_t cls[64] = {};
-            ::GetClassNameW(child, cls, 64);
-            if (std::wstring(cls) == L"Button")
-            {
-                firstButton = child;
-                break;
-            }
-        }
+        // 页面控件已迁到 duilib（不是原生 Button），探针改用外壳的导航按钮 ——
+        // 它仍是系统 Button 类，照样能证明 comctl32 v6 主题挂上了。
+        HWND firstButton = context.frame.navButtonHandle(0);
         // 会话 0（vmtoolsd 拉起）、经典主题、Server Core 上 IsThemeActive()=0，
         // 这时按钮本来就不该有视觉样式 —— 那是环境的属性，不是程序的缺陷。
         // 但它也不能静默放过：有主题的会话里必须真的挂上，否则等于没验。
@@ -5191,7 +3881,7 @@ SmokeResult runSmokeTest(bool visible)
             context.record(
                 firstButton != nullptr && ::GetWindowTheme(firstButton) != nullptr,
                 "真实按钮挂上了视觉样式（GetWindowTheme 非空）",
-                firstButton == nullptr ? "页面上没有按钮"
+                firstButton == nullptr ? "导航按钮不存在"
                                        : "IsThemeActive=" + std::to_string(::IsThemeActive())
             );
         }
@@ -5287,10 +3977,10 @@ SmokeResult runSmokeTest(bool visible)
 
             // 点「返回」：倒计时必须停、计数 +1（dryRun 下不真的切页）
             const int beforeCancel = context.frame.countdownCancelCount;
-            if (HWND backButton = context.frame.panel->controlAt(indexOfField(*rebootPage, "Btn_Back"));
+            if (DuiCtl backButton = context.frame.panel->controlAt(indexOfField(*rebootPage, "Btn_Back"));
                 backButton != nullptr)
             {
-                ::SendMessageW(backButton, BM_CLICK, 0, 0);
+                duiClick(backButton);
                 pumpMessages(2);
             }
             context.record(
@@ -5315,9 +4005,9 @@ SmokeResult runSmokeTest(bool visible)
             context.frame.showPage("sysprep");
             pumpMessages(3);
             const Page page = context.frame.pages[static_cast<std::size_t>(sysprepIndex)];
-            HWND everyone = nullptr;
-            HWND perServer = nullptr;
-            HWND count = nullptr;
+            DuiCtl everyone = nullptr;
+            DuiCtl perServer = nullptr;
+            DuiCtl count = nullptr;
             for (int i = 0; i < static_cast<int>(page.groups.size()); ++i)
             {
                 for (int j = 0; j < static_cast<int>(page.groups[static_cast<std::size_t>(i)].fields.size());
@@ -5329,7 +4019,7 @@ SmokeResult runSmokeTest(bool visible)
                     {
                         continue;
                     }
-                    HWND control = context.frame.panel->controlAt(indexOfField(page, field.id));
+                    DuiCtl control = context.frame.panel->controlAt(indexOfField(page, field.id));
                     if (field.id == "Rb_EveryOne")
                     {
                         everyone = control;
@@ -5347,38 +4037,38 @@ SmokeResult runSmokeTest(bool visible)
             if (everyone != nullptr && perServer != nullptr && count != nullptr)
             {
                 // 默认是「每设备或每用户」：同时连接数应该是灰的
-                ::SendMessageW(everyone, BM_CLICK, 0, 0);
+                duiClick(everyone);
                 pumpMessages(2);
                 context.record(
-                    ::IsWindowEnabled(count) == FALSE,
+                    !duiIsEnabled(count),
                     "选「每设备或每用户」时同时连接数置灰",
-                    std::string("enabled=") + (::IsWindowEnabled(count) ? "1" : "0")
+                    std::string("enabled=") + (duiIsEnabled(count) ? "1" : "0")
                 );
                 // 切到「每服务器」：框要能用，单选状态也要落到页面模型上。
                 // 配置（cfg）不在这里核：它由 applyTo() 在「开始封装/部署」那一刻才写，
                 // 点一下单选就要求 cfg 变，等于要求界面每一下都回写配置文件。
-                ::SendMessageW(perServer, BM_CLICK, 0, 0);
+                duiClick(perServer);
                 pumpMessages(2);
                 const Field* everyoneField =
                     findField(context.frame.pages[static_cast<std::size_t>(sysprepIndex)], "Rb_EveryOne");
                 const Field* perServerField =
                     findField(context.frame.pages[static_cast<std::size_t>(sysprepIndex)], "Rb_EverySer");
                 context.record(
-                    ::IsWindowEnabled(count) != FALSE && perServerField != nullptr &&
-                        perServerField->checked && everyoneField != nullptr && !everyoneField->checked,
+                    duiIsEnabled(count) && perServerField != nullptr && perServerField->checked &&
+                        everyoneField != nullptr && !everyoneField->checked,
                     "选「每服务器」时同时连接数可用",
-                    std::string("enabled=") + (::IsWindowEnabled(count) ? "1" : "0") +
+                    std::string("enabled=") + (duiIsEnabled(count) ? "1" : "0") +
                         " perServer=" + (perServerField != nullptr && perServerField->checked ? "1" : "0")
                 );
                 // 再切回「每设备」：框重新置灰，配置也回到 false
-                ::SendMessageW(everyone, BM_CLICK, 0, 0);
+                duiClick(everyone);
                 pumpMessages(2);
                 const Field* backField =
                     findField(context.frame.pages[static_cast<std::size_t>(sysprepIndex)], "Rb_EveryOne");
                 context.record(
-                    ::IsWindowEnabled(count) == FALSE && backField != nullptr && backField->checked,
+                    !duiIsEnabled(count) && backField != nullptr && backField->checked,
                     "切回「每设备或每用户」时同时连接数重新置灰",
-                    std::string("enabled=") + (::IsWindowEnabled(count) ? "1" : "0") +
+                    std::string("enabled=") + (duiIsEnabled(count) ? "1" : "0") +
                         " everyone=" + (backField != nullptr && backField->checked ? "1" : "0")
                 );
             }

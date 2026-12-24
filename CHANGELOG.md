@@ -12,11 +12,14 @@
   上游源码以 GBK 原样入库（`third_party/duilib/`，`-text -eol` 逐字节保留 + MANIFEST sha256），
   `third_party/duilib/CMakeLists.txt` 单独用 `/source-charset:.936` + C++14 编译（顶层
   `/W4 /WX /utf-8` 不适用）。
-  - **首个迁移页原型 = 「系统封装」**（`host/ui/dui_sysprep.cpp`）：`--ui-dui-shot <bmp>`
-    离屏渲染、`--ui-dui` 交互窗口。整页用 CMarkup XML + 自定义 `Sc*` 控件（DoPaint 复用
-    `skin.cpp` 的画法，坐标取 DFM），`--ui-dui-shot` 实测与现原生控件版差异 1.3%、与 SC
-    实拍差异 7.84%（原生版 8.41%）。其余 6 页与 TMFFUN/TTLMF/TSBOX 三个对话框仍是原生控件，
-    交互（点选写回 config）尚未接
+  - **七个页面（含运行 / 完成）全部迁到 duilib**：`host/ui/dui_page.cpp` 是唯一的页面
+    渲染路径 —— 按 `Page` 模型（DFM 坐标）生成 XML + `Sc*` 自绘控件（DoPaint 复用
+    `skin.cpp` 的画法），编辑/复选/单选/下拉/列表/按钮的点选经 `DuiPageEvents` 写回模型
+    再走原来的动作与联动；`PagePanel` 只剩「当前页 + 模型绑定」的壳，原生控件那一套
+    （CStatic/CEdit/CComboBox/CListView/CProgressBarCtrl 的创建、OnCtlColor、OnDrawItem）
+    整块删掉。`--ui-shot` 七张图与迁移前逐页比：差异 0.13%–2.67%（列表表头/字体渲染口径），
+    像素验收 37 项与冒烟 403 项全绿。外壳（5 个导航按钮 / 页脚 / 顶栏）与
+    TMFFUN/TTLMF/TSBOX/提示框仍是原生控件（不是页面，未在本轮范围）
 - **SC 配置导入（设置段 + `.sc` 归档）**：`ospt --import-sc <Scset.ini|Scdata.sc> [--out cfg.json]`
   - 新增 `core/scimport`：按 12 月重构源码（`D:\dev\scpt\reconstructed`）的键表把
     `[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` /

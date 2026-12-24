@@ -28,7 +28,7 @@
 | 项目 | 决策 | 依据 |
 |---|---|---|
 | 语言 | **C++20** | WinPE 里 .NET 是可选组件、WPF 明确不支持 |
-| UI | **duilib（MIT，静态编入）自绘换肤**（原「Win32 + WTL 10 + 原生标准控件」已由用户 2026-12-24 拍板迁移） | 用户 2026-12-24 决策：原生控件观感与 SC 差一截，改走开源皮肤库；候选里只有 duilib 同时满足 MIT、Win7 SP1/x86、/MT 静态（见 third_party/LICENSES.md）。当前只有「系统封装」页原型（`host/ui/dui_sysprep.cpp`，`--ui-dui-shot`/`--ui-dui`），其余页与对话框仍为原生控件，逐页迁移 |
+| UI | **duilib（MIT，静态编入）自绘换肤**（原「Win32 + WTL 10 + 原生标准控件」已由用户 2026-12-24 拍板迁移） | 用户 2026-12-24 决策：原生控件观感与 SC 差一截，改走开源皮肤库；候选里只有 duilib 同时满足 MIT、Win7 SP1/x86、/MT 静态（见 third_party/LICENSES.md）。主界面七页（含运行/完成）已全部走 duilib（`host/ui/dui_page.cpp`）；外壳（导航按钮/页脚/顶栏）与 TMFFUN/TTLMF/TSBOX/提示框等对话框仍为原生控件 |
 | 构建 | **CMake 3.25+ / MSVC 2022** | |
 | 运行库 | **静态 /MT** | PE 里不能依赖 VC 运行库。**且这是硬要求**：v14 Redistributable 已明确只支持 Win10/11，Win7 上装不了 |
 | 最低目标系统 | **Windows 7 SP1**（x64 + x86），M5 起即要求 | 用户 2026-10-25 决策：不推到 M8。MSVC 官方支持 targeting Win7 SP1；但须 `_WIN32_WINNT=0x0601` 且不得静态导入 Win8+ API |
