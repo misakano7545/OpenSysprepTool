@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 
 #include <nlohmann/json.hpp>
 
@@ -19,6 +20,10 @@ namespace {
 // 超时被 TerminateProcess 终止时写回的退出码。
 // waitResult == "timeout-killed" 才是权威信号，这个码只是给日志一个可读值。
 constexpr DWORD kTimeoutKillExitCode = 1;
+
+// 手改或旧版本 runplan.json 里 waitMode=timeout 但 timeoutMs 缺失/为 0
+// 时不能直接拿去 WaitForSingleObject（会立刻超时并可能杀掉刚起头的进程）。
+constexpr int kDefaultWaitTimeoutMs = 10 * 60 * 1000;
 
 std::string toUtf8(const std::filesystem::path& path)
 {
@@ -200,7 +205,8 @@ TaskOutcome runTask(const Phase& phase, const Task& task)
         else
         {
             const DWORD error = GetLastError();
-            outcome.waitResult = "launch-failed";
+            // 进程已经起来了，这是等待失败而不是启动失败，别把两者混成同一种标签。
+            outcome.waitResult = "wait-failed";
             outcome.ok = false;
             outcome.message = "WaitForSingleObject 失败，GetLastError=" + std::to_string(error);
         }
@@ -401,8 +407,38 @@ Plan load(const std::string& utf8Directory)
                 task.creationFlags = entry.value("creationFlags", 0u);
                 task.creationFlagsName = entry.value("creationFlagsName", std::string{});
                 task.waitMode = entry.value("waitMode", std::string{});
-                task.timeoutMs = entry.value("timeoutMs", 0);
+                task.timeoutMs = 0;
+                if (entry.contains("timeoutMs") && entry["timeoutMs"].is_number_integer())
+                {
+                    if (entry["timeoutMs"].is_number_unsigned())
+                    {
+                        const std::uint64_t raw = entry["timeoutMs"].get<std::uint64_t>();
+                        if (raw > 0 && raw <= static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+                        {
+                            task.timeoutMs = static_cast<int>(raw);
+                        }
+                    }
+                    else
+                    {
+                        const std::int64_t raw = entry["timeoutMs"].get<std::int64_t>();
+                        if (raw > 0 && raw <= std::numeric_limits<int>::max())
+                        {
+                            task.timeoutMs = static_cast<int>(raw);
+                        }
+                    }
+                }
                 task.timeoutAction = entry.value("timeoutAction", std::string{});
+                if (task.waitMode == "timeout")
+                {
+                    if (task.timeoutMs <= 0)
+                    {
+                        task.timeoutMs = kDefaultWaitTimeoutMs;
+                    }
+                    if (task.timeoutAction != "kill" && task.timeoutAction != "continue")
+                    {
+                        task.timeoutAction = "continue";
+                    }
+                }
                 phase.tasks.push_back(std::move(task));
             }
         }
