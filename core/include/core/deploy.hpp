@@ -170,6 +170,7 @@ struct TaskOutcome
     // timeout-killed  超时且 timeoutAction=kill，进程被终止
     // timeout-continued 超时且 timeoutAction=continue，进程留着继续跑
     // launch-failed   CreateProcess 失败
+    // wait-failed     进程已启动，但 WaitForSingleObject 本身失败
     std::string waitResult;
     std::uint64_t elapsedMs = 0;
     bool ok = false;
