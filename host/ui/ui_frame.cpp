@@ -3245,6 +3245,163 @@ SmokeResult runSmokeTest(bool visible)
         }
     }
 
+    // ---------------------------------------------------------------- 真实输入路径
+    // 上面的 drivePage 走的是 dui* 门面（直接调 Activate/SelectItem 一类接口）。这一段
+    // 改走真实输入路径：鼠标按下/抬起打在页面窗口客户区的坐标上，由 duilib 自己做
+    // 命中测试与派发；下拉弹层（ComboWnd 顶层窗口）、编辑框（EditWnd 原生子窗口）都是
+    // duilib 自己建的 —— 验的就是「第一次用下拉/输入框会不会出问题」那条风险。
+    if (panelHandle != nullptr && context.frame.pages.size() > 2)
+    {
+        context.frame.selectPageIndex(2); // 计划任务页：下拉、编辑框都有
+        pumpMessages(3);
+        // 先把挂起的首次 WM_PAINT 吃掉：duilib 的 AttachDialog 会把 m_bFocusNeeded 置位，
+        // 第一次绘制时 SetNextTabControl 会把系统焦点抢回页面窗口（真实使用里用户点
+        // 下拉之前这一帧早已画完；同步发消息的冒烟测试得手动补这一帧）。
+        ::InvalidateRect(panelHandle, nullptr, TRUE);
+        ::UpdateWindow(panelHandle);
+        pumpMessages(2);
+        const Page snapshot = context.frame.pages[2];
+        const auto controlOf = [&context, &snapshot](const char* id) -> DuiCtl {
+            const int flat = indexOfField(snapshot, id);
+            return flat < 0 ? nullptr : context.frame.panel->controlAt(flat);
+        };
+        const auto centerOf = [](DuiCtl ctl) -> POINT {
+            const RECT r = duiRect(ctl);
+            return POINT{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        };
+
+        // (1) 真实鼠标点下拉框：弹层窗口（class ComboWnd）必须出来；再点弹层第 2 项，
+        //     选中项要写回模型（字段文本 + comboIndex），点完弹层自己关掉。
+        if (DuiCtl combo = controlOf("Cb_Tasktype"))
+        {
+            const POINT pt = centerOf(combo);
+            const LPARAM lp = MAKELPARAM(pt.x, pt.y);
+            ::SendMessageW(panelHandle, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+            ::SendMessageW(panelHandle, WM_LBUTTONUP, 0, lp);
+            pumpMessages(2);
+            const HWND popup = ::FindWindowW(L"ComboWnd", nullptr);
+            context.record(
+                popup != nullptr,
+                "真实鼠标点击下拉框 → 弹出 ComboWnd 顶层弹层",
+                popup == nullptr ? "没找到 class=ComboWnd 的窗口"
+                                 : "popup=0x" + std::to_string(reinterpret_cast<uintptr_t>(popup))
+            );
+            if (popup != nullptr)
+            {
+                // 弹层项高 22（XML 里 dropboxsize=0,220，ScCombo 项高 22，inset 1）
+                const LPARAM itemPt = MAKELPARAM(8, 1 + 22 + 11);
+                ::SendMessageW(popup, WM_LBUTTONDOWN, MK_LBUTTON, itemPt);
+                ::SendMessageW(popup, WM_LBUTTONUP, 0, itemPt);
+                pumpMessages(3);
+                const Page* live = findPage(context.frame.pages, "tasks");
+                const Field* updated = live == nullptr ? nullptr : findField(*live, "Cb_Tasktype");
+                context.record(
+                    updated != nullptr && updated->comboIndex == 1 && updated->value == updated->options[1],
+                    "点弹层第 2 项 → 选中项回写模型（comboIndex=1）",
+                    updated == nullptr
+                        ? "字段丢失"
+                        : "comboIndex=" + std::to_string(updated->comboIndex) + " value=" + updated->value
+                );
+                pumpMessages(3);
+                ::Sleep(50);
+                pumpMessages(3);
+                context.record(::FindWindowW(L"ComboWnd", nullptr) == nullptr, "选中后下拉弹层自动关闭");
+            }
+        }
+
+        // (2) 真实鼠标点编辑框 → duilib 建出原生 EditWnd 子窗口，键盘 WM_CHAR 输入
+        //     （中英文各一）要回写模型；焦点在编辑框上、光标在末尾。
+        if (DuiCtl edit = controlOf("Ed_RunPath"))
+        {
+            const POINT pt = centerOf(edit);
+            ::SendMessageW(panelHandle, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
+            ::SendMessageW(panelHandle, WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+            pumpMessages(3);
+            HWND editWnd = nullptr;
+            for (HWND child = ::GetWindow(panelHandle, GW_CHILD); child != nullptr;
+                 child = ::GetWindow(child, GW_HWNDNEXT))
+            {
+                wchar_t cls[64] = {};
+                ::GetClassNameW(child, cls, static_cast<int>(std::size(cls)));
+                if (std::wstring(cls) == L"EditWnd")
+                {
+                    editWnd = child;
+                    break;
+                }
+            }
+            context.record(
+                editWnd != nullptr,
+                "真实鼠标点编辑框 → duilib 建出原生 EditWnd 子窗口",
+                editWnd == nullptr ? "页面窗口下没有 EditWnd 子窗口" : "hwnd 有效"
+            );
+            if (editWnd != nullptr)
+            {
+                const std::wstring typed = L"A中";
+                ::SendMessageW(editWnd, EM_SETSEL, 0, -1);
+                ::SendMessageW(editWnd, WM_CLEAR, 0, 0);
+                for (const wchar_t ch : typed)
+                {
+                    ::SendMessageW(editWnd, WM_CHAR, ch, 1);
+                }
+                pumpMessages(3);
+                const Page* live = findPage(context.frame.pages, "tasks");
+                const Field* updated = live == nullptr ? nullptr : findField(*live, "Ed_RunPath");
+                const std::string expected = fromWide(typed);
+                context.record(
+                    updated != nullptr && updated->value == expected && duiText(edit) == typed,
+                    "键盘 WM_CHAR 输入（含中文）写进编辑框并回写模型",
+                    updated == nullptr ? "字段丢失"
+                                       : "模型=" + updated->value + " 控件=" + fromWide(duiText(edit))
+                );
+                DWORD selStart = 0;
+                DWORD selEnd = 0;
+                ::SendMessageW(
+                    editWnd, EM_GETSEL, reinterpret_cast<WPARAM>(&selStart), reinterpret_cast<LPARAM>(&selEnd)
+                );
+                context.record(
+                    ::GetFocus() == editWnd && selStart == typed.size() && selEnd == typed.size(),
+                    "编辑框拿到键盘焦点、光标在输入末尾",
+                    "focus=" + std::string(::GetFocus() == editWnd ? "edit" : "other") +
+                        " sel=" + std::to_string(selStart) + "," + std::to_string(selEnd)
+                );
+                // 让编辑框失焦收掉原生子窗口（否则切页重建后还挂着一个孤儿 EditWnd）
+                ::SetFocus(panelHandle);
+                pumpMessages(2);
+            }
+        }
+
+        // (3) 悬停提示：真光标移到有 note 的字段中心（TTF_SUBCLASS 的 tooltip 认的是
+        //     真光标位置），等系统 hover 延迟过后 tooltip 窗口必须可见。
+        if (DuiCtl hover = controlOf("Cb_Tasktype"))
+        {
+            const POINT pt = centerOf(hover);
+            POINT screen = {pt.x, pt.y};
+            ::ClientToScreen(panelHandle, &screen);
+            ::SetCursorPos(screen.x, screen.y);
+            ::SendMessageW(panelHandle, WM_MOUSEMOVE, 0, MAKELPARAM(pt.x, pt.y));
+            const HWND tip = context.frame.panel->tooltip;
+            bool tipVisible = false;
+            for (int i = 0; i < 30 && tip != nullptr; ++i)
+            {
+                pumpMessages(2);
+                ::Sleep(50);
+                if (::IsWindowVisible(tip) != FALSE)
+                {
+                    tipVisible = true;
+                    break;
+                }
+            }
+            context.record(
+                tipVisible,
+                "鼠标悬停在字段上 → tooltip 窗口弹出",
+                "tooltip=0x" + std::to_string(reinterpret_cast<uintptr_t>(tip))
+            );
+            // 移走光标，避免后续检查受浮动提示影响
+            ::SetCursorPos(screen.x, screen.y + 300);
+            pumpMessages(2);
+        }
+    }
+
     // 部署过程页：分辨率是「下拉 + 宽 + 高」三控件表达同一件事，必须联动。
     // 这条防的正是用户会踩的那个坑 —— 改了下拉，宽高框不动，
     // 用户以为改了、存下去的却是旧值。

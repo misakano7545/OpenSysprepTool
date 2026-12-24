@@ -381,6 +381,14 @@ def main(argv: list[str]) -> int:
             # SC 进页面时不显示它（Pan_Scan 里只有图标 + 两行说明 + 按钮），
             # 点过「封装体检」才铺内容 —— 冒烟按模型跳过隐藏控件，所以只剩 1 条。
             ("列表行数与模型一致: ", 1),
+            # 真实输入路径（不走 dui 门面）：真鼠标消息弹出下拉弹层并点选、点编辑框
+            # 建出原生 EditWnd 后 WM_CHAR 输入并回写模型、光标在末尾、真光标悬停弹 tooltip
+            ("真实鼠标点击下拉框 → 弹出 ComboWnd 顶层弹层", 1),
+            ("点弹层第 2 项 → 选中项回写模型", 1),
+            ("真实鼠标点编辑框 → duilib 建出原生 EditWnd 子窗口", 1),
+            ("键盘 WM_CHAR 输入（含中文）写进编辑框并回写模型", 1),
+            ("编辑框拿到键盘焦点、光标在输入末尾", 1),
+            ("鼠标悬停在字段上 → tooltip 窗口弹出", 1),
         ]:
             count = lines.count(marker)
             check(f"控件响应证据「{marker.strip()}」>= {expected_min} 条", count >= expected_min, str(count))
