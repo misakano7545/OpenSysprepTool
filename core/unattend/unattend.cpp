@@ -374,6 +374,78 @@ bool resolveComputerName(const osp::config::SystemInfo& info, std::string& out, 
     return validateComputerName(out, error);
 }
 
+// 首次登录向导用 `rasphone.exe -a "<名称>"`：命令经 cmd 执行，双引号会提前
+// 结束参数、%VAR% 会展开、& | < > ^ ( ) 会拆出第二条命令，控制符会拆行。
+// 白名单只放字母、数字、空格、下划线、连字符和 CJK 统一表意文字（中文名常用），
+// 其余字符直接拒绝并报错，不生成一条可被改写的命令。
+bool isSafeConnectionName(const std::string& name, std::string& error)
+{
+    for (std::size_t i = 0; i < name.size();)
+    {
+        const unsigned char ch = static_cast<unsigned char>(name[i]);
+        if (ch < 0x80)
+        {
+            const bool asciiAllowed = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+                (ch >= '0' && ch <= '9') || ch == ' ' || ch == '_' || ch == '-';
+            if (!asciiAllowed)
+            {
+                error = "宽带连接名称含不允许的字符（位置 " + std::to_string(i) +
+                    "）：只允许中文、英文字母、数字、空格、下划线和连字符";
+                return false;
+            }
+            ++i;
+            continue;
+        }
+
+        // 解析 UTF-8 多字节码点，只接受 U+4E00–U+9FFF（CJK 统一表意文字）。
+        std::size_t extra = 0;
+        std::uint32_t codePoint = 0;
+        if ((ch & 0xE0) == 0xC0)
+        {
+            extra = 1;
+            codePoint = ch & 0x1F;
+            if (codePoint < 2)
+            {
+                extra = 0; // 过长编码拒绝
+            }
+        }
+        else if ((ch & 0xF0) == 0xE0)
+        {
+            extra = 2;
+            codePoint = ch & 0x0F;
+        }
+        else if ((ch & 0xF8) == 0xF0)
+        {
+            extra = 3;
+            codePoint = ch & 0x07;
+        }
+        if (extra == 0 || i + extra >= name.size())
+        {
+            error = "宽带连接名称含不允许的非 ASCII 字符（位置 " + std::to_string(i) +
+                "）：只允许中文、英文字母、数字、空格、下划线和连字符";
+            return false;
+        }
+        for (std::size_t j = 1; j <= extra; ++j)
+        {
+            const unsigned char next = static_cast<unsigned char>(name[i + j]);
+            if ((next & 0xC0) != 0x80)
+            {
+                error = "宽带连接名称不是合法的 UTF-8（位置 " + std::to_string(i + j) + "）";
+                return false;
+            }
+            codePoint = (codePoint << 6) | (next & 0x3F);
+        }
+        if (codePoint < 0x4E00 || codePoint > 0x9FFF)
+        {
+            error = "宽带连接名称含不允许的非 ASCII 字符（位置 " + std::to_string(i) +
+                "）：只允许中文、英文字母、数字、空格、下划线和连字符";
+            return false;
+        }
+        i += extra + 1;
+    }
+    return true;
+}
+
 GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& targetOs)
 {
     GenResult result;
@@ -386,6 +458,18 @@ GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& target
     if (!resolveComputerName(cfg.systemInfo, computerName, result.error))
     {
         return result;
+    }
+
+    const bool showConnectionWizard = cfg.firstLogon.createConnection &&
+        (cfg.firstLogon.connectionMode.empty() || cfg.firstLogon.connectionMode == "show");
+    if (showConnectionWizard)
+    {
+        const std::string name =
+            cfg.firstLogon.connectionName.empty() ? std::string("宽带连接") : cfg.firstLogon.connectionName;
+        if (!isSafeConnectionName(name, result.error))
+        {
+            return result;
+        }
     }
 
     pugi::xml_document doc;
@@ -621,8 +705,7 @@ GenResult generate(const osp::config::Config& cfg, const win7::OsVersion& target
         // 宽带连接（SC 的 Rb_Show_nc「倒计时创建[有界面]」）：首次进桌面时弹创建向导。
         // rasphone -a 就是「添加新连接」向导本身，用户点几下就建好——这就是 SC
         // 那个「询问是否创建」的行为，不需要我们自己画一个倒计时的窗口。
-        if (cfg.firstLogon.createConnection &&
-            (cfg.firstLogon.connectionMode.empty() || cfg.firstLogon.connectionMode == "show"))
+        if (showConnectionWizard)
         {
             const std::string name = cfg.firstLogon.connectionName.empty() ? std::string("宽带连接")
                                                                            : cfg.firstLogon.connectionName;
