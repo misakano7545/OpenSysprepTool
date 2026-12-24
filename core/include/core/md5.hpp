@@ -20,4 +20,8 @@ std::string md5Hex(const void* data, std::size_t size);
 // 算文件内容的 MD5。utf8Path 按 UTF-8 解释；读不到返回空串并把 error 填上。
 std::string md5File(const std::string& utf8Path, std::string& error);
 
+// 规范化用户/旧配置里写的 MD5：去掉空白并转小写，必须是 32 位十六进制。
+// 无法识别时返回空串（调用方据此报错）；兼容以前手写大写或带空格的值。
+std::string normalizeMd5Hex(const std::string& text);
+
 } // namespace osp::crypto

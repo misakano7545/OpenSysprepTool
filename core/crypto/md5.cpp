@@ -198,4 +198,39 @@ std::string md5File(const std::string& utf8Path, std::string& error)
     return std::string(text, 32);
 }
 
+std::string normalizeMd5Hex(const std::string& text)
+{
+    std::string normalized;
+    normalized.reserve(32);
+    for (char ch : text)
+    {
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+        {
+            continue;
+        }
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (byte >= '0' && byte <= '9')
+        {
+            normalized.push_back(static_cast<char>(byte));
+        }
+        else if (byte >= 'a' && byte <= 'f')
+        {
+            normalized.push_back(static_cast<char>(byte));
+        }
+        else if (byte >= 'A' && byte <= 'F')
+        {
+            normalized.push_back(static_cast<char>(byte - 'A' + 'a'));
+        }
+        else
+        {
+            return std::string();
+        }
+    }
+    if (normalized.size() != 32)
+    {
+        return std::string();
+    }
+    return normalized;
+}
+
 } // namespace osp::crypto
