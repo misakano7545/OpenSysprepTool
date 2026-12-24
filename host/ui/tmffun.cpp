@@ -17,7 +17,10 @@
 #include "core/hotfix.hpp"
 #include "core/md5.hpp"
 #include "core/oem.hpp"
+#include "core/win7.hpp"
+#include "dui_page.hpp"
 #include "popups.hpp"
+#include "skin.hpp"
 
 namespace osp::ui {
 namespace {
@@ -57,12 +60,13 @@ struct TabSpec
 
 #include "tmffun_table.inc"
 
-constexpr int kIdcTabs = 4300;
-constexpr int kIdcFirstControl = 4400;
 constexpr int kIdcTamperDelete = 4390;
 constexpr int kIdcTamperDeleteAll = 4391;
 
 // 页签条与内容区的相对位置：DFM 里 Mfpage 占满窗体上部，页签内容自己带坐标。
+// 分组框标题带高度：组内控件的 DFM Top 相对分组框客户区（标题带以下），
+// 与主窗体页面同一个值（SC 的 TMlSkinGroupBox 实测 15）
+constexpr int kGroupCaptionBand = 15;
 constexpr int kTabStripX = 6;
 constexpr int kTabStripY = 6;
 constexpr int kTabStripW = kTmffunClientWidth - 12;
@@ -920,8 +924,8 @@ writeBinding(const std::string& path, const std::string& text, bool flag, bool h
 
 struct TabPageState
 {
-    std::vector<HWND> controls;
-    HWND status = nullptr;
+    std::vector<DuiCtl> controls;
+    DuiCtl status = nullptr;
     bool dirty = false;
     // 只在第一次显示时从配置装载。切页签不再重读，否则正在编辑但没点保存的内容
     // 会被静默丢掉（切一下页签就白打了）。
@@ -931,7 +935,8 @@ struct TabPageState
 struct DialogState
 {
     config::Config* cfg = nullptr;
-    HWND tabs = nullptr;
+    DuiXmlHost* host = nullptr;
+    HWND window = nullptr;
     std::vector<TabPageState> pages;
     int current = -1;
     bool saved = false;
@@ -956,139 +961,225 @@ const ControlSpec* specAt(int tab, int index)
     return &spec->controls[index];
 }
 
-// 哪些控件吃 Tab。创建时据此给 WS_TABSTOP，切换页签时据此把它摘掉 ——
-// 摘不掉的话 Tab 会跳到隐藏页的不存在控件上，焦点直接消失。
-bool isTabbable(const std::string& kind)
+// 控件名：页签头 t<页签序号>；页内控件 c<页签>_<页内序号>。
+// 页内控件按索引起名而不按 id —— 不同页签的 id 会重名，按索引天然唯一，
+// 回调里再拆回页签 / 序号查 ControlSpec。
+std::string tabName(int tab)
 {
-    // memo 是只读展示，不进回写路径：它的内容由几个字段算出来，不是用户直接编辑的。
-    return kind == "edit" || kind == "number" || kind == "check" || kind == "radio" || kind == "combo" ||
-        kind == "button" || kind == "list";
+    return "t" + std::to_string(tab);
 }
 
-HWND createControl(HWND parent, int baseX, int baseY, const ControlSpec& spec, const ControlSpec* groupSpec)
+std::string controlName(int tab, int index)
 {
-    // 控件统一挂在**对话框**上（而不是页签内的中间容器）：按钮/勾选框/单选的
-    // WM_COMMAND 只会发给父窗口，挂在 STATIC 容器上的话消息到那就被丢掉了 ——
-    // 表现是「按钮看得见但点了没反应」。所以这里把页签内容区的偏移直接加进坐标。
-    // 组框里的控件：DFM 的坐标相对组框，组框本身相对页签 —— 两级都要加上
-    const int x = baseX + (groupSpec == nullptr ? 0 : groupSpec->x) + spec.x;
-    const int y = baseY + (groupSpec == nullptr ? 0 : groupSpec->y) + spec.y;
-    const std::wstring text = wide(spec.text);
-    const std::string kind = spec.kind;
+    return "c" + std::to_string(tab) + "_" + std::to_string(index);
+}
 
-    DWORD style = WS_CHILD | WS_VISIBLE;
-    const wchar_t* cls = L"STATIC";
+bool parseControlName(const std::string& name, int& tab, int& index)
+{
+    if (name.size() < 4 || name[0] != 'c' || name[1] < '0' || name[1] > '9')
+    {
+        return false;
+    }
+    const std::size_t sep = name.find('_', 1);
+    if (sep == std::string::npos)
+    {
+        return false;
+    }
+    tab = std::atoi(name.substr(1, sep - 1).c_str());
+    index = std::atoi(name.substr(sep + 1).c_str());
+    return tab >= 0 && tab < kTabCount && index >= 0;
+}
 
-    if (kind == "label")
+// ---------------------------------------------------------------- 页签条布局
+//
+// 原来是系统的 WC_TABCONTROLW，靠 TCM_ADJUSTRECT 算内容区。迁 duilib 后页签头是
+// 一排 ScTab 自绘控件，这里自己排：从左到右，放不下就换行；内容区在页签行下方。
+struct TabStripLayout
+{
+    std::vector<RECT> headers;
+    int rows = 0;
+    int contentX = kTabStripX;
+    int contentY = kTabStripY;
+    int contentW = 0;
+    int contentH = 0;
+};
+
+TabStripLayout layoutTabStrip()
+{
+    constexpr int kRowHeight = 22;
+    constexpr int kMinTabWidth = 44;
+    constexpr int kPadX = 20;
+    const int right = kTmffunClientWidth - kTabStripX;
+
+    TabStripLayout layout;
+    layout.headers.resize(static_cast<std::size_t>(kTabCount));
+    HDC dc = ::GetDC(nullptr);
+    HGDIOBJ old = dc != nullptr ? ::SelectObject(dc, skin::uiFont()) : nullptr;
+    int x = kTabStripX;
+    int y = kTabStripY;
+    for (int i = 0; i < kTabCount; ++i)
     {
-        cls = L"STATIC";
-        style |= SS_LEFT;
-    }
-    else if (kind == "group")
-    {
-        cls = L"BUTTON";
-        style |= BS_GROUPBOX;
-    }
-    else if (kind == "edit" || kind == "number")
-    {
-        cls = L"EDIT";
-        style |= WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP;
-        if (kind == "number")
+        const std::wstring caption = wide(kTabs[i]->caption);
+        int width = kMinTabWidth;
+        if (dc != nullptr)
         {
-            style |= ES_NUMBER;
+            SIZE extent = {};
+            if (::GetTextExtentPoint32W(dc, caption.c_str(), static_cast<int>(caption.size()), &extent) != 0)
+            {
+                width = extent.cx + kPadX;
+                if (width < kMinTabWidth)
+                {
+                    width = kMinTabWidth;
+                }
+            }
         }
-    }
-    else if (kind == "check")
-    {
-        cls = L"BUTTON";
-        style |= BS_AUTOCHECKBOX | WS_TABSTOP;
-    }
-    else if (kind == "radio")
-    {
-        cls = L"BUTTON";
-        // 用手动单选而不是 AUTO：图纸里「虚拟内存大小」只有倍数/固定值两个单选，
-        // 没有「回到系统管理」的第三个。再点一次已选中的单选就取消勾选，两个都不选
-        // 即「由系统管理大小」——不加图纸里没有的控件。
-        style |= BS_RADIOBUTTON | WS_TABSTOP;
-    }
-    else if (kind == "combo")
-    {
-        cls = L"COMBOBOX";
-        style |= WS_BORDER | CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP;
-    }
-    else if (kind == "memo")
-    {
-        cls = L"EDIT";
-        // 只读多行：OEM 页的「技术支持信息」把要写进 oeminfo.ini 的那几行原样摆出来，
-        // 真正改内容的是上面那几个字段，这里编辑它没有意义。
-        style |= WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL;
-    }
-    else if (kind == "button")
-    {
-        cls = L"BUTTON";
-        style |= BS_PUSHBUTTON | WS_TABSTOP;
-    }
-    else if (kind == "list")
-    {
-        cls = WC_LISTVIEWW;
-        style =
-            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP;
-    }
-
-    HWND handle = ::CreateWindowExW(
-        0,
-        cls,
-        text.c_str(),
-        style,
-        x,
-        y,
-        spec.width,
-        spec.height,
-        parent,
-        nullptr,
-        ::GetModuleHandleW(nullptr),
-        nullptr
-    );
-    if (handle != nullptr && kind == "list")
-    {
-        // 防篡改清单三列：文件 / MD5 / 说明。SC 的列头是运行时加的，图纸里看不到，
-        // 这里按实际存的三样东西给列名。补丁安装页的 Lv_Hotfix 用另一套列。
-        const bool hotfixList = std::string(spec.id) == "Lv_Hotfix";
-        const wchar_t* hotfixHeaders[] = {L"补丁", L"大小", L"状态"};
-        const wchar_t* tamperHeaders[] = {L"文件", L"MD5", L"说明"};
-        const wchar_t** headers = hotfixList ? hotfixHeaders : tamperHeaders;
-        for (int i = 0; i < 3; ++i)
+        if (x + width > right && x > kTabStripX)
         {
-            LVCOLUMNW column = {};
-            column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-            column.pszText = const_cast<wchar_t*>(headers[i]);
-            column.cx =
-                hotfixList ? (i == 0 ? 400 : (i == 1 ? 140 : 170)) : (i == 0 ? 330 : (i == 1 ? 230 : 130));
-            column.iSubItem = i;
-            ::SendMessageW(
-                handle, LVM_INSERTCOLUMNW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&column)
+            x = kTabStripX;
+            y += kRowHeight;
+        }
+        layout.headers[static_cast<std::size_t>(i)] = RECT{x, y, x + width, y + kRowHeight};
+        x += width;
+    }
+    if (dc != nullptr)
+    {
+        ::SelectObject(dc, old);
+        ::ReleaseDC(nullptr, dc);
+    }
+    layout.rows = (y - kTabStripY) / kRowHeight + 1;
+    // DFM 的页内控件最右到 x+w=737（补丁页 Lv_Hotfix），内容起点必须 ≤ 3，
+    // 否则最右边 2-4px 会被对话框客户区裁掉
+    layout.contentX = 2;
+    layout.contentY = kTabStripY + layout.rows * kRowHeight + 2;
+    layout.contentW = kTmffunClientWidth - 2 * layout.contentX;
+    layout.contentH = kTmffunClientHeight - layout.contentY - 6;
+    return layout;
+}
+
+// 控件表 → XML：页签头 + 每个页签的全部控件。
+// 组框先于组内控件（z 序在下），与旧版「建完其它控件再把组框沉底」同一效果。
+std::wstring buildTmffunXml(const TabStripLayout& layout, int activeTab)
+{
+    DuiMarkup markup(kTmffunClientWidth, kTmffunClientHeight);
+    for (int i = 0; i < kTabCount; ++i)
+    {
+        const RECT box = layout.headers[static_cast<std::size_t>(i)];
+        markup.tab(
+            tabName(i).c_str(),
+            box.left,
+            box.top,
+            box.right - box.left,
+            box.bottom - box.top,
+            wide(kTabs[i]->caption),
+            i == activeTab
+        );
+    }
+    for (int tab = 0; tab < kTabCount; ++tab)
+    {
+        const TabSpec* tabSpec = kTabs[tab];
+        if (tabSpec == nullptr)
+        {
+            continue;
+        }
+        if (tabSpec->controls == nullptr)
+        {
+            // 未实现页：把原因写在内容区，别让用户面对一个空白页
+            markup.label(
+                controlName(tab, 0).c_str(),
+                layout.contentX + 13,
+                layout.contentY + 6,
+                layout.contentW - 20,
+                layout.contentH - 20,
+                wide(tabSpec->note),
+                0,
+                true
             );
+            continue;
         }
-    }
-    if (handle != nullptr && kind == "combo" && spec.items != nullptr)
-    {
-        for (int i = 0; i < spec.itemCount; ++i)
+        std::map<std::string, const ControlSpec*> groups;
+        for (int c = 0; c < tabSpec->controlCount; ++c)
         {
-            ::SendMessageW(handle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(spec.items[i]).c_str()));
+            const ControlSpec& spec = tabSpec->controls[c];
+            if (std::string(spec.kind) == "group" && spec.id != nullptr)
+            {
+                groups[spec.id] = &spec;
+            }
+        }
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            for (int c = 0; c < tabSpec->controlCount; ++c)
+            {
+                const ControlSpec& spec = tabSpec->controls[c];
+                const std::string kind = spec.kind;
+                if ((pass == 0) != (kind == "group"))
+                {
+                    continue;
+                }
+                // 组框里的控件：DFM 的坐标相对组框，组框本身相对页签 —— 两级都加
+                const ControlSpec* groupSpec = nullptr;
+                if (spec.parent != nullptr && *spec.parent != '\0')
+                {
+                    const auto found = groups.find(spec.parent);
+                    if (found != groups.end())
+                    {
+                        groupSpec = found->second;
+                    }
+                }
+                // 组框里的控件：DFM 的坐标相对组框**客户区**（标题带以下），
+                // 和主窗页面同一套语义（kGroupCaptionBand = 15）；少了这条会让每组
+                // 第一行控件压在分组框标题上
+                const int x = layout.contentX + (groupSpec == nullptr ? 0 : groupSpec->x) + spec.x;
+                const int y =
+                    layout.contentY + (groupSpec == nullptr ? 0 : groupSpec->y + kGroupCaptionBand) + spec.y;
+                const std::string name = controlName(tab, c);
+                const std::wstring text = wide(spec.text);
+                if (kind == "label")
+                {
+                    markup.label(name.c_str(), x, y, spec.width, spec.height, text);
+                }
+                else if (kind == "group")
+                {
+                    markup.group(name.c_str(), x, y, spec.width, spec.height, text);
+                }
+                else if (kind == "edit" || kind == "number")
+                {
+                    markup.edit(name.c_str(), x, y, spec.width, spec.height, L"", kind == "number");
+                }
+                else if (kind == "check")
+                {
+                    markup.check(name.c_str(), x, y, spec.width, spec.height, text);
+                }
+                else if (kind == "radio")
+                {
+                    // 手动单选（再点一次取消），与旧版 BS_RADIOBUTTON + WM_COMMAND 同义
+                    markup.manualRadio(name.c_str(), x, y, spec.width, spec.height, text);
+                }
+                else if (kind == "combo")
+                {
+                    markup.combo(name.c_str(), x, y, spec.width, spec.height);
+                }
+                else if (kind == "memo")
+                {
+                    // 只读展示框（「技术支持信息」）：自动换行的标签，不可编辑
+                    markup.label(name.c_str(), x, y, spec.width, spec.height, L"", 0, true);
+                }
+                else if (kind == "button")
+                {
+                    markup.button(name.c_str(), x, y, spec.width, spec.height, text);
+                }
+                else if (kind == "list")
+                {
+                    markup.list(name.c_str(), x, y, spec.width, spec.height);
+                }
+            }
         }
     }
-    // 组框要排在子控件之后创建，否则会盖住它们 —— 生成器已按 DFM 顺序把组框排在前面，
-    // 这里用 SetWindowPos 把它沉到同级最底解决。
-    if (kind == "group" && handle != nullptr)
-    {
-        ::SetWindowPos(handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
-    return handle;
+    return markup.xml();
 }
 
 // 补丁安装页的清单：补丁路径 / 字节数 / 状态（Items_HotfixPath/Size/state）。
 void fillHotfixList(
-    HWND list,
+    DuiCtl list,
     const std::vector<osp::hotfix::Package>& packages,
     const std::vector<std::string>& states = std::vector<std::string>()
 )
@@ -1097,89 +1188,53 @@ void fillHotfixList(
     {
         return;
     }
-    ::SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
+    std::vector<std::vector<std::wstring>> rows;
+    rows.reserve(packages.size());
     for (std::size_t row = 0; row < packages.size(); ++row)
     {
-        std::wstring path = toWide(packages[row].path.c_str());
-        LVITEMW item = {};
-        item.mask = LVIF_TEXT;
-        item.iItem = static_cast<int>(row);
-        item.iSubItem = 0;
-        item.pszText = path.data();
-        ::SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
-
-        std::wstring size = std::to_wstring(packages[row].size);
-        LVITEMW sub = {};
-        sub.iItem = static_cast<int>(row);
-        sub.iSubItem = 1;
-        sub.mask = LVIF_TEXT;
-        sub.pszText = size.data();
-        ::SendMessageW(list, LVM_SETITEMW, 0, reinterpret_cast<LPARAM>(&sub));
-
         const std::string stateText = row < states.size() ? states[row] : std::string("待安装");
-        std::wstring state = toWide(stateText.c_str());
-        sub.iSubItem = 2;
-        sub.pszText = state.data();
-        ::SendMessageW(list, LVM_SETITEMW, 0, reinterpret_cast<LPARAM>(&sub));
+        rows.push_back(
+            {wide(packages[row].path.c_str()), std::to_wstring(packages[row].size), wide(stateText.c_str())}
+        );
     }
+    duiListSetData(list, {L"补丁", L"大小", L"状态"}, rows);
 }
 
-// 防篡改清单：把 cfg.deploy.tamperFiles 填进 ListView
-void fillTamperList(HWND list, const config::Config& cfg)
+// 防篡改清单：把 cfg.deploy.tamperFiles 填进列表
+void fillTamperList(DuiCtl list, const config::Config& cfg)
 {
     if (list == nullptr)
     {
         return;
     }
-    ::SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
-    int row = 0;
+    std::vector<std::vector<std::wstring>> rows;
+    rows.reserve(cfg.deploy.tamperFiles.size());
     for (const config::DeploySettings::TamperEntry& entry : cfg.deploy.tamperFiles)
     {
-        LVITEMW item = {};
-        item.mask = LVIF_TEXT;
-        item.iItem = row;
-        item.iSubItem = 0;
-        std::wstring path = toWide(entry.path.c_str());
-        item.pszText = path.data();
-        ::SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
-
-        std::wstring md5 = toWide(entry.md5.c_str());
-        LVITEMW sub = {};
-        sub.iItem = row;
-        sub.iSubItem = 1;
-        sub.mask = LVIF_TEXT;
-        sub.pszText = md5.data();
-        ::SendMessageW(list, LVM_SETITEMW, 0, reinterpret_cast<LPARAM>(&sub));
-
-        std::wstring tip = toWide(entry.tip.c_str());
-        sub.iSubItem = 2;
-        sub.pszText = tip.data();
-        ::SendMessageW(list, LVM_SETITEMW, 0, reinterpret_cast<LPARAM>(&sub));
-        ++row;
+        rows.push_back({wide(entry.path.c_str()), wide(entry.md5.c_str()), wide(entry.tip.c_str())});
     }
+    duiListSetData(list, {L"文件", L"MD5", L"说明"}, rows);
 }
 
 // 防篡改清单的一行：读文件算 MD5 再收进配置。
 // 加不进去的三种情况分别给原因（没填路径 / 读不到文件 / 已经在了），不静默失败。
-// wnd 当前用不到（状态栏刷新走 state 里的句柄），但保留形参与调用点一致；
-// 加 [[maybe_unused]] 让 /W4 的 C4100 闭嘴，好让 /WX 能真的开起来。
-void addTamperEntry(DialogState& state, [[maybe_unused]] HWND wnd)
+void addTamperEntry(DialogState& state)
 {
     if (state.current < 0 || state.cfg == nullptr)
     {
         return;
     }
-    HWND pathEdit = nullptr;
-    HWND tipEdit = nullptr;
-    HWND list = nullptr;
-    HWND status = nullptr;
+    DuiCtl pathEdit = nullptr;
+    DuiCtl tipEdit = nullptr;
+    DuiCtl list = nullptr;
+    DuiCtl status = nullptr;
     const TabSpec* tabSpec = kTabs[state.current];
     TabPageState& page = state.pages[static_cast<std::size_t>(state.current)];
     for (int i = 0; i < tabSpec->controlCount; ++i)
     {
         const std::string role =
             tabSpec->controls[i].role == nullptr ? std::string() : tabSpec->controls[i].role;
-        HWND handle = page.controls[static_cast<std::size_t>(i)];
+        DuiCtl handle = page.controls[static_cast<std::size_t>(i)];
         if (role == "tamperPath")
         {
             pathEdit = handle;
@@ -1197,10 +1252,10 @@ void addTamperEntry(DialogState& state, [[maybe_unused]] HWND wnd)
             status = handle;
         }
     }
-    auto say = [status](const std::string& text) {
+    const auto say = [status](const std::string& text) {
         if (status != nullptr)
         {
-            ::SetWindowTextW(status, toWide(text.c_str()).c_str());
+            duiSetText(status, wide(text.c_str()));
         }
     };
 
@@ -1208,9 +1263,7 @@ void addTamperEntry(DialogState& state, [[maybe_unused]] HWND wnd)
     {
         return;
     }
-    wchar_t buffer[MAX_PATH * 4] = {};
-    ::GetWindowTextW(pathEdit, buffer, MAX_PATH * 4);
-    const std::string path = narrow(buffer);
+    const std::string path = narrow(duiText(pathEdit));
     if (path.empty())
     {
         say("先填要锁定的文件路径");
@@ -1239,9 +1292,7 @@ void addTamperEntry(DialogState& state, [[maybe_unused]] HWND wnd)
     entry.md5 = digest;
     if (tipEdit != nullptr)
     {
-        wchar_t tipBuffer[512] = {};
-        ::GetWindowTextW(tipEdit, tipBuffer, 512);
-        entry.tip = narrow(tipBuffer);
+        entry.tip = narrow(duiText(tipEdit));
     }
     state.cfg->deploy.tamperFiles.push_back(entry);
     // 清单非空就意味着要校验：SC 的 Cb_Tampering 与这份清单是一件事
@@ -1250,16 +1301,16 @@ void addTamperEntry(DialogState& state, [[maybe_unused]] HWND wnd)
     page.dirty = true;
 
     fillTamperList(list, *state.cfg);
-    ::SetWindowTextW(pathEdit, L"");
+    duiSetText(pathEdit, L"");
     if (tipEdit != nullptr)
     {
-        ::SetWindowTextW(tipEdit, L"");
+        duiSetText(tipEdit, L"");
     }
     say("已加入 " + entry.path + "（MD5 " + digest + "）");
 }
 
 // 按绑定路径找本页的输入框（浏览按钮与被它填的框就是这么配对的）
-HWND findBoundEdit(DialogState& state, const std::string& binding)
+DuiCtl findBoundEdit(DialogState& state, const std::string& binding)
 {
     if (state.current < 0)
     {
@@ -1267,6 +1318,10 @@ HWND findBoundEdit(DialogState& state, const std::string& binding)
     }
     const TabSpec* tabSpec = kTabs[state.current];
     TabPageState& page = state.pages[static_cast<std::size_t>(state.current)];
+    if (tabSpec == nullptr || tabSpec->controls == nullptr)
+    {
+        return nullptr;
+    }
     for (int i = 0; i < tabSpec->controlCount; ++i)
     {
         if (tabSpec->controls[i].binding == nullptr)
@@ -1327,14 +1382,14 @@ std::string brandProfileDir(const config::Config& cfg)
 }
 
 // 把「预设品牌标识」下拉灌满：第 0 项是（不预设），后面按目录顺序列品牌。
-void fillBrandCombo(DialogState& state, HWND combo)
+void fillBrandCombo(DialogState& state, DuiCtl combo)
 {
     if (state.cfg == nullptr || combo == nullptr)
     {
         return;
     }
-    ::SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"（不预设）"));
+    duiComboReset(combo);
+    duiComboAdd(combo, L"（不预设）");
 
     const std::string dir = brandProfileDir(*state.cfg);
     std::string error;
@@ -1348,29 +1403,26 @@ void fillBrandCombo(DialogState& state, HWND combo)
         {
             label += "（" + brands[i].manufacturer + "）";
         }
-        ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(label.c_str()).c_str()));
+        duiComboAdd(combo, wide(label.c_str()));
         if (!state.cfg->oem.presetBrand.empty() && brands[i].brand == state.cfg->oem.presetBrand)
         {
             select = static_cast<int>(i) + 1;
         }
     }
-    ::SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(select), 0);
-    if (brands.empty() && !error.empty())
-    {
-        // 没有目录不是错误，但要让用户知道为什么下拉是空的
-        ::SendMessageW(combo, CB_SETITEMDATA, 0, reinterpret_cast<LPARAM>(wide(error.c_str()).c_str()));
-    }
+    duiComboSetIndex(combo, select);
+    // 没有目录不是错误（下拉里只剩「（不预设）」），选品牌时 applyBrandSelection 会说明原因
+    (void)error;
 }
 
 // 选中某个品牌后，把它那份档案套进配置并重装本页控件。
 // 返回给人看的一句话（进状态行）。
-std::string applyBrandSelection(DialogState& state, int tab, HWND combo)
+std::string applyBrandSelection(DialogState& state, int tab, DuiCtl combo)
 {
     if (state.cfg == nullptr || combo == nullptr)
     {
         return std::string();
     }
-    const LRESULT selected = ::SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    const int selected = duiComboCurSel(combo);
     if (selected <= 0)
     {
         // 选「不预设」：只清掉记住的品牌键，各格内容保持用户已经填的样子
@@ -1397,14 +1449,18 @@ std::string applyBrandSelection(DialogState& state, int tab, HWND combo)
     return "已套用品牌档案 " + brands[index].brand + "（来源：" + loaded.profile.source + "）";
 }
 
-// 按控件 id 找本页的窗口句柄
-HWND findControl(DialogState& state, const char* id)
+// 按控件 id 找本页的控件
+DuiCtl findControl(DialogState& state, const char* id)
 {
     if (state.current < 0)
     {
         return nullptr;
     }
     const TabSpec* tabSpec = kTabs[state.current];
+    if (tabSpec == nullptr || tabSpec->controls == nullptr)
+    {
+        return nullptr;
+    }
     TabPageState& page = state.pages[static_cast<std::size_t>(state.current)];
     for (int i = 0; i < tabSpec->controlCount; ++i)
     {
@@ -1419,7 +1475,7 @@ HWND findControl(DialogState& state, const char* id)
 // 防篡改清单的删除。SC 图纸里这份清单带右键菜单「删除 / 删除所有」
 // （Tampering_menu），这里照做：清单空了就把 verifyIntegrity 关掉 ——
 // 否则部署端会以「要求校验但列表为空」拒绝执行，等于把自己锁死。
-void deleteTamperEntries(DialogState& state, HWND list, bool all)
+void deleteTamperEntries(DialogState& state, DuiCtl list, bool all)
 {
     if (state.cfg == nullptr || list == nullptr)
     {
@@ -1433,8 +1489,7 @@ void deleteTamperEntries(DialogState& state, HWND list, bool all)
     }
     else
     {
-        const int selected =
-            static_cast<int>(::SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_SELECTED));
+        const int selected = duiListSelected(list);
         if (selected >= 0 && selected < static_cast<int>(state.cfg->deploy.tamperFiles.size()))
         {
             state.cfg->deploy.tamperFiles.erase(state.cfg->deploy.tamperFiles.begin() + selected);
@@ -1443,9 +1498,9 @@ void deleteTamperEntries(DialogState& state, HWND list, bool all)
     }
     if (removed == 0)
     {
-        if (HWND hint = findControl(state, "Lab_TamperinguseTip"); hint != nullptr && !all)
+        if (DuiCtl hint = findControl(state, "Lab_TamperinguseTip"); hint != nullptr && !all)
         {
-            ::SetWindowTextW(hint, L"先在清单里选一条再删除");
+            duiSetText(hint, L"先在清单里选一条再删除");
         }
         return;
     }
@@ -1455,11 +1510,11 @@ void deleteTamperEntries(DialogState& state, HWND list, bool all)
     }
     state.saved = true;
     fillTamperList(list, *state.cfg);
-    if (HWND hint = findControl(state, "Lab_TamperinguseTip"); hint != nullptr)
+    if (DuiCtl hint = findControl(state, "Lab_TamperinguseTip"); hint != nullptr)
     {
         const std::string text = "已删除 " + std::to_string(removed) + " 条，剩 " +
             std::to_string(state.cfg->deploy.tamperFiles.size()) + " 条";
-        ::SetWindowTextW(hint, toWide(text.c_str()).c_str());
+        duiSetText(hint, wide(text.c_str()));
     }
 }
 
@@ -1471,11 +1526,10 @@ void refreshPagefileStatus(DialogState& state)
     {
         return;
     }
-    HWND multiplier = findControl(state, "Rb_PageFilevarValue");
-    HWND fixed = findControl(state, "Rb_PageFileconstValue");
-    const bool isMultiplier =
-        multiplier != nullptr && ::SendMessageW(multiplier, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    const bool isFixed = fixed != nullptr && ::SendMessageW(fixed, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    DuiCtl multiplier = findControl(state, "Rb_PageFilevarValue");
+    DuiCtl fixed = findControl(state, "Rb_PageFileconstValue");
+    const bool isMultiplier = multiplier != nullptr && duiChecked(multiplier);
+    const bool isFixed = fixed != nullptr && duiChecked(fixed);
     std::string text;
     if (!isMultiplier && !isFixed)
     {
@@ -1489,18 +1543,18 @@ void refreshPagefileStatus(DialogState& state)
     {
         text = "当前：固定值（MB）";
     }
-    if (HWND status = findControl(state, "Lab_Tip_MovePagefile"); status != nullptr)
+    if (DuiCtl status = findControl(state, "Lab_Tip_MovePagefile"); status != nullptr)
     {
-        ::SetWindowTextW(status, toWide(text.c_str()).c_str());
+        duiSetText(status, wide(text.c_str()));
     }
 }
 
 // 「开启快捷键启动程序功能」勾选框控制 Gb_Hotkeyinfo 那一组能否编辑。
 // SC 的 Cb_OpenhotkeyClick 就是干这个的：不勾的时候三格是灰的。
 // 用名字前缀判断，避免再维护一份控件清单。
-// 按「页签 + 控件名」找句柄。findControl 用的是 state.current，
+// 按「页签 + 控件名」找控件。findControl 用的是 state.current，
 // 而重装控件时当前页可能还没切过来，所以这里单独一份按 tab 查的。
-HWND controlOnPage(DialogState& state, int tab, const char* id)
+DuiCtl controlOnPage(DialogState& state, int tab, const char* id)
 {
     if (tab < 0 || tab >= kTabCount || kTabs[tab] == nullptr || kTabs[tab]->controls == nullptr)
     {
@@ -1551,25 +1605,19 @@ std::string supportInfoText(
 // 只读框跟着编辑框走：用户改了电话/时间/网址还没保存时，这里也该显示新值。
 void refreshOemSupportMemo(DialogState& state, int tab)
 {
-    HWND memo = controlOnPage(state, tab, "MM_Supportinfo");
+    DuiCtl memo = controlOnPage(state, tab, "MM_Supportinfo");
     if (memo == nullptr)
     {
         return;
     }
     const auto textOf = [&state, tab](const char* id) -> std::string {
-        HWND handle = controlOnPage(state, tab, id);
-        if (handle == nullptr)
-        {
-            return std::string();
-        }
-        wchar_t buffer[1024] = {};
-        ::GetWindowTextW(handle, buffer, 1024);
-        return narrow(buffer);
+        DuiCtl handle = controlOnPage(state, tab, id);
+        return handle == nullptr ? std::string() : narrow(duiText(handle));
     };
     const std::string provider = state.cfg == nullptr ? std::string() : state.cfg->oem.supportProvider;
     const std::string text =
         supportInfoText(provider, textOf("Ed_OemTel"), textOf("Ed_Oemservicetime"), textOf("Ed_OemUrl"));
-    ::SetWindowTextW(memo, wide(text.c_str()).c_str());
+    duiSetText(memo, wide(text.c_str()));
 }
 
 bool isHotkeyGroupControl(const std::string& id)
@@ -1606,10 +1654,10 @@ void updateHotkeyEnablement(DialogState& state, int tab)
         const ControlSpec& spec = tabSpec->controls[i];
         if (spec.binding != nullptr && std::string(spec.binding) == "deploy.enableHotkeys")
         {
-            HWND box = page.controls[static_cast<std::size_t>(i)];
+            DuiCtl box = page.controls[static_cast<std::size_t>(i)];
             if (box != nullptr)
             {
-                enabled = ::SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                enabled = duiChecked(box);
             }
             break;
         }
@@ -1621,10 +1669,10 @@ void updateHotkeyEnablement(DialogState& state, int tab)
         {
             continue;
         }
-        HWND handle = page.controls[static_cast<std::size_t>(i)];
+        DuiCtl handle = page.controls[static_cast<std::size_t>(i)];
         if (handle != nullptr)
         {
-            ::EnableWindow(handle, enabled ? TRUE : FALSE);
+            duiSetEnabled(handle, enabled);
         }
     }
 }
@@ -1645,7 +1693,7 @@ void loadTabInto(DialogState& state, int tab)
     for (int i = 0; i < tabSpec->controlCount; ++i)
     {
         const ControlSpec& spec = tabSpec->controls[i];
-        HWND handle = page.controls[static_cast<std::size_t>(i)];
+        DuiCtl handle = page.controls[static_cast<std::size_t>(i)];
         if (handle == nullptr)
         {
             continue;
@@ -1676,7 +1724,7 @@ void loadTabInto(DialogState& state, int tab)
             if (spec.binding != nullptr && *spec.binding != '\0' &&
                 readBinding(spec.binding, *state.cfg, value, flag) == BindResult::Ok)
             {
-                ::SetWindowTextW(handle, wide(value.c_str()).c_str());
+                duiSetText(handle, wide(value.c_str()));
             }
         }
         else if (kind == "check")
@@ -1685,7 +1733,7 @@ void loadTabInto(DialogState& state, int tab)
             std::string ignored;
             const bool bound = spec.binding != nullptr && *spec.binding != '\0' &&
                 readBinding(spec.binding, *state.cfg, ignored, flag) == BindResult::Ok;
-            ::SendMessageW(handle, BM_SETCHECK, bound && flag ? BST_CHECKED : BST_UNCHECKED, 0);
+            duiSetChecked(handle, bound && flag);
         }
         else if (kind == "radio")
         {
@@ -1706,7 +1754,7 @@ void loadTabInto(DialogState& state, int tab)
                     checked = value == want;
                 }
             }
-            ::SendMessageW(handle, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+            duiSetChecked(handle, checked);
         }
         else if (kind == "combo")
         {
@@ -1721,15 +1769,10 @@ void loadTabInto(DialogState& state, int tab)
             if (spec.binding != nullptr && *spec.binding != '\0' &&
                 readBinding(spec.binding, *state.cfg, value, flag) == BindResult::Ok && !value.empty())
             {
-                const LRESULT index = ::SendMessageW(
-                    handle,
-                    CB_FINDSTRINGEXACT,
-                    static_cast<WPARAM>(-1),
-                    reinterpret_cast<LPARAM>(wide(value.c_str()).c_str())
-                );
+                const int index = duiComboFind(handle, wide(value.c_str()));
                 if (index >= 0)
                 {
-                    ::SendMessageW(handle, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+                    duiComboSetIndex(handle, index);
                 }
             }
         }
@@ -1762,7 +1805,7 @@ bool saveTab(DialogState& state, int tab, std::string& error)
     for (int i = 0; i < tabSpec->controlCount; ++i)
     {
         const ControlSpec& spec = tabSpec->controls[i];
-        HWND handle = page.controls[static_cast<std::size_t>(i)];
+        DuiCtl handle = page.controls[static_cast<std::size_t>(i)];
         if (handle == nullptr || spec.binding == nullptr || *spec.binding == '\0')
         {
             continue;
@@ -1770,9 +1813,7 @@ bool saveTab(DialogState& state, int tab, std::string& error)
         const std::string kind = spec.kind;
         if (kind == "edit" || kind == "number")
         {
-            wchar_t buffer[512] = {};
-            ::GetWindowTextW(handle, buffer, 512);
-            const std::string value = narrow(buffer);
+            const std::string value = narrow(duiText(handle));
             if (kind == "number" && !value.empty() && toInt(value, -1) < 0)
             {
                 error = std::string("『") + spec.text + "』只能填非负整数";
@@ -1782,13 +1823,12 @@ bool saveTab(DialogState& state, int tab, std::string& error)
         }
         else if (kind == "check")
         {
-            const bool checked = ::SendMessageW(handle, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            const bool checked = duiChecked(handle);
             writeBinding(spec.binding, std::string(), checked, true, staged);
         }
         else if (kind == "radio")
         {
-            const LRESULT checked = ::SendMessageW(handle, BM_GETCHECK, 0, 0);
-            if (checked != BST_CHECKED)
+            if (!duiChecked(handle))
             {
                 continue; // 只写选中的那个，未选中的不动
             }
@@ -1804,7 +1844,7 @@ bool saveTab(DialogState& state, int tab, std::string& error)
         }
         else if (kind == "combo")
         {
-            const LRESULT index = ::SendMessageW(handle, CB_GETCURSEL, 0, 0);
+            const int index = duiComboCurSel(handle);
             if (index >= 0 && spec.items != nullptr && index < spec.itemCount)
             {
                 writeBinding(spec.binding, spec.items[index], false, false, staged);
@@ -1825,8 +1865,8 @@ bool saveTab(DialogState& state, int tab, std::string& error)
             {
                 continue;
             }
-            HWND radio = page.controls[static_cast<std::size_t>(i)];
-            if (radio != nullptr && ::SendMessageW(radio, BM_GETCHECK, 0, 0) == BST_CHECKED)
+            DuiCtl radio = page.controls[static_cast<std::size_t>(i)];
+            if (radio != nullptr && duiChecked(radio))
             {
                 anySizeRadio = true;
             }
@@ -1866,31 +1906,24 @@ void showTab(DialogState& state, int tab)
     {
         return;
     }
-    for (int i = 0; i < static_cast<int>(state.pages.size()); ++i)
+    for (int i = 0; i < kTabCount; ++i)
     {
         const bool visible = i == tab;
-        const TabSpec* tabSpec = kTabs[i];
-        TabPageState& page = state.pages[static_cast<std::size_t>(i)];
-        for (std::size_t c = 0; c < page.controls.size(); ++c)
+        if (state.host != nullptr)
         {
-            HWND handle = page.controls[c];
-            if (handle == nullptr)
+            // 页签头选中态跟着当前页走
+            duiButtonSetActive(state.host->find(tabName(i).c_str()), visible);
+        }
+        if (i >= static_cast<int>(state.pages.size()))
+        {
+            continue;
+        }
+        for (DuiCtl control : state.pages[static_cast<std::size_t>(i)].controls)
+        {
+            if (control != nullptr)
             {
-                continue;
+                duiSetVisible(control, visible);
             }
-            ::ShowWindow(handle, visible ? SW_SHOW : SW_HIDE);
-            if (tabSpec == nullptr || tabSpec->controls == nullptr ||
-                c >= static_cast<std::size_t>(tabSpec->controlCount) ||
-                !isTabbable(tabSpec->controls[c].kind))
-            {
-                continue;
-            }
-            const LONG_PTR style = ::GetWindowLongPtrW(handle, GWL_STYLE);
-            ::SetWindowLongPtrW(
-                handle,
-                GWL_STYLE,
-                visible ? (style | WS_TABSTOP) : (style & ~static_cast<LONG_PTR>(WS_TABSTOP))
-            );
         }
     }
     state.current = tab;
@@ -1901,134 +1934,107 @@ void showTab(DialogState& state, int tab)
     refreshPagefileStatus(state);
 }
 
-void buildTabs(DialogState& state, HWND parent)
+void tmffunOnAction(void* ctx, const std::string& id);
+void tmffunOnToggle(void* ctx, const std::string& id, bool checked);
+void tmffunOnCombo(void* ctx, const std::string& id, int index);
+void tmffunOnEdit(void* ctx, const std::string& id, const std::string& text);
+void tmffunOnMenu(void* ctx, const std::string& id);
+
+// 建 duilib 内容宿主：页签头 + 18 个页签的全部控件（同一棵树里，按页签切显隐），
+// 再按名字把每个控件的令牌收进 state.pages[tab].controls，与旧版 HWND 数组一一对应。
+bool buildContent(DialogState& state, HWND parent)
 {
-    state.tabs = ::CreateWindowExW(
-        0,
-        WC_TABCONTROLW,
-        L"",
-        WS_CHILD | WS_VISIBLE | TCS_MULTILINE,
-        kTabStripX,
-        kTabStripY,
-        kTabStripW,
-        kTabStripH,
-        parent,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdcTabs)),
-        ::GetModuleHandleW(nullptr),
-        nullptr
-    );
-    if (state.tabs == nullptr)
+    const TabStripLayout layout = layoutTabStrip();
+    state.pages.resize(static_cast<std::size_t>(kTabCount));
+    for (int tab = 0; tab < kTabCount; ++tab)
+    {
+        const TabSpec* tabSpec = kTabs[tab];
+        TabPageState& page = state.pages[static_cast<std::size_t>(tab)];
+        if (tabSpec == nullptr)
+        {
+            continue;
+        }
+        page.controls.assign(
+            tabSpec->controls == nullptr ? static_cast<std::size_t>(1)
+                                         : static_cast<std::size_t>(tabSpec->controlCount),
+            nullptr
+        );
+    }
+
+    DuiPageEvents events;
+    events.ctx = &state;
+    events.onAction = &tmffunOnAction;
+    events.onToggle = &tmffunOnToggle;
+    events.onCombo = &tmffunOnCombo;
+    events.onEdit = &tmffunOnEdit;
+    events.onMenu = &tmffunOnMenu;
+
+    auto* host = new DuiXmlHost();
+    if (!host->create(parent, kTmffunClientWidth, kTmffunClientHeight, buildTmffunXml(layout, 0), events))
+    {
+        delete host;
+        return false;
+    }
+    state.host = host;
+
+    for (int tab = 0; tab < kTabCount; ++tab)
+    {
+        const TabSpec* tabSpec = kTabs[tab];
+        if (tabSpec == nullptr)
+        {
+            continue;
+        }
+        TabPageState& page = state.pages[static_cast<std::size_t>(tab)];
+        if (tabSpec->controls == nullptr)
+        {
+            page.controls[0] = host->find(controlName(tab, 0).c_str());
+            continue;
+        }
+        for (int c = 0; c < tabSpec->controlCount; ++c)
+        {
+            DuiCtl control = host->find(controlName(tab, c).c_str());
+            page.controls[static_cast<std::size_t>(c)] = control;
+            if (control == nullptr)
+            {
+                continue;
+            }
+            const ControlSpec& spec = tabSpec->controls[c];
+            const std::string kind = spec.kind;
+            if (kind == "combo" && spec.items != nullptr)
+            {
+                for (int k = 0; k < spec.itemCount; ++k)
+                {
+                    duiComboAdd(control, wide(spec.items[k]));
+                }
+            }
+            else if (kind == "list")
+            {
+                // 列头：防篡改清单三列 / 补丁清单三列（行由 loadTabInto 或浏览时填）
+                if (spec.id != nullptr && std::string(spec.id) == "Lv_Hotfix")
+                {
+                    duiListSetData(control, {L"补丁", L"大小", L"状态"}, {});
+                }
+                else
+                {
+                    duiListSetData(control, {L"文件", L"MD5", L"说明"}, {});
+                }
+            }
+            if (spec.role != nullptr && std::string(spec.role) == "status")
+            {
+                page.status = control;
+            }
+        }
+    }
+    showTab(state, 0);
+    return true;
+}
+
+void browseFor(HWND owner, DuiCtl edit)
+{
+    if (edit == nullptr)
     {
         return;
     }
-
-    state.pages.resize(static_cast<std::size_t>(kTabCount));
-    for (int i = 0; i < kTabCount; ++i)
-    {
-        TCITEMW item = {};
-        item.mask = TCIF_TEXT;
-        std::wstring caption = wide(kTabs[i]->caption);
-        item.pszText = caption.data();
-        ::SendMessageW(state.tabs, TCM_INSERTITEMW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&item));
-
-        // 内容区：页签控件客户区减去页签条高度，控件坐标直接用 DFM 的页签内坐标
-        RECT client = {};
-        ::GetClientRect(state.tabs, &client);
-        RECT strip = {};
-        ::SendMessageW(state.tabs, TCM_ADJUSTRECT, FALSE, reinterpret_cast<LPARAM>(&strip));
-
-        const int contentX = strip.left - client.left;
-        const int contentY = strip.top - client.top;
-        const int contentW = (strip.right - strip.left);
-        const int contentH = (strip.bottom - strip.top);
-
-        // 内容区在对话框客户区里的绝对偏移（页签控件自身位置 + 页签条占掉的部分）
-        const int baseX = kTabStripX + contentX;
-        const int baseY = kTabStripY + contentY;
-
-        const TabSpec* tabSpec = kTabs[i];
-        if (tabSpec == nullptr || tabSpec->controls == nullptr)
-        {
-            // 未实现的页签：把原因写在内容区，别让用户面对一个空白页
-            HWND note = ::CreateWindowExW(
-                0,
-                L"STATIC",
-                wide(tabSpec == nullptr ? "本页未实现" : tabSpec->note).c_str(),
-                WS_CHILD | SS_LEFT | SS_EDITCONTROL,
-                19,
-                24,
-                contentW - 40,
-                contentH - 60,
-                parent,
-                nullptr,
-                ::GetModuleHandleW(nullptr),
-                nullptr
-            );
-            state.pages[static_cast<std::size_t>(i)].controls.push_back(note);
-            continue;
-        }
-
-        // 两遍：先建组框，再建组框里的控件（子控件要盖在组框上面）
-        std::vector<int> order;
-        for (int c = 0; c < tabSpec->controlCount; ++c)
-        {
-            if (std::string(tabSpec->controls[c].kind) == "group")
-            {
-                order.push_back(c);
-            }
-        }
-        for (int c = 0; c < tabSpec->controlCount; ++c)
-        {
-            if (std::string(tabSpec->controls[c].kind) != "group")
-            {
-                order.push_back(c);
-            }
-        }
-
-        state.pages[static_cast<std::size_t>(i)].controls.assign(
-            static_cast<std::size_t>(tabSpec->controlCount), nullptr
-        );
-
-        std::map<std::string, const ControlSpec*> groups;
-        for (int c : order)
-        {
-            const ControlSpec& spec = tabSpec->controls[c];
-            const std::string kind = spec.kind;
-            const ControlSpec* groupSpec = nullptr;
-            if (spec.parent != nullptr && *spec.parent != '\0')
-            {
-                const auto found = groups.find(spec.parent);
-                if (found != groups.end())
-                {
-                    groupSpec = found->second;
-                }
-            }
-            HWND handle = createControl(parent, baseX, baseY, spec, groupSpec);
-            state.pages[static_cast<std::size_t>(i)].controls[static_cast<std::size_t>(c)] = handle;
-            if (kind == "group" && handle != nullptr)
-            {
-                groups[spec.id] = &spec;
-            }
-            if (handle != nullptr && std::string(spec.role) == "status")
-            {
-                state.pages[static_cast<std::size_t>(i)].status = handle;
-            }
-            // 按钮的点击通过父窗口的 WM_COMMAND 上报，这里给每个控件一个稳定 id
-            if (handle != nullptr)
-            {
-                ::SetWindowLongPtrW(handle, GWLP_ID, kIdcFirstControl + c);
-            }
-        }
-        // 全部控件都是对话框的直接子窗口，显示/隐藏按页签逐个处理（见 showTab）。
-    }
-    showTab(state, 0);
-}
-
-void browseFor(HWND owner, HWND edit)
-{
-    wchar_t buffer[MAX_PATH] = {};
-    ::GetWindowTextW(edit, buffer, MAX_PATH);
-
     BROWSEINFOW info = {};
     info.hwndOwner = owner;
     info.lpszTitle = L"选择转移目录";
@@ -2041,7 +2047,7 @@ void browseFor(HWND owner, HWND edit)
     wchar_t path[MAX_PATH] = {};
     if (::SHGetPathFromIDListW(item, path) != FALSE)
     {
-        ::SetWindowTextW(edit, path);
+        duiSetText(edit, path);
     }
     ::CoTaskMemFree(item);
 }
@@ -2052,13 +2058,512 @@ void setStatus(DialogState& state, const std::string& text)
     {
         return;
     }
-    HWND status = state.pages[static_cast<std::size_t>(state.current)].status;
+    DuiCtl status = state.pages[static_cast<std::size_t>(state.current)].status;
     if (status != nullptr)
     {
-        ::SetWindowTextW(status, wide(text.c_str()).c_str());
+        duiSetText(status, wide(text.c_str()));
     }
 }
 
+// 一次点击（按钮 / 手动单选）：与旧版 WM_COMMAND 的 BN_CLICKED 分支同一套逻辑，
+// 只是句柄换成 duilib 控件令牌，读写换 dui* 门面。
+void handleClick(DialogState& state, const std::string& id)
+{
+    int tab = 0;
+    int index = 0;
+    if (!parseControlName(id, tab, index))
+    {
+        return;
+    }
+    const ControlSpec* spec = specAt(tab, index);
+    if (spec == nullptr)
+    {
+        return;
+    }
+    const TabSpec* tabSpec = kTabs[tab];
+    TabPageState& page = state.pages[static_cast<std::size_t>(tab)];
+    DuiCtl handle = page.controls[static_cast<std::size_t>(index)];
+    if (std::string(spec->kind) == "radio")
+    {
+        // 点已选中的那个 = 取消，全部不选由调用方解释（虚拟内存 = 系统管理）
+        const bool wasChecked = duiChecked(handle);
+        const std::string group = spec->radioGroup == nullptr ? std::string() : spec->radioGroup;
+        for (int i = 0; i < tabSpec->controlCount; ++i)
+        {
+            const ControlSpec& other = tabSpec->controls[i];
+            if (std::string(other.kind) != "radio")
+            {
+                continue;
+            }
+            const std::string otherGroup = other.radioGroup == nullptr ? std::string() : other.radioGroup;
+            if (otherGroup != group)
+            {
+                continue;
+            }
+            DuiCtl sibling = page.controls[static_cast<std::size_t>(i)];
+            if (sibling != nullptr)
+            {
+                duiSetChecked(sibling, i == index && !wasChecked);
+            }
+        }
+        page.dirty = true;
+        refreshPagefileStatus(state);
+        return;
+    }
+    if (spec->binding != nullptr && std::string(spec->binding) == "deploy.enableHotkeys")
+    {
+        updateHotkeyEnablement(state, tab);
+    }
+    const std::string action = spec->action == nullptr ? std::string() : spec->action;
+    if (action == "close")
+    {
+        ::DestroyWindow(state.window);
+        return;
+    }
+    if (action == "save")
+    {
+        std::string error;
+        if (saveTab(state, tab, error))
+        {
+            setStatus(state, "已保存");
+        }
+        else
+        {
+            setStatus(state, "保存失败：" + error);
+        }
+        return;
+    }
+    if (action == "hotfixBrowse")
+    {
+        DuiCtl edit = findControl(state, "Ed_Hotfixpath");
+        DuiCtl list = findControl(state, "Lv_Hotfix");
+        if (edit == nullptr || list == nullptr)
+        {
+            return;
+        }
+        browseFor(state.window, edit);
+        const std::string directory = narrow(duiText(edit));
+        const osp::hotfix::ScanResult scanned = osp::hotfix::scanDirectory(directory);
+        if (!scanned.ok)
+        {
+            fillHotfixList(list, {});
+            setStatus(state, scanned.error);
+            return;
+        }
+        fillHotfixList(list, scanned.packages);
+        setStatus(state, "找到 " + std::to_string(scanned.packages.size()) + " 个补丁（.msu / .cab / .exe）");
+        return;
+    }
+    if (action == "hotfixInstall")
+    {
+        DuiCtl edit = findControl(state, "Ed_Hotfixpath");
+        DuiCtl list = findControl(state, "Lv_Hotfix");
+        if (edit == nullptr || list == nullptr)
+        {
+            return;
+        }
+        const std::string directory = narrow(duiText(edit));
+        if (directory.empty())
+        {
+            showMessageDialog(state.window, "先选择补丁所在目录", MessageKind::Info);
+            return;
+        }
+        const osp::hotfix::Plan plan = osp::hotfix::build(directory, std::string());
+        if (!plan.ok)
+        {
+            showMessageDialog(state.window, plan.error, MessageKind::Info);
+            return;
+        }
+        fillHotfixList(list, plan.packages);
+        if (plan.packages.empty())
+        {
+            showMessageDialog(state.window, "目录里没有 .msu / .cab / .exe 补丁", MessageKind::Info);
+            return;
+        }
+        const osp::hotfix::RunResult result = osp::hotfix::install(plan);
+        std::vector<std::string> states(plan.packages.size(), "失败");
+        for (std::size_t i = 0; i < plan.packages.size(); ++i)
+        {
+            for (const std::string& line : result.log)
+            {
+                if (line.rfind("成功  " + plan.packages[i].name, 0) == 0)
+                {
+                    states[i] = "已安装";
+                    break;
+                }
+            }
+        }
+        fillHotfixList(list, plan.packages, states);
+
+        std::string summaryText;
+        for (const std::string& line : result.log)
+        {
+            summaryText += line + "\r\n";
+        }
+        summaryText += "\r\n";
+        if (result.ok)
+        {
+            // SC 的 Installhotfixed 原文
+            summaryText += std::to_string(result.installed) + " 个补丁已安装完成,请重启计算机!";
+        }
+        else
+        {
+            summaryText += "安装失败（成功 " + std::to_string(result.installed) + "，失败 " +
+                std::to_string(result.failed) + "）";
+        }
+        setStatus(state, result.ok ? "补丁安装完成" : "补丁安装有失败项");
+        showMessageDialog(state.window, summaryText, MessageKind::Info);
+        return;
+    }
+    if (action == "browseFile")
+    {
+        // 选一个文件写进本页的 Ed_Tampering（role=tamperPath）
+        if (state.current < 0)
+        {
+            return;
+        }
+        DuiCtl edit = nullptr;
+        for (int i = 0; i < kTabs[state.current]->controlCount; ++i)
+        {
+            const char* role = kTabs[state.current]->controls[i].role;
+            if (role != nullptr && std::string(role) == "tamperPath")
+            {
+                edit = state.pages[static_cast<std::size_t>(state.current)]
+                           .controls[static_cast<std::size_t>(i)];
+            }
+        }
+        if (edit != nullptr)
+        {
+            wchar_t path[MAX_PATH * 4] = {};
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = state.window;
+            ofn.lpstrFile = path;
+            ofn.nMaxFile = MAX_PATH * 4;
+            ofn.lpstrFilter = L"所有文件\0*.*\0";
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (::GetOpenFileNameW(&ofn) != FALSE)
+            {
+                duiSetText(edit, path);
+            }
+        }
+        return;
+    }
+    if (action == "color")
+    {
+        // 取色（SC 的 Btn_DM1_FontColorSet 一类）：把选中的颜色写回同一个绑定的编辑框。
+        // 颜色统一存 #RRGGBB，和 deploy.fontColor 一致 —— 部署端只用一种解析函数。
+        DuiCtl edit = spec->binding == nullptr ? nullptr : findBoundEdit(state, spec->binding);
+        if (edit == nullptr)
+        {
+            setStatus(state, "取色失败：找不到对应的编辑框");
+            return;
+        }
+        COLORREF initial = RGB(240, 240, 240);
+        parseHexColorText(narrow(duiText(edit)), initial);
+        COLORREF chosen[16] = {initial};
+        CHOOSECOLORW picker = {};
+        picker.lStructSize = sizeof(picker);
+        picker.hwndOwner = state.window;
+        picker.rgbResult = initial;
+        picker.lpCustColors = chosen;
+        picker.Flags = CC_FULLOPEN | CC_RGBINIT;
+        if (::ChooseColorW(&picker) != FALSE)
+        {
+            char text[16] = {};
+            std::snprintf(
+                text,
+                sizeof(text),
+                "#%02X%02X%02X",
+                GetRValue(picker.rgbResult),
+                GetGValue(picker.rgbResult),
+                GetBValue(picker.rgbResult)
+            );
+            duiSetText(edit, wide(text));
+            page.dirty = true;
+            setStatus(state, std::string("已选颜色 ") + text + "，点保存生效");
+        }
+        return;
+    }
+    if (action == "browse")
+    {
+        // 「浏览」按钮两种形态：
+        //   有绑定（进度条自定义图片 / 快捷键程序路径）→ 选文件写进绑定的那个编辑框；
+        //   没绑定（转移文档 / 收藏夹的目录按钮）→ 选目录写进本页的路径编辑框。
+        const bool bound = spec->binding != nullptr && *spec->binding != '\0';
+        if (bound)
+        {
+            DuiCtl edit = findBoundEdit(state, spec->binding);
+            if (edit != nullptr)
+            {
+                wchar_t path[MAX_PATH * 4] = {};
+                OPENFILENAMEW ofn = {};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = state.window;
+                ofn.lpstrFile = path;
+                ofn.nMaxFile = MAX_PATH * 4;
+                ofn.lpstrFilter = L"图片文件\0*.bmp;*.png;*.jpg;*.jpeg\0所有文件\0*.*\0";
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                if (::GetOpenFileNameW(&ofn) != FALSE)
+                {
+                    duiSetText(edit, path);
+                    page.dirty = true;
+                }
+            }
+            return;
+        }
+        DuiCtl edit = nullptr;
+        for (DuiCtl control : page.controls)
+        {
+            if (control != nullptr && std::string(duiClass(control)) == "ScEdit" && edit == nullptr)
+            {
+                edit = control;
+            }
+        }
+        if (edit != nullptr)
+        {
+            browseFor(state.window, edit);
+        }
+        return;
+    }
+    if (action == "browseOemLogo")
+    {
+        // 厂商图片：只选文件，路径写进 oem.logo
+        DuiCtl edit = findBoundEdit(state, "oem.logo");
+        if (edit != nullptr)
+        {
+            wchar_t path[MAX_PATH * 4] = {};
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = state.window;
+            ofn.lpstrFile = path;
+            ofn.nMaxFile = MAX_PATH * 4;
+            // 只认 BMP：系统属性读的就是 .bmp，选个 jpg 进来等于「存了不生效」
+            ofn.lpstrFilter = L"位图(*.bmp)\0*.bmp\0所有文件\0*.*\0";
+            ofn.lpstrDefExt = L"bmp";
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (::GetOpenFileNameW(&ofn) != FALSE)
+            {
+                duiSetText(edit, path);
+            }
+        }
+        return;
+    }
+    if (action == "browseOemMenuIcon")
+    {
+        // 开始菜单项的图标：Windows 只认 .ico，所以过滤器给 .ico
+        DuiCtl edit = findBoundEdit(state, "oem.menuIcon");
+        if (edit != nullptr)
+        {
+            wchar_t path[MAX_PATH * 4] = {};
+            OPENFILENAMEW ofn = {};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = state.window;
+            ofn.lpstrFile = path;
+            ofn.nMaxFile = MAX_PATH * 4;
+            ofn.lpstrFilter = L"图标(*.ico)\0*.ico\0所有文件\0*.*\0";
+            ofn.lpstrDefExt = L"ico";
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            if (::GetOpenFileNameW(&ofn) != FALSE)
+            {
+                duiSetText(edit, path);
+                page.dirty = true;
+            }
+        }
+        return;
+    }
+    if (action == "oemPreview")
+    {
+        // 预览：把当前配置会生成的 OEM 段落原样摆出来，让人自己看
+        std::string error;
+        if (!saveTab(state, state.current, error))
+        {
+            setStatus(state, "预览前先修正：" + error);
+            return;
+        }
+        const std::string preview = osp::oem::buildPreviewText(
+            state.cfg->oem, state.cfg->systemInfo.registeredName, state.cfg->systemInfo.registeredOrg
+        );
+        showMessageDialog(state.window, preview, MessageKind::Info);
+        return;
+    }
+    if (action == "oemClear")
+    {
+        // 清除 OEM：清掉 oem 段里所有「会被写进映像」的内容，
+        // 但保留档案目录（那是工具设置，不是 OEM 内容），也不动注册姓名/单位
+        // （它们与「系统信息」页共用，清这里等于清别的页）。
+        //
+        // 这里**不能**调 saveTab：saveTab 会照着还留着旧文字的编辑框把值写回去，
+        // 清洗动作等于没做（上一版就是这么错的）。正确顺序是
+        // 「清配置 → 按配置重装控件」。
+        const std::string profileDir = state.cfg->oem.profileDir;
+        state.cfg->oem = osp::config::OemSettings{};
+        state.cfg->oem.profileDir = profileDir;
+        loadTabInto(state, state.current);
+        page.dirty = false;
+        setStatus(
+            state,
+            "已清除 OEM 信息（厂商/型号/支持/图片/IE "
+            "标题与底部/开始菜单）；注册姓名与单位属于系统信息页，未动"
+        );
+        return;
+    }
+    if (action == "tamperAdd")
+    {
+        addTamperEntry(state);
+        return;
+    }
+}
+
+void tmffunOnAction(void* ctx, const std::string& id)
+{
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr)
+    {
+        return;
+    }
+    // 页签头（t<序号>）：切页
+    if (id.size() >= 2 && id[0] == 't' && id[1] >= '0' && id[1] <= '9')
+    {
+        showTab(*state, std::atoi(id.c_str() + 1));
+        return;
+    }
+    handleClick(*state, id);
+}
+
+void tmffunOnToggle(void* ctx, const std::string& id, bool checked)
+{
+    (void)checked;
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr)
+    {
+        return;
+    }
+    int tab = 0;
+    int index = 0;
+    if (!parseControlName(id, tab, index))
+    {
+        return;
+    }
+    const ControlSpec* spec = specAt(tab, index);
+    if (spec == nullptr || std::string(spec->kind) != "check")
+    {
+        return;
+    }
+    if (spec->binding != nullptr && std::string(spec->binding) == "deploy.enableHotkeys")
+    {
+        updateHotkeyEnablement(*state, tab);
+    }
+}
+
+void tmffunOnCombo(void* ctx, const std::string& id, int index)
+{
+    (void)index;
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr)
+    {
+        return;
+    }
+    int tab = 0;
+    int control = 0;
+    if (!parseControlName(id, tab, control))
+    {
+        return;
+    }
+    const ControlSpec* spec = specAt(tab, control);
+    if (spec == nullptr || spec->id == nullptr)
+    {
+        return;
+    }
+    // 品牌下拉选一项就立刻套用档案（SC 的 Cb_OemManufacturerlist OnChange 就是这个）。
+    if (std::string(spec->id) == "Cb_OemManufacturerlist")
+    {
+        DuiCtl combo =
+            state->pages[static_cast<std::size_t>(tab)].controls[static_cast<std::size_t>(control)];
+        const std::string brandMessage = applyBrandSelection(*state, tab, combo);
+        if (!brandMessage.empty())
+        {
+            setStatus(*state, brandMessage);
+        }
+        refreshOemSupportMemo(*state, tab);
+    }
+}
+
+void tmffunOnEdit(void* ctx, const std::string& id, const std::string& text)
+{
+    (void)text;
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr)
+    {
+        return;
+    }
+    int tab = 0;
+    int control = 0;
+    if (!parseControlName(id, tab, control))
+    {
+        return;
+    }
+    const ControlSpec* spec = specAt(tab, control);
+    if (spec == nullptr || spec->id == nullptr)
+    {
+        return;
+    }
+    const std::string editId = spec->id;
+    if (editId == "Ed_OemTel" || editId == "Ed_Oemservicetime" || editId == "Ed_OemUrl")
+    {
+        refreshOemSupportMemo(*state, tab);
+    }
+}
+
+void tmffunOnMenu(void* ctx, const std::string& id)
+{
+    // 防篡改清单的右键菜单：删除 / 删除所有（对应图纸的 Tampering_menu）
+    auto* state = static_cast<DialogState*>(ctx);
+    if (state == nullptr)
+    {
+        return;
+    }
+    int tab = 0;
+    int control = 0;
+    if (!parseControlName(id, tab, control))
+    {
+        return;
+    }
+    const ControlSpec* spec = specAt(tab, control);
+    if (spec == nullptr || spec->id == nullptr || std::string(spec->id) != "Lv_Tampering")
+    {
+        return;
+    }
+    DuiCtl list = state->pages[static_cast<std::size_t>(tab)].controls[static_cast<std::size_t>(control)];
+    if (list == nullptr)
+    {
+        return;
+    }
+    HMENU menu = ::CreatePopupMenu();
+    if (menu == nullptr)
+    {
+        return;
+    }
+    ::AppendMenuW(menu, MF_STRING, kIdcTamperDelete, L"删除(&D)");
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING, kIdcTamperDeleteAll, L"删除所有(&A)");
+    POINT cursor = {};
+    ::GetCursorPos(&cursor);
+    const int command = ::TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, state->window, nullptr
+    );
+    ::DestroyMenu(menu);
+    if (command == kIdcTamperDelete)
+    {
+        deleteTamperEntries(*state, list, false);
+    }
+    else if (command == kIdcTamperDeleteAll)
+    {
+        deleteTamperEntries(*state, list, true);
+    }
+}
+
+// 外层仍是原生对话框窗口（标题栏 / 关闭照旧），客户区由 DuiXmlHost 铺 duilib 控件树。
 LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     auto* state = reinterpret_cast<DialogState*>(::GetWindowLongPtrW(wnd, GWLP_USERDATA));
@@ -2073,449 +2578,22 @@ LRESULT CALLBACK tmffunProc(HWND wnd, UINT message, WPARAM wParam, LPARAM lParam
         {
             return -1;
         }
-        buildTabs(*state, wnd);
-        return 0;
-    }
-    case WM_NOTIFY: {
-        auto* header = reinterpret_cast<LPNMHDR>(lParam);
-        if (state != nullptr && header != nullptr && header->code == NM_RCLICK)
+        state->window = wnd;
+        if (!buildContent(*state, wnd))
         {
-            // 防篡改清单的右键菜单：删除 / 删除所有（对应图纸的 Tampering_menu）
-            HWND list = findControl(*state, "Lv_Tampering");
-            if (list != nullptr && header->hwndFrom == list)
-            {
-                HMENU menu = ::CreatePopupMenu();
-                if (menu != nullptr)
-                {
-                    ::AppendMenuW(menu, MF_STRING, kIdcTamperDelete, L"删除(&D)");
-                    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                    ::AppendMenuW(menu, MF_STRING, kIdcTamperDeleteAll, L"删除所有(&A)");
-                    POINT cursor = {};
-                    ::GetCursorPos(&cursor);
-                    const int command = ::TrackPopupMenu(
-                        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, wnd, nullptr
-                    );
-                    ::DestroyMenu(menu);
-                    if (command == kIdcTamperDelete)
-                    {
-                        deleteTamperEntries(*state, list, false);
-                    }
-                    else if (command == kIdcTamperDeleteAll)
-                    {
-                        deleteTamperEntries(*state, list, true);
-                    }
-                }
-            }
-            return 0;
-        }
-        if (state != nullptr && header != nullptr && header->idFrom == kIdcTabs &&
-            header->code == TCN_SELCHANGE)
-        {
-            const int selected = static_cast<int>(::SendMessageW(state->tabs, TCM_GETCURSEL, 0, 0));
-            showTab(*state, selected);
-        }
-        return 0;
-    }
-    case WM_COMMAND: {
-        if (state == nullptr)
-        {
-            return 0;
-        }
-        const int id = LOWORD(wParam);
-        const int notify = HIWORD(wParam);
-        // 品牌下拉选一项就立刻套用档案（SC 的 Cb_OemManufacturerlist OnChange 就是这个）。
-        // 其它控件仍只认 BN_CLICKED：超时类通知不该触发「保存」这类动作。
-        if (notify == CBN_SELCHANGE)
-        {
-            const int comboIndex = id - kIdcFirstControl;
-            const ControlSpec* comboSpec = specAt(state->current, comboIndex);
-            if (comboSpec != nullptr && std::string(comboSpec->id) == "Cb_OemManufacturerlist")
-            {
-                TabPageState& comboPage = state->pages[static_cast<std::size_t>(state->current)];
-                const std::string brandMessage = applyBrandSelection(
-                    *state, state->current, comboPage.controls[static_cast<std::size_t>(comboIndex)]
-                );
-                if (!brandMessage.empty())
-                {
-                    setStatus(*state, brandMessage);
-                }
-                refreshOemSupportMemo(*state, state->current);
-                return 0;
-            }
-            return 0;
-        }
-        if (notify == EN_CHANGE)
-        {
-            const int editIndex = id - kIdcFirstControl;
-            const ControlSpec* editSpec = specAt(state->current, editIndex);
-            if (editSpec != nullptr)
-            {
-                const std::string editId = editSpec->id;
-                if (editId == "Ed_OemTel" || editId == "Ed_Oemservicetime" || editId == "Ed_OemUrl")
-                {
-                    refreshOemSupportMemo(*state, state->current);
-                }
-            }
-            return 0;
-        }
-        if (notify != BN_CLICKED)
-        {
-            return 0;
-        }
-        const int index = id - kIdcFirstControl;
-        const ControlSpec* spec = specAt(state->current, index);
-        if (spec == nullptr)
-        {
-            return 0;
-        }
-        const TabSpec* tabSpec = kTabs[state->current];
-        TabPageState& page = state->pages[static_cast<std::size_t>(state->current)];
-        if (std::string(spec->kind) == "radio")
-        {
-            HWND handle = page.controls[static_cast<std::size_t>(index)];
-            // 点已选中的那个 = 取消，全部不选由调用方解释（虚拟内存 = 系统管理）
-            const bool wasChecked = ::SendMessageW(handle, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            const std::string group = spec->radioGroup == nullptr ? std::string() : spec->radioGroup;
-            for (int i = 0; i < tabSpec->controlCount; ++i)
-            {
-                const ControlSpec& other = tabSpec->controls[i];
-                if (std::string(other.kind) != "radio")
-                {
-                    continue;
-                }
-                const std::string otherGroup = other.radioGroup == nullptr ? std::string() : other.radioGroup;
-                if (otherGroup != group)
-                {
-                    continue;
-                }
-                HWND sibling = page.controls[static_cast<std::size_t>(i)];
-                if (sibling != nullptr)
-                {
-                    const bool wantChecked = i == index && !wasChecked;
-                    ::SendMessageW(sibling, BM_SETCHECK, wantChecked ? BST_CHECKED : BST_UNCHECKED, 0);
-                }
-            }
-            page.dirty = true;
-            refreshPagefileStatus(*state);
-            return 0;
-        }
-        if (spec->binding != nullptr && std::string(spec->binding) == "deploy.enableHotkeys")
-        {
-            updateHotkeyEnablement(*state, state->current);
-        }
-        const std::string action = spec->action == nullptr ? std::string() : spec->action;
-        if (action == "close")
-        {
-            ::DestroyWindow(wnd);
-            return 0;
-        }
-        if (action == "save")
-        {
-            std::string error;
-            if (saveTab(*state, state->current, error))
-            {
-                setStatus(*state, "已保存");
-            }
-            else
-            {
-                setStatus(*state, "保存失败：" + error);
-            }
-            return 0;
-        }
-        if (action == "hotfixBrowse")
-        {
-            HWND edit = findControl(*state, "Ed_Hotfixpath");
-            HWND list = findControl(*state, "Lv_Hotfix");
-            if (edit == nullptr || list == nullptr)
-            {
-                return 0;
-            }
-            browseFor(wnd, edit);
-            wchar_t buffer[MAX_PATH * 4] = {};
-            ::GetWindowTextW(edit, buffer, MAX_PATH * 4);
-            const std::string directory = narrow(buffer);
-            const osp::hotfix::ScanResult scanned = osp::hotfix::scanDirectory(directory);
-            if (!scanned.ok)
-            {
-                fillHotfixList(list, {});
-                setStatus(*state, scanned.error);
-                return 0;
-            }
-            fillHotfixList(list, scanned.packages);
-            setStatus(
-                *state, "找到 " + std::to_string(scanned.packages.size()) + " 个补丁（.msu / .cab / .exe）"
-            );
-            return 0;
-        }
-        if (action == "hotfixInstall")
-        {
-            HWND edit = findControl(*state, "Ed_Hotfixpath");
-            HWND list = findControl(*state, "Lv_Hotfix");
-            if (edit == nullptr || list == nullptr)
-            {
-                return 0;
-            }
-            wchar_t buffer[MAX_PATH * 4] = {};
-            ::GetWindowTextW(edit, buffer, MAX_PATH * 4);
-            const std::string directory = narrow(buffer);
-            if (directory.empty())
-            {
-                showMessageDialog(wnd, "先选择补丁所在目录", MessageKind::Info);
-                return 0;
-            }
-            const osp::hotfix::Plan plan = osp::hotfix::build(directory, std::string());
-            if (!plan.ok)
-            {
-                showMessageDialog(wnd, plan.error, MessageKind::Info);
-                return 0;
-            }
-            fillHotfixList(list, plan.packages);
-            if (plan.packages.empty())
-            {
-                showMessageDialog(wnd, "目录里没有 .msu / .cab / .exe 补丁", MessageKind::Info);
-                return 0;
-            }
-            ::UpdateWindow(list);
-            const osp::hotfix::RunResult result = osp::hotfix::install(plan);
-            std::vector<std::string> states(plan.packages.size(), "失败");
-            for (std::size_t i = 0; i < plan.packages.size(); ++i)
-            {
-                for (const std::string& line : result.log)
-                {
-                    if (line.rfind("成功  " + plan.packages[i].name, 0) == 0)
-                    {
-                        states[i] = "已安装";
-                        break;
-                    }
-                }
-            }
-            fillHotfixList(list, plan.packages, states);
-
-            std::string summaryText;
-            for (const std::string& line : result.log)
-            {
-                summaryText += line + "\r\n";
-            }
-            summaryText += "\r\n";
-            if (result.ok)
-            {
-                // SC 的 Installhotfixed 原文
-                summaryText += std::to_string(result.installed) + " 个补丁已安装完成,请重启计算机!";
-            }
-            else
-            {
-                summaryText += "安装失败（成功 " + std::to_string(result.installed) + "，失败 " +
-                    std::to_string(result.failed) + "）";
-            }
-            setStatus(*state, result.ok ? "补丁安装完成" : "补丁安装有失败项");
-            showMessageDialog(wnd, summaryText, MessageKind::Info);
-            return 0;
-        }
-        if (action == "browseFile")
-        {
-            // 选一个文件写进本页的 Ed_Tampering（role=tamperPath）
-            if (state->current < 0)
-            {
-                return 0;
-            }
-            HWND edit = nullptr;
-            for (int i = 0; i < kTabs[state->current]->controlCount; ++i)
-            {
-                if (std::string(kTabs[state->current]->controls[i].role) == "tamperPath")
-                {
-                    edit = state->pages[static_cast<std::size_t>(state->current)]
-                               .controls[static_cast<std::size_t>(i)];
-                }
-            }
-            if (edit != nullptr)
-            {
-                wchar_t path[MAX_PATH * 4] = {};
-                OPENFILENAMEW ofn = {};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = wnd;
-                ofn.lpstrFile = path;
-                ofn.nMaxFile = MAX_PATH * 4;
-                ofn.lpstrFilter = L"所有文件\0*.*\0";
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                if (::GetOpenFileNameW(&ofn) != FALSE)
-                {
-                    ::SetWindowTextW(edit, path);
-                }
-            }
-            return 0;
-        }
-        if (action == "color")
-        {
-            // 取色（SC 的 Btn_DM1_FontColorSet 一类）：把选中的颜色写回同一个绑定的编辑框。
-            // 颜色统一存 #RRGGBB，和 deploy.fontColor 一致 —— 部署端只用一种解析函数。
-            HWND edit = spec->binding == nullptr ? nullptr : findBoundEdit(*state, spec->binding);
-            if (edit == nullptr)
-            {
-                setStatus(*state, "取色失败：找不到对应的编辑框");
-                return 0;
-            }
-            wchar_t current[32] = {};
-            ::GetWindowTextW(edit, current, 32);
-            COLORREF initial = RGB(240, 240, 240);
-            parseHexColorText(narrow(current), initial);
-            COLORREF chosen[16] = {initial};
-            CHOOSECOLORW picker = {};
-            picker.lStructSize = sizeof(picker);
-            picker.hwndOwner = wnd;
-            picker.rgbResult = initial;
-            picker.lpCustColors = chosen;
-            picker.Flags = CC_FULLOPEN | CC_RGBINIT;
-            if (::ChooseColorW(&picker) != FALSE)
-            {
-                char text[16] = {};
-                std::snprintf(
-                    text,
-                    sizeof(text),
-                    "#%02X%02X%02X",
-                    GetRValue(picker.rgbResult),
-                    GetGValue(picker.rgbResult),
-                    GetBValue(picker.rgbResult)
-                );
-                ::SetWindowTextW(edit, wide(text).c_str());
-                page.dirty = true;
-                setStatus(*state, std::string("已选颜色 ") + text + "，点保存生效");
-            }
-            return 0;
-        }
-        if (action == "browse")
-        {
-            // 进度条自定义样式的两张图（SC 的 Ed_PbtypeDiybg / Ed_PbtypeDiypro）
-            HWND edit = spec->binding == nullptr ? nullptr : findBoundEdit(*state, spec->binding);
-            if (edit == nullptr)
-            {
-                return 0;
-            }
-            wchar_t path[MAX_PATH * 4] = {};
-            OPENFILENAMEW ofn = {};
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner = wnd;
-            ofn.lpstrFile = path;
-            ofn.nMaxFile = MAX_PATH * 4;
-            ofn.lpstrFilter = L"图片文件\0*.bmp;*.png;*.jpg;*.jpeg\0所有文件\0*.*\0";
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-            if (::GetOpenFileNameW(&ofn) != FALSE)
-            {
-                ::SetWindowTextW(edit, path);
-                page.dirty = true;
-            }
-            return 0;
-        }
-        if (action == "browseOemLogo")
-        {
-            // 厂商图片：只选文件，路径写进 oem.logo
-            HWND edit = findBoundEdit(*state, "oem.logo");
-            if (edit != nullptr)
-            {
-                wchar_t path[MAX_PATH * 4] = {};
-                OPENFILENAMEW ofn = {};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = wnd;
-                ofn.lpstrFile = path;
-                ofn.nMaxFile = MAX_PATH * 4;
-                // 只认 BMP：系统属性读的就是 .bmp，选个 jpg 进来等于「存了不生效」
-                ofn.lpstrFilter = L"位图(*.bmp)\0*.bmp\0所有文件\0*.*\0";
-                ofn.lpstrDefExt = L"bmp";
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                if (::GetOpenFileNameW(&ofn) != FALSE)
-                {
-                    ::SetWindowTextW(edit, path);
-                }
-            }
-            return 0;
-        }
-        if (action == "browseOemMenuIcon")
-        {
-            // 开始菜单项的图标：Windows 只认 .ico，所以过滤器给 .ico
-            HWND edit = findBoundEdit(*state, "oem.menuIcon");
-            if (edit != nullptr)
-            {
-                wchar_t path[MAX_PATH * 4] = {};
-                OPENFILENAMEW ofn = {};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = wnd;
-                ofn.lpstrFile = path;
-                ofn.nMaxFile = MAX_PATH * 4;
-                ofn.lpstrFilter = L"图标(*.ico)\0*.ico\0所有文件\0*.*\0";
-                ofn.lpstrDefExt = L"ico";
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-                if (::GetOpenFileNameW(&ofn) != FALSE)
-                {
-                    ::SetWindowTextW(edit, path);
-                    page.dirty = true;
-                }
-            }
-            return 0;
-        }
-        if (action == "oemPreview")
-        {
-            // 预览：把当前配置会生成的 OEM 段落原样摆出来，让人自己看
-            std::string error;
-            if (!saveTab(*state, state->current, error))
-            {
-                setStatus(*state, "预览前先修正：" + error);
-                return 0;
-            }
-            const std::string preview = osp::oem::buildPreviewText(
-                state->cfg->oem, state->cfg->systemInfo.registeredName, state->cfg->systemInfo.registeredOrg
-            );
-            osp::ui::showMessageDialog(wnd, preview, osp::ui::MessageKind::Info);
-            return 0;
-        }
-        if (action == "oemClear")
-        {
-            // 清除 OEM：清掉 oem 段里所有「会被写进映像」的内容，
-            // 但保留档案目录（那是工具设置，不是 OEM 内容），也不动注册姓名/单位
-            // （它们与「系统信息」页共用，清这里等于清别的页）。
-            //
-            // 这里**不能**调 saveTab：saveTab 会照着还留着旧文字的编辑框把值写回去，
-            // 清洗动作等于没做（上一版就是这么错的）。正确顺序是
-            // 「清配置 → 按配置重装控件」。
-            const std::string profileDir = state->cfg->oem.profileDir;
-            state->cfg->oem = osp::config::OemSettings{};
-            state->cfg->oem.profileDir = profileDir;
-            loadTabInto(*state, state->current);
-            page.dirty = false;
-            setStatus(
-                *state,
-                "已清除 OEM 信息（厂商/型号/支持/图片/IE "
-                "标题与底部/开始菜单）；注册姓名与单位属于系统信息页，未动"
-            );
-            return 0;
-        }
-        if (action == "tamperAdd")
-        {
-            addTamperEntry(*state, wnd);
-            return 0;
-        }
-        if (action == "browse")
-        {
-            // 浏览按钮和同页第一个 edit 配对（图纸里就是这个布局）
-            HWND edit = nullptr;
-            for (HWND handle : state->pages[static_cast<std::size_t>(state->current)].controls)
-            {
-                wchar_t cls[32] = {};
-                if (handle != nullptr && ::GetClassNameW(handle, cls, 32) > 0 &&
-                    std::wstring(cls) == L"Edit" && edit == nullptr)
-                {
-                    edit = handle;
-                }
-            }
-            if (edit != nullptr)
-            {
-                browseFor(wnd, edit);
-            }
-            return 0;
+            return -1;
         }
         return 0;
     }
     case WM_DESTROY:
         if (state != nullptr)
         {
+            if (state->host != nullptr)
+            {
+                state->host->destroy();
+                delete state->host;
+                state->host = nullptr;
+            }
             state->closed = true;
             ::SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
         }
@@ -2591,6 +2669,35 @@ HWND createWindow(void* ownerHwnd, DialogState* state, bool visible, bool withOw
     );
 }
 
+// 打开时把焦点给当前页第一个可编辑控件（否则键盘没有落点，Tab 走不动）
+void focusFirstControl(DialogState& state)
+{
+    if (state.current < 0 || state.host == nullptr)
+    {
+        return;
+    }
+    const TabSpec* tabSpec = kTabs[state.current];
+    if (tabSpec == nullptr || tabSpec->controls == nullptr)
+    {
+        return;
+    }
+    const TabPageState& page = state.pages[static_cast<std::size_t>(state.current)];
+    for (int i = 0; i < tabSpec->controlCount; ++i)
+    {
+        const std::string kind = tabSpec->controls[i].kind;
+        if (kind == "edit" || kind == "number" || kind == "check" || kind == "radio" || kind == "combo" ||
+            kind == "button")
+        {
+            DuiCtl control = page.controls[static_cast<std::size_t>(i)];
+            if (control != nullptr && duiIsVisible(control) && duiIsEnabled(control))
+            {
+                duiFocus(control);
+                return;
+            }
+        }
+    }
+}
+
 } // namespace
 
 int tmffunTabIndex(const std::string& tabId)
@@ -2615,22 +2722,24 @@ bool showTmffunDialog(void* ownerHwnd, config::Config& cfg, int initialTab)
     {
         return false;
     }
-    if (initialTab >= 0 && initialTab < kTabCount && state.tabs != nullptr)
+    if (initialTab >= 0 && initialTab < kTabCount && state.host != nullptr)
     {
-        ::SendMessageW(state.tabs, TCM_SETCURSEL, static_cast<WPARAM>(initialTab), 0);
         showTab(state, initialTab);
     }
+    focusFirstControl(state);
     centerOnOwner(dialog, static_cast<HWND>(ownerHwnd));
     ::EnableWindow(static_cast<HWND>(ownerHwnd), FALSE);
 
     MSG message = {};
     while (!state.closed && ::GetMessageW(&message, nullptr, 0, 0) > 0)
     {
-        if (::IsDialogMessageW(dialog, &message) == FALSE)
+        // Tab 切焦点 / 快捷键走 duilib 的预翻译（原来靠 IsDialogMessageW）
+        if (duiTranslateMessage(&message))
         {
-            ::TranslateMessage(&message);
-            ::DispatchMessageW(&message);
+            continue;
         }
+        ::TranslateMessage(&message);
+        ::DispatchMessageW(&message);
     }
 
     ::EnableWindow(static_cast<HWND>(ownerHwnd), TRUE);
@@ -2670,6 +2779,31 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
 
+    // 页签头与全部控件都走 duilib（ScTab / Sc* 自绘）：18 个页签头一个不能少，
+    // 且必须不再是系统的 Tab 控件（逻辑页签 = 我们的 ScTab，不再是 WC_TABCONTROLW）
+    if (state.host == nullptr)
+    {
+        detail = "TMFFUN 的 duilib 内容宿主没建出来";
+        ::DestroyWindow(dialog);
+        return false;
+    }
+    for (int tab = 0; tab < kTabCount; ++tab)
+    {
+        DuiCtl header = state.host->find(tabName(tab).c_str());
+        if (header == nullptr)
+        {
+            detail = "页签头 " + tabName(tab) + " 没建出来";
+            ::DestroyWindow(dialog);
+            return false;
+        }
+        if (tab == 0 && std::string(duiClass(header)) != "ScTab")
+        {
+            detail = std::string("页签头不是 duilib 自绘的 ScTab：") + duiClass(header);
+            ::DestroyWindow(dialog);
+            return false;
+        }
+    }
+
     // 三个已排页签的控件都要建出来
     const int documents = tmffunTabIndex("MlSkinTabSheet3");
     const int favorites = tmffunTabIndex("MlSkinTabSheet4");
@@ -2680,12 +2814,20 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
+    // 页内控件也都是 duilib 自绘（不再是原生 EDIT / COMBOBOX / SysListView32）
+    if (DuiCtl saveCtl = state.pages[static_cast<std::size_t>(documents)].status;
+        saveCtl != nullptr && std::string(duiClass(saveCtl)) != "ScLabel")
+    {
+        detail = std::string("状态行不是 duilib 自绘控件：") + duiClass(saveCtl);
+        ::DestroyWindow(dialog);
+        return false;
+    }
     for (int tab : {documents, favorites, pagefile})
     {
         const TabPageState& page = state.pages[static_cast<std::size_t>(tab)];
-        for (HWND handle : page.controls)
+        for (DuiCtl control : page.controls)
         {
-            if (handle == nullptr)
+            if (control == nullptr)
             {
                 detail = std::string("页签『") + kTabs[tab]->caption + "』有控件没建出来";
                 ::DestroyWindow(dialog);
@@ -2696,12 +2838,8 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 
     // 摆位核对：智能/指定两个单选的矩形必须与图纸一致
     const TabPageState& documentsPage = state.pages[static_cast<std::size_t>(documents)];
-    RECT smart = {};
-    RECT diy = {};
-    ::GetWindowRect(documentsPage.controls[0], &smart);
-    ::GetWindowRect(documentsPage.controls[1], &diy);
-    ::MapWindowPoints(nullptr, dialog, reinterpret_cast<LPPOINT>(&smart), 2);
-    ::MapWindowPoints(nullptr, dialog, reinterpret_cast<LPPOINT>(&diy), 2);
+    const RECT smart = duiRect(documentsPage.controls[0]);
+    const RECT diy = duiRect(documentsPage.controls[1]);
     // 图纸 19,37 与 19,140（相对页签内容区，这里允许内容区偏移，只校验两者纵向差 103）
     if (diy.top - smart.top != 103)
     {
@@ -2711,8 +2849,8 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
     }
 
     // 保存回写：把「指定转移目录」选上并填一个路径，保存后配置里应当是 diy + 该路径
-    HWND radioDiy = documentsPage.controls[1];
-    HWND editPath = nullptr;
+    DuiCtl radioDiy = documentsPage.controls[1];
+    DuiCtl editPath = nullptr;
     for (int i = 0; i < kTabs[documents]->controlCount; ++i)
     {
         if (std::string(kTabs[documents]->controls[i].id) == "Ed_MovePath")
@@ -2726,8 +2864,8 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
-    ::SendMessageW(radioDiy, BM_SETCHECK, BST_CHECKED, 0);
-    ::SetWindowTextW(editPath, L"D:\\DocsForTest");
+    duiSetChecked(radioDiy, true);
+    duiSetText(editPath, L"D:\\DocsForTest");
     state.current = documents;
     std::string error;
     if (!saveTab(state, documents, error))
@@ -2749,32 +2887,29 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
 
-    // 隐藏页的控件必须是 Tab 不可达：切到收藏夹后，转移文档页的单选要摘掉 WS_TABSTOP
+    // 隐藏页的控件必须隐掉（Tab 不可达、也点不到）：切到收藏夹后，转移文档页的单选不可见
     {
         showTab(state, favorites);
-        HWND hiddenRadio = state.pages[static_cast<std::size_t>(documents)].controls[0];
-        HWND visibleRadio = state.pages[static_cast<std::size_t>(favorites)].controls[0];
-        const LONG_PTR hiddenStyle = ::GetWindowLongPtrW(hiddenRadio, GWL_STYLE);
-        const LONG_PTR visibleStyle = ::GetWindowLongPtrW(visibleRadio, GWL_STYLE);
-        if ((hiddenStyle & WS_TABSTOP) != 0)
+        DuiCtl hiddenRadio = state.pages[static_cast<std::size_t>(documents)].controls[0];
+        DuiCtl visibleRadio = state.pages[static_cast<std::size_t>(favorites)].controls[0];
+        if (duiIsVisible(hiddenRadio))
         {
-            detail = "隐藏页的控件仍是 Tab 停点";
+            detail = "隐藏页的控件还是可见的（Tab / 鼠标会落到不存在的页上）";
             ::DestroyWindow(dialog);
             return false;
         }
-        if ((visibleStyle & WS_TABSTOP) == 0)
+        if (!duiIsVisible(visibleRadio))
         {
-            detail = "当前页的控件没有 Tab 停点";
+            detail = "当前页的控件不可见";
             ::DestroyWindow(dialog);
             return false;
         }
         showTab(state, documents);
     }
 
-    // 真点一次页签上的「保存」按钮：控件必须挂在对话框上，否则 WM_COMMAND 会
-    // 发给中间的 STATIC 容器然后被丢掉，表现是「按钮看得见但点了没反应」。
+    // 真点一次页签上的「保存」按钮：控件必须真的响应点击（经 duilib 通知回传）
     {
-        HWND saveButton = findControl(state, "Btn_MoveDocuments_Save");
+        DuiCtl saveButton = findControl(state, "Btn_MoveDocuments_Save");
         if (saveButton == nullptr)
         {
             detail = "转移文档页没有保存按钮";
@@ -2782,12 +2917,12 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             return false;
         }
         cfg.optimization.myDocumentsTarget.clear();
-        HWND editor = findControl(state, "Ed_MovePath");
-        ::SetWindowTextW(editor, L"D:\\点按钮写入");
-        ::SendMessageW(saveButton, BM_CLICK, 0, 0);
+        DuiCtl editor = findControl(state, "Ed_MovePath");
+        duiSetText(editor, L"D:\\点按钮写入");
+        duiClick(saveButton);
         if (cfg.optimization.myDocumentsTarget != "D:\\点按钮写入")
         {
-            detail = "点「保存」按钮没有落到配置（按钮消息没到对话框）";
+            detail = "点「保存」按钮没有落到配置（按钮点击没回传）";
             ::DestroyWindow(dialog);
             return false;
         }
@@ -2795,9 +2930,9 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 
     // 虚拟内存大小：两个都不选 = 由系统管理（再点一次已选中的单选）
     {
-        state.current = pagefile; // findControl 按当前页找，先切过来
-        HWND radioFixed = findControl(state, "Rb_PageFileconstValue");
-        HWND radioMultiplier = findControl(state, "Rb_PageFilevarValue");
+        showTab(state, pagefile); // findControl 按当前页找，且点击要落在可见控件上
+        DuiCtl radioFixed = findControl(state, "Rb_PageFileconstValue");
+        DuiCtl radioMultiplier = findControl(state, "Rb_PageFilevarValue");
         if (radioFixed == nullptr || radioMultiplier == nullptr)
         {
             detail = "虚拟内存页缺少大小单选";
@@ -2805,15 +2940,15 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             return false;
         }
         // 先选「固定值」并保存
-        ::SendMessageW(radioFixed, BM_SETCHECK, BST_CHECKED, 0);
-        ::SendMessageW(radioMultiplier, BM_SETCHECK, BST_UNCHECKED, 0);
-        if (HWND fixedMin = findControl(state, "Ed_PageFileCMinisize"); fixedMin != nullptr)
+        duiSetChecked(radioFixed, true);
+        duiSetChecked(radioMultiplier, false);
+        if (DuiCtl fixedMin = findControl(state, "Ed_PageFileCMinisize"); fixedMin != nullptr)
         {
-            ::SetWindowTextW(fixedMin, L"4096");
+            duiSetText(fixedMin, L"4096");
         }
-        if (HWND fixedMax = findControl(state, "Ed_PageFileCMaxsize"); fixedMax != nullptr)
+        if (DuiCtl fixedMax = findControl(state, "Ed_PageFileCMaxsize"); fixedMax != nullptr)
         {
-            ::SetWindowTextW(fixedMax, L"8192");
+            duiSetText(fixedMax, L"8192");
         }
         if (!saveTab(state, pagefile, error) || cfg.optimization.pageFileSizeMode != "fixed")
         {
@@ -2822,7 +2957,7 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             return false;
         }
         // 再点一次同一个单选 -> 取消 -> 保存成 system
-        ::SendMessageW(radioFixed, BM_CLICK, 0, 0);
+        duiClick(radioFixed);
         if (!saveTab(state, pagefile, error))
         {
             detail = "取消选中后保存失败：" + error;
@@ -2839,7 +2974,7 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 
     // 切页签不能丢未保存的输入：改了转移文档的路径，切走再切回来要还在
     {
-        HWND pathEdit = nullptr;
+        DuiCtl pathEdit = nullptr;
         for (int i = 0; i < kTabs[documents]->controlCount; ++i)
         {
             if (std::string(kTabs[documents]->controls[i].id) == "Ed_MovePath")
@@ -2853,14 +2988,12 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             ::DestroyWindow(dialog);
             return false;
         }
-        ::SetWindowTextW(pathEdit, L"D:\\未保存也要留着");
+        duiSetText(pathEdit, L"D:\\未保存也要留着");
         showTab(state, favorites);
         showTab(state, documents);
-        wchar_t buffer[256] = {};
-        ::GetWindowTextW(pathEdit, buffer, 256);
-        if (narrow(buffer) != "D:\\未保存也要留着")
+        if (narrow(duiText(pathEdit)) != "D:\\未保存也要留着")
         {
-            detail = "切页签把未保存的输入丢了：" + narrow(buffer);
+            detail = "切页签把未保存的输入丢了：" + narrow(duiText(pathEdit));
             ::DestroyWindow(dialog);
             return false;
         }
@@ -2868,9 +3001,9 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 
     // 虚拟内存页的校验：最小倍数大于最大倍数要拦住
     const TabPageState& pagePage = state.pages[static_cast<std::size_t>(pagefile)];
-    HWND minMult = nullptr;
-    HWND maxMult = nullptr;
-    HWND radioMult = nullptr;
+    DuiCtl minMult = nullptr;
+    DuiCtl maxMult = nullptr;
+    DuiCtl radioMult = nullptr;
     for (int i = 0; i < kTabs[pagefile]->controlCount; ++i)
     {
         const std::string id = kTabs[pagefile]->controls[i].id;
@@ -2893,9 +3026,9 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
-    ::SendMessageW(radioMult, BM_SETCHECK, BST_CHECKED, 0);
-    ::SetWindowTextW(minMult, L"4");
-    ::SetWindowTextW(maxMult, L"2");
+    duiSetChecked(radioMult, true);
+    duiSetText(minMult, L"4");
+    duiSetText(maxMult, L"2");
     if (saveTab(state, pagefile, error))
     {
         detail = "最小倍数 4 > 最大倍数 2 竟然保存成功";
@@ -2911,8 +3044,8 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 
     // 倍数额必须接受小数：SC 的这两个框是浮点（1.5 倍是常见写法），
     // 用 toInt 会把它悄悄截成 1 —— 那种「看着存了、其实少一半」的错最难查。
-    ::SetWindowTextW(minMult, L"1.5");
-    ::SetWindowTextW(maxMult, L"3");
+    duiSetText(minMult, L"1.5");
+    duiSetText(maxMult, L"3");
     if (!saveTab(state, pagefile, error))
     {
         detail = "小数倍数保存失败：" + error;
@@ -2941,14 +3074,14 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
     const TabPageState& ipPage = state.pages[static_cast<std::size_t>(ipTab)];
-    HWND radioRandom = nullptr;
-    HWND editBase = nullptr;
-    HWND editFrom = nullptr;
-    HWND editTo = nullptr;
+    DuiCtl radioRandom = nullptr;
+    DuiCtl editBase = nullptr;
+    DuiCtl editFrom = nullptr;
+    DuiCtl editTo = nullptr;
     for (int i = 0; i < kTabs[ipTab]->controlCount; ++i)
     {
         const std::string id = kTabs[ipTab]->controls[i].id;
-        HWND handle = ipPage.controls[static_cast<std::size_t>(i)];
+        DuiCtl handle = ipPage.controls[static_cast<std::size_t>(i)];
         if (id == "Rb_SetRandomip")
         {
             radioRandom = handle;
@@ -2972,10 +3105,10 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
-    ::SendMessageW(radioRandom, BM_SETCHECK, BST_CHECKED, 0);
-    ::SetWindowTextW(editBase, L"192.168.1");
-    ::SetWindowTextW(editFrom, L"2");
-    ::SetWindowTextW(editTo, L"254");
+    duiSetChecked(radioRandom, true);
+    duiSetText(editBase, L"192.168.1");
+    duiSetText(editFrom, L"2");
+    duiSetText(editTo, L"254");
     state.current = ipTab;
     if (!saveTab(state, ipTab, error))
     {
@@ -3000,8 +3133,8 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
     const TabPageState& lockPage = state.pages[static_cast<std::size_t>(lockTab)];
-    HWND pathEdit = nullptr;
-    HWND list = nullptr;
+    DuiCtl pathEdit = nullptr;
+    DuiCtl list = nullptr;
     for (int i = 0; i < kTabs[lockTab]->controlCount; ++i)
     {
         const std::string role =
@@ -3021,6 +3154,12 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
+    if (std::string(duiClass(list)) != "ScList")
+    {
+        detail = std::string("防篡改清单不是 duilib 自绘列表：") + duiClass(list);
+        ::DestroyWindow(dialog);
+        return false;
+    }
 
     // 用自身可执行文件当样本：它一定存在、一定能读
     wchar_t selfPath[MAX_PATH] = {};
@@ -3030,10 +3169,10 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
-    ::SetWindowTextW(pathEdit, selfPath);
+    duiSetText(pathEdit, selfPath);
     state.current = lockTab;
     const std::size_t before = cfg.deploy.tamperFiles.size();
-    addTamperEntry(state, dialog);
+    addTamperEntry(state);
     if (cfg.deploy.tamperFiles.size() != before + 1)
     {
         detail = "防篡改条目没加上（当前 " + std::to_string(cfg.deploy.tamperFiles.size()) + " 条）";
@@ -3048,15 +3187,15 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
     // 重复添加要被拦住
-    ::SetWindowTextW(pathEdit, selfPath);
-    addTamperEntry(state, dialog);
+    duiSetText(pathEdit, selfPath);
+    addTamperEntry(state);
     if (cfg.deploy.tamperFiles.size() != before + 1)
     {
         detail = "同一个文件被重复加入清单";
         ::DestroyWindow(dialog);
         return false;
     }
-    if (::SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) != static_cast<LRESULT>(before + 1))
+    if (duiListCount(list) != static_cast<int>(before + 1))
     {
         detail = "清单里显示的行数与配置不一致";
         ::DestroyWindow(dialog);
@@ -3065,11 +3204,7 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 
     // 删除：删掉选中的那条，清单要跟着少一行
     state.current = lockTab;
-    ::SendMessageW(list, LVM_SETITEMSTATE, 0, 0);
-    LVITEMW select = {};
-    select.state = LVIS_SELECTED | LVIS_FOCUSED;
-    select.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-    ::SendMessageW(list, LVM_SETITEMSTATE, static_cast<WPARAM>(before), reinterpret_cast<LPARAM>(&select));
+    duiListSelect(list, static_cast<int>(before));
     deleteTamperEntries(state, list, false);
     if (cfg.deploy.tamperFiles.size() != before)
     {
@@ -3096,21 +3231,21 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
-    state.current = oemTab;
-    HWND oemManufacturer = findBoundEdit(state, "oem.manufacturer");
-    HWND oemModel = findBoundEdit(state, "oem.model");
-    HWND oemPhone = findBoundEdit(state, "oem.supportPhone");
-    HWND oemTitle = findBoundEdit(state, "oem.ieTitle");
+    showTab(state, oemTab);
+    DuiCtl oemManufacturer = findBoundEdit(state, "oem.manufacturer");
+    DuiCtl oemModel = findBoundEdit(state, "oem.model");
+    DuiCtl oemPhone = findBoundEdit(state, "oem.supportPhone");
+    DuiCtl oemTitle = findBoundEdit(state, "oem.ieTitle");
     if (oemManufacturer == nullptr || oemModel == nullptr || oemPhone == nullptr || oemTitle == nullptr)
     {
         detail = "OEM 页缺少输入框";
         ::DestroyWindow(dialog);
         return false;
     }
-    ::SetWindowTextW(oemManufacturer, L"TestBrand");
-    ::SetWindowTextW(oemModel, L"Model-X");
-    ::SetWindowTextW(oemPhone, L"400-000-0000");
-    ::SetWindowTextW(oemTitle, L"TestBrand 定制系统");
+    duiSetText(oemManufacturer, L"TestBrand");
+    duiSetText(oemModel, L"Model-X");
+    duiSetText(oemPhone, L"400-000-0000");
+    duiSetText(oemTitle, L"TestBrand 定制系统");
     if (!saveTab(state, oemTab, error))
     {
         detail = "保存 OEM 页失败：" + error;
@@ -3169,28 +3304,22 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         cfg.oem.profileDir = narrow(root.c_str());
         cfg.oem.presetBrand.clear();
         loadTabInto(state, oemTab);
-        HWND brandCombo = findControl(state, "Cb_OemManufacturerlist");
+        DuiCtl brandCombo = findControl(state, "Cb_OemManufacturerlist");
         if (brandCombo == nullptr)
         {
             detail = "OEM 页没有「预设品牌标识」下拉";
             ::DestroyWindow(dialog);
             return false;
         }
-        const LRESULT brandCount = ::SendMessageW(brandCombo, CB_GETCOUNT, 0, 0);
+        const int brandCount = duiComboCount(brandCombo);
         if (brandCount != 3)
         {
             detail = "预设品牌下拉应有 3 项（不预设 + 两个品牌），实际 " + std::to_string(brandCount);
             ::DestroyWindow(dialog);
             return false;
         }
-        // 选中第 1 项（第一个品牌 BrandA），按真实通知路径告诉父窗口
-        ::SendMessageW(brandCombo, CB_SETCURSEL, 1, 0);
-        ::SendMessageW(
-            dialog,
-            WM_COMMAND,
-            MAKEWPARAM(::GetDlgCtrlID(brandCombo), CBN_SELCHANGE),
-            reinterpret_cast<LPARAM>(brandCombo)
-        );
+        // 选中第 1 项（第一个品牌 BrandA），走 duilib 的下拉选择通知
+        duiComboSelect(brandCombo, 1);
         pumpUiMessages(2);
         if (cfg.oem.manufacturer != "品牌甲" || cfg.oem.model != "型号甲")
         {
@@ -3205,25 +3334,17 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             return false;
         }
         // 控件里也要真的换成新值（不是只改内存里的配置）
-        wchar_t brandText[256] = {};
-        if (HWND edit = findControl(state, "Ed_OemManufacturer"); edit != nullptr)
+        if (DuiCtl edit = findControl(state, "Ed_OemManufacturer"); edit != nullptr)
         {
-            ::GetWindowTextW(edit, brandText, 256);
-            if (narrow(brandText) != "品牌甲")
+            if (narrow(duiText(edit)) != "品牌甲")
             {
-                detail = std::string("选品牌后编辑框没更新：") + narrow(brandText);
+                detail = "选品牌后编辑框没更新：" + narrow(duiText(edit));
                 ::DestroyWindow(dialog);
                 return false;
             }
         }
         // 选回「（不预设）」只清掉记住的品牌键，各格内容保持用户已经填的样子
-        ::SendMessageW(brandCombo, CB_SETCURSEL, 0, 0);
-        ::SendMessageW(
-            dialog,
-            WM_COMMAND,
-            MAKEWPARAM(::GetDlgCtrlID(brandCombo), CBN_SELCHANGE),
-            reinterpret_cast<LPARAM>(brandCombo)
-        );
+        duiComboSelect(brandCombo, 0);
         pumpUiMessages(2);
         if (!cfg.oem.presetBrand.empty() || cfg.oem.manufacturer != "品牌甲")
         {
@@ -3238,14 +3359,14 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
     // 清除等于没做，这条断言就是为抓它写的。
     cfg.systemInfo.registeredName = "保留我";
     {
-        HWND clearButton = findControl(state, "Btn_OemClear");
+        DuiCtl clearButton = findControl(state, "Btn_OemClear");
         if (clearButton == nullptr)
         {
             detail = "OEM 页没有「清除OEM」按钮";
             ::DestroyWindow(dialog);
             return false;
         }
-        ::SendMessageW(clearButton, BM_CLICK, 0, 0);
+        duiClick(clearButton);
         pumpUiMessages(2);
         if (!cfg.oem.manufacturer.empty() || !cfg.oem.model.empty() || !cfg.oem.supportPhone.empty() ||
             !cfg.oem.logo.empty() || !cfg.oem.ieTitle.empty() || !cfg.oem.menuName.empty())
@@ -3260,13 +3381,11 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             ::DestroyWindow(dialog);
             return false;
         }
-        wchar_t cleared[256] = {};
-        if (HWND manufacturer = findControl(state, "Ed_OemManufacturer"); manufacturer != nullptr)
+        if (DuiCtl manufacturer = findControl(state, "Ed_OemManufacturer"); manufacturer != nullptr)
         {
-            ::GetWindowTextW(manufacturer, cleared, 256);
-            if (cleared[0] != L'\0')
+            if (!duiText(manufacturer).empty())
             {
-                detail = std::string("清除OEM 之后编辑框里还写着：") + narrow(cleared);
+                detail = std::string("清除OEM 之后编辑框里还写着：") + narrow(duiText(manufacturer));
                 ::DestroyWindow(dialog);
                 return false;
             }
@@ -3282,15 +3401,15 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         return false;
     }
     state.current = advTab;
-    HWND autoLogon = nullptr;
-    HWND logonCount = nullptr;
-    HWND hijackTerminate = nullptr;
-    HWND showTip = nullptr;
-    HWND brandInfo = nullptr;
+    DuiCtl autoLogon = nullptr;
+    DuiCtl logonCount = nullptr;
+    DuiCtl hijackTerminate = nullptr;
+    DuiCtl showTip = nullptr;
+    DuiCtl brandInfo = nullptr;
     for (int i = 0; i < kTabs[advTab]->controlCount; ++i)
     {
         const std::string id = kTabs[advTab]->controls[i].id;
-        HWND handle = state.pages[static_cast<std::size_t>(advTab)].controls[static_cast<std::size_t>(i)];
+        DuiCtl handle = state.pages[static_cast<std::size_t>(advTab)].controls[static_cast<std::size_t>(i)];
         if (id == "SA_Swb_AdminAutoLogon")
         {
             autoLogon = handle;
@@ -3319,11 +3438,11 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         ::DestroyWindow(dialog);
         return false;
     }
-    ::SendMessageW(autoLogon, BM_SETCHECK, BST_CHECKED, 0);
-    ::SetWindowTextW(logonCount, L"3");
-    ::SendMessageW(hijackTerminate, BM_SETCHECK, BST_CHECKED, 0);
-    ::SendMessageW(showTip, BM_SETCHECK, BST_UNCHECKED, 0);
-    ::SendMessageW(brandInfo, BM_SETCHECK, BST_CHECKED, 0);
+    duiSetChecked(autoLogon, true);
+    duiSetText(logonCount, L"3");
+    duiSetChecked(hijackTerminate, true);
+    duiSetChecked(showTip, false);
+    duiSetChecked(brandInfo, true);
     if (!saveTab(state, advTab, error))
     {
         detail = "保存封装高级设置页失败：" + error;
@@ -3357,11 +3476,11 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         }
         showTab(state, sheet2);
         state.current = sheet2;
-        HWND openHotkey = findControl(state, "Cb_Openhotkey");
-        HWND hotkeyGroup = findControl(state, "Gb_Hotkeyinfo");
-        HWND hotkey1Key = findControl(state, "Cb_Hotkey1key");
-        HWND hotkey2Tip = findControl(state, "Ed_Hotkey2tip");
-        HWND hotkey3Tool = findControl(state, "Ed_Hotkey3Tool");
+        DuiCtl openHotkey = findControl(state, "Cb_Openhotkey");
+        DuiCtl hotkeyGroup = findControl(state, "Gb_Hotkeyinfo");
+        DuiCtl hotkey1Key = findControl(state, "Cb_Hotkey1key");
+        DuiCtl hotkey2Tip = findControl(state, "Ed_Hotkey2tip");
+        DuiCtl hotkey3Tool = findControl(state, "Ed_Hotkey3Tool");
         if (openHotkey == nullptr || hotkeyGroup == nullptr || hotkey1Key == nullptr ||
             hotkey2Tip == nullptr || hotkey3Tool == nullptr)
         {
@@ -3370,32 +3489,30 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             return false;
         }
         // 不勾的时候三格是灰的（SC 的 Cb_OpenhotkeyClick 干的就是这个）
-        ::SendMessageW(openHotkey, BM_SETCHECK, BST_UNCHECKED, 0);
+        duiSetChecked(openHotkey, false);
         updateHotkeyEnablement(state, sheet2);
-        if (::IsWindowEnabled(hotkey1Key) != FALSE)
+        if (duiIsEnabled(hotkey1Key))
         {
             detail = "没勾「开启快捷键启动程序功能」时快捷键下拉仍是可用的";
             ::DestroyWindow(dialog);
             return false;
         }
-        ::SendMessageW(openHotkey, BM_SETCHECK, BST_CHECKED, 0);
+        duiSetChecked(openHotkey, true);
         updateHotkeyEnablement(state, sheet2);
-        if (::IsWindowEnabled(hotkey1Key) == FALSE || ::IsWindowEnabled(hotkey2Tip) == FALSE)
+        if (!duiIsEnabled(hotkey1Key) || !duiIsEnabled(hotkey2Tip))
         {
             detail = "勾上之后快捷键三格还是灰的";
             ::DestroyWindow(dialog);
             return false;
         }
         // 下拉里必须真是 F1..F12 这 12 项
-        if (::SendMessageW(hotkey1Key, CB_GETCOUNT, 0, 0) != 12)
+        if (duiComboCount(hotkey1Key) != 12)
         {
             detail = "快捷键下拉不是 12 项";
             ::DestroyWindow(dialog);
             return false;
         }
-        const LRESULT foundF12 = ::SendMessageW(
-            hotkey1Key, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"F12")
-        );
+        const int foundF12 = duiComboFind(hotkey1Key, L"F12");
         if (foundF12 < 0)
         {
             detail = "快捷键下拉里找不到 F12";
@@ -3403,34 +3520,32 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
             return false;
         }
         // 三个槽各填一份，保存后必须分别落到 hotkeys[0..2]
-        ::SendMessageW(hotkey1Key, CB_SETCURSEL, static_cast<WPARAM>(foundF12), 0);
-        if (HWND tip1 = findControl(state, "Ed_Hotkey1tip"); tip1 != nullptr)
+        duiComboSetIndex(hotkey1Key, foundF12);
+        if (DuiCtl tip1 = findControl(state, "Ed_Hotkey1tip"); tip1 != nullptr)
         {
-            ::SetWindowTextW(tip1, L"任务管理器");
+            duiSetText(tip1, L"任务管理器");
         }
-        if (HWND tool1 = findControl(state, "Ed_Hotkey1Tool"); tool1 != nullptr)
+        if (DuiCtl tool1 = findControl(state, "Ed_Hotkey1Tool"); tool1 != nullptr)
         {
-            ::SetWindowTextW(tool1, L"C:\\Windows\\System32\\taskmgr.exe");
+            duiSetText(tool1, L"C:\\Windows\\System32\\taskmgr.exe");
         }
-        ::SetWindowTextW(hotkey2Tip, L"设备管理器");
-        if (HWND key2 = findControl(state, "Cb_Hotkey2key"); key2 != nullptr)
+        duiSetText(hotkey2Tip, L"设备管理器");
+        if (DuiCtl key2 = findControl(state, "Cb_Hotkey2key"); key2 != nullptr)
         {
-            const LRESULT foundF2 = ::SendMessageW(
-                key2, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(L"F2")
-            );
+            const int foundF2 = duiComboFind(key2, L"F2");
             if (foundF2 >= 0)
             {
-                ::SendMessageW(key2, CB_SETCURSEL, static_cast<WPARAM>(foundF2), 0);
+                duiComboSetIndex(key2, foundF2);
             }
         }
-        if (HWND tool2 = findControl(state, "Ed_Hotkey2Tool"); tool2 != nullptr)
+        if (DuiCtl tool2 = findControl(state, "Ed_Hotkey2Tool"); tool2 != nullptr)
         {
-            ::SetWindowTextW(tool2, L"C:\\Windows\\System32\\devmgmt.msc");
+            duiSetText(tool2, L"C:\\Windows\\System32\\devmgmt.msc");
         }
-        ::SetWindowTextW(hotkey3Tool, L"C:\\Windows\\System32\\cmd.exe");
-        if (HWND systime = findControl(state, "Cb_DM2systime"); systime != nullptr)
+        duiSetText(hotkey3Tool, L"C:\\Windows\\System32\\cmd.exe");
+        if (DuiCtl systime = findControl(state, "Cb_DM2systime"); systime != nullptr)
         {
-            ::SendMessageW(systime, BM_SETCHECK, BST_CHECKED, 0);
+            duiSetChecked(systime, true);
         }
         if (!saveTab(state, sheet2, error))
         {
@@ -3473,9 +3588,9 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         showTab(state, documents);
         showTab(state, sheet2);
         state.current = sheet2;
-        if (HWND reopened = findControl(state, "Cb_Openhotkey"); reopened != nullptr)
+        if (DuiCtl reopened = findControl(state, "Cb_Openhotkey"); reopened != nullptr)
         {
-            if (::SendMessageW(reopened, BM_GETCHECK, 0, 0) != BST_CHECKED)
+            if (!duiChecked(reopened))
             {
                 detail = "切页签回来「开启快捷键启动程序功能」的勾丢了";
                 ::DestroyWindow(dialog);
@@ -3516,14 +3631,14 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         };
         for (const Sample& sample : samples)
         {
-            HWND control = findControl(state, sample.id);
+            DuiCtl control = findControl(state, sample.id);
             if (control == nullptr)
             {
                 detail = std::string("OEM 页缺少控件 ") + sample.id;
                 ::DestroyWindow(dialog);
                 return false;
             }
-            ::SetWindowTextW(control, wide(sample.value).c_str());
+            duiSetText(control, wide(sample.value));
         }
         if (findControl(state, "MM_Supportinfo") == nullptr)
         {
@@ -3539,20 +3654,19 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         }
         // 技术支持信息：保存后重新装载，只读框要按新配置拼出「服务电话」那一行
         loadTabInto(state, oemSheetTab);
-        if (HWND memo = findControl(state, "MM_Supportinfo"); memo != nullptr)
+        if (DuiCtl memo = findControl(state, "MM_Supportinfo"); memo != nullptr)
         {
-            wchar_t memoBuffer[1024] = {};
-            ::GetWindowTextW(memo, memoBuffer, 1024);
-            const std::string memoText = narrow(memoBuffer);
+            const std::string memoText = narrow(duiText(memo));
             if (memoText.find("服务电话：") == std::string::npos)
             {
                 detail = "技术支持信息框没拼出服务电话：" + memoText;
                 ::DestroyWindow(dialog);
                 return false;
             }
-            if ((::GetWindowLongPtrW(memo, GWL_STYLE) & ES_READONLY) == 0)
+            // 只读展示：它是自动换行的只读标签，不是可编辑框
+            if (std::string(duiClass(memo)) != "ScLabel")
             {
-                detail = "技术支持信息框不是只读的";
+                detail = std::string("技术支持信息框不是只读展示控件：") + duiClass(memo);
                 ::DestroyWindow(dialog);
                 return false;
             }
@@ -3594,6 +3708,104 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
         " 个控件，保存回写、大小校验、随机网段、防篡改 MD5、OEM 预览与清除、高设开关都对";
     ::DestroyWindow(dialog);
     return true;
+}
+
+int captureTmffunShot(const std::string& path, int tab)
+{
+    config::Config cfg;
+    DialogState state;
+    state.cfg = &cfg;
+    HWND dialog = createWindow(nullptr, &state, false, false);
+    if (dialog == nullptr)
+    {
+        return 1;
+    }
+    if (tab >= 0 && tab < kTabCount)
+    {
+        showTab(state, tab);
+    }
+    // 置顶显示（别切前台）：后台进程 SetForegroundWindow 拿不到前台权，窗口会被
+    // 别的程序挡着，抓屏抓到的就不是它
+    ::SetWindowPos(dialog, HWND_TOPMOST, 60, 60, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+    ::UpdateWindow(dialog);
+    pumpUiMessages(5);
+    ::Sleep(250);
+    pumpUiMessages(3);
+
+    RECT box = {};
+    ::GetWindowRect(dialog, &box);
+    const int width = box.right - box.left;
+    const int height = box.bottom - box.top;
+    bool saved = false;
+    if (width > 0 && height > 0)
+    {
+        BITMAPINFO info = {};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr;
+        HDC screen = ::GetDC(nullptr);
+        HDC memory = ::CreateCompatibleDC(screen);
+        HBITMAP bitmap = ::CreateDIBSection(screen, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        if (bitmap != nullptr && pixels != nullptr)
+        {
+            const HGDIOBJ old = ::SelectObject(memory, bitmap);
+            ::BitBlt(memory, 0, 0, width, height, screen, box.left, box.top, SRCCOPY);
+            ::GdiFlush();
+            const int rowBytes = ((width * 3 + 3) / 4) * 4;
+            std::vector<unsigned char> rows(static_cast<std::size_t>(rowBytes) * height, 0);
+            const auto* source = static_cast<const unsigned char*>(pixels);
+            for (int y = 0; y < height; ++y)
+            {
+                for (int x = 0; x < width; ++x)
+                {
+                    const unsigned char* p = source + (static_cast<std::size_t>(y) * width + x) * 4;
+                    unsigned char* out = rows.data() + static_cast<std::size_t>(y) * rowBytes + x * 3;
+                    out[0] = p[0];
+                    out[1] = p[1];
+                    out[2] = p[2];
+                }
+            }
+            BITMAPFILEHEADER header = {};
+            header.bfType = 0x4D42;
+            header.bfOffBits = sizeof(header) + sizeof(BITMAPINFOHEADER);
+            header.bfSize = header.bfOffBits + static_cast<DWORD>(rows.size());
+            BITMAPINFOHEADER bmpInfo = {};
+            bmpInfo.biSize = sizeof(bmpInfo);
+            bmpInfo.biWidth = width;
+            bmpInfo.biHeight = height; // 文件里是正高（自下而上）
+            bmpInfo.biPlanes = 1;
+            bmpInfo.biBitCount = 24; // BMP 里按 24 位存（32 位 DIB 的 alpha 是垃圾）
+            std::ofstream out(win7::pathFromUtf8(path), std::ios::binary | std::ios::trunc);
+            if (out)
+            {
+                out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+                out.write(reinterpret_cast<const char*>(&bmpInfo), sizeof(bmpInfo));
+                // 行序是自上而下存的；BMP 正高要求自下而上 → 逐行倒着写
+                for (int y = height - 1; y >= 0; --y)
+                {
+                    out.write(
+                        reinterpret_cast<const char*>(rows.data() + static_cast<std::size_t>(y) * rowBytes),
+                        rowBytes
+                    );
+                }
+                saved = out.good();
+            }
+            ::SelectObject(memory, old);
+            ::DeleteObject(bitmap);
+        }
+        if (memory != nullptr)
+        {
+            ::DeleteDC(memory);
+        }
+        ::ReleaseDC(nullptr, screen);
+    }
+    ::DestroyWindow(dialog);
+    pumpUiMessages(2);
+    return saved ? 0 : 1;
 }
 
 } // namespace osp::ui

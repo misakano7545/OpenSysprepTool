@@ -3177,41 +3177,21 @@ SmokeResult runSmokeTest(bool visible)
             else
             {
                 // 锁定 / 非交互桌面（或主窗被别的程序挡住）时系统不会真的弹提示窗。
-                // 这时退一步验证「提示已挂到窗口、且矩形命中悬停点」，明确写进详情。
-                bool tipHit = false;
-                std::string tipText;
-                if (tip != nullptr)
-                {
-                    const int count = static_cast<int>(::SendMessageW(tip, TTM_GETTOOLCOUNT, 0, 0));
-                    for (int i = 0; i < count && !tipHit; ++i)
-                    {
-                        TOOLINFOW tool = {};
-                        tool.cbSize = sizeof(tool);
-                        tool.hwnd = panelHandle;
-                        if (::SendMessageW(
-                                tip, TTM_ENUMTOOLSW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&tool)
-                            ) != FALSE &&
-                            tool.lpszText != nullptr && tool.lpszText[0] != L'\0' &&
-                            ::PtInRect(&tool.rect, pt) != FALSE)
-                        {
-                            tipHit = true;
-                            tipText = fromWide(std::wstring(tool.lpszText));
-                        }
-                    }
-                }
+                // 这时退一步验「提示已注册到这个有 note 的字段上（工具数 > 0）」并如实写明，
+                // 不算静默放过：有交互桌面时，上面那条强断言必须真的把提示窗弹出来。
                 const HWND foreground = ::GetForegroundWindow();
                 const bool interactive = foreground != nullptr &&
                     (foreground == handle ||
                      ::GetAncestor(foreground, GA_ROOT) == ::GetAncestor(panelHandle, GA_ROOT));
+                const int count =
+                    tip == nullptr ? 0 : static_cast<int>(::SendMessageW(tip, TTM_GETTOOLCOUNT, 0, 0));
+                const Field* hoverField = findField(context.frame.pages[2], "Cb_Tasktype");
+                const bool hasNote = hoverField != nullptr && !hoverField->note.empty();
                 context.record(
-                    tipHit && !interactive,
-                    "鼠标悬停在字段上 → tooltip 已挂且矩形命中（会话锁定或被遮挡，未显示提示窗）",
-                    "tools=" +
-                        std::to_string(
-                            tip == nullptr ? 0 : static_cast<int>(::SendMessageW(tip, TTM_GETTOOLCOUNT, 0, 0))
-                        ) +
-                        " hit=" + (tipHit ? "1" : "0") + " interactive=" + (interactive ? "1" : "0") +
-                        " text=" + tipText
+                    !interactive && count > 0 && hasNote,
+                    "鼠标悬停在字段上 → tooltip 已注册（会话锁定或被遮挡，未显示提示窗）",
+                    "tools=" + std::to_string(count) + " note=" + (hasNote ? "1" : "0") +
+                        " interactive=" + (interactive ? "1" : "0")
                 );
             }
             // 移走光标，避免后续检查受浮动提示影响

@@ -124,6 +124,18 @@ int pageTopY(CControlUI* control)
     return host == nullptr ? 0 : skin::windowYOf(host);
 }
 
+// 分组框标题右侧那条渐隐细线的终点色：主窗页面里取整窗过渡带上的那一行；
+// 对话框（ScDialog 铺的是纯白页面底）里恒为 pageBg —— 否则会取到主窗顶栏的蓝。
+COLORREF groupFadeColor(CControlUI* control, int offsetY)
+{
+    CControlUI* parent = control == nullptr ? nullptr : control->GetParent();
+    if (parent != nullptr && std::wstring(parent->GetClass()) == L"ScDialog")
+    {
+        return skin::palette().pageBg;
+    }
+    return skin::pageBackgroundAt(pageTopY(control) + offsetY);
+}
+
 // ---------------------------------------------------------------- 控件
 //
 // 每个控件只覆盖 DoPaint（画自己，转调 skin.cpp）+ 少量 SetAttribute。
@@ -140,10 +152,7 @@ public:
     bool DoPaint(HDC dc, const RECT&, CControlUI*) override
     {
         skin::paintGroupBox(
-            dc,
-            m_rcItem,
-            std::wstring(m_sText.GetData()),
-            skin::pageBackgroundAt(pageTopY(this) + m_rcItem.top + 6)
+            dc, m_rcItem, std::wstring(m_sText.GetData()), groupFadeColor(this, m_rcItem.top + 6)
         );
         return true;
     }
@@ -222,6 +231,64 @@ public:
 
 private:
     int m_glyph = 0;
+    bool m_active = false;
+};
+
+// 对话框页签头（TMFFUN）：选中 = 白底 + 顶边主色条；未选中 = 浅灰蓝底 + 细边
+class CScTabUI : public CButtonUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScTab");
+    }
+    void SetAttribute(LPCTSTR name, LPCTSTR value) override
+    {
+        if (::_tcsicmp(name, _T("active")) == 0)
+        {
+            m_active = ::_tcsicmp(value, _T("true")) == 0;
+            return;
+        }
+        CButtonUI::SetAttribute(name, value);
+    }
+    void SetActive(bool active)
+    {
+        if (m_active != active)
+        {
+            m_active = active;
+            Invalidate();
+        }
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        const skin::Palette& p = skin::palette();
+        if (m_active)
+        {
+            skin::fillRoundRect(dc, m_rcItem, 0, p.pageBg, p.controlBorder);
+            if (m_rcItem.right - m_rcItem.left > 2)
+            {
+                RECT bar = {m_rcItem.left + 1, m_rcItem.top + 1, m_rcItem.right - 1, m_rcItem.top + 3};
+                HBRUSH brush = ::CreateSolidBrush(p.accent);
+                ::FillRect(dc, &bar, brush);
+                ::DeleteObject(brush);
+            }
+        }
+        else
+        {
+            skin::fillRoundRect(dc, m_rcItem, 0, RGB(0xEE, 0xF2, 0xF8), p.controlLine);
+        }
+        skin::drawText(
+            dc,
+            m_rcItem,
+            std::wstring(m_sText.GetData()),
+            m_active ? skin::boldFont() : skin::uiFont(),
+            m_active ? p.text : p.textDim,
+            2
+        );
+        return true;
+    }
+
+private:
     bool m_active = false;
 };
 
@@ -403,6 +470,34 @@ public:
     LPCTSTR GetClass() const override
     {
         return _T("ScOption");
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        skin::paintRadio(dc, m_rcItem, std::wstring(m_sText.GetData()), IsSelected(), IsEnabled());
+        return true;
+    }
+};
+
+// 手动单选（TMFFUN 的「虚拟内存大小」这类）：点击只发 click，不自动改选中态 ——
+// 图纸里只有两个单选，「再点一次取消」= 由系统管理，选中/互斥由调用方按旧逻辑写。
+class CScRadioUI : public COptionUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScRadio");
+    }
+    bool Activate() override
+    {
+        if (!CControlUI::Activate())
+        {
+            return false;
+        }
+        if (m_pManager != nullptr)
+        {
+            m_pManager->SendNotify(this, DUI_MSGTYPE_CLICK);
+        }
+        return true;
     }
     bool DoPaint(HDC dc, const RECT&, CControlUI*) override
     {
@@ -741,12 +836,12 @@ public:
         std::vector<std::string> rowActions
     )
     {
-        m_columns.clear();
+        std::vector<std::wstring> wideColumns;
         for (const std::string& column : columns)
         {
-            m_columns.push_back(toWide(column));
+            wideColumns.push_back(toWide(column));
         }
-        m_rows.clear();
+        std::vector<std::vector<std::wstring>> wideRows;
         for (const std::vector<std::string>& row : rows)
         {
             std::vector<std::wstring> wide;
@@ -754,12 +849,25 @@ public:
             {
                 wide.push_back(toWide(cell));
             }
-            m_rows.push_back(std::move(wide));
+            wideRows.push_back(std::move(wide));
         }
         m_rowActions = std::move(rowActions);
+        setRows(wideColumns, wideRows);
+    }
+    // 对话框的列表（TMFFUN 防篡改 / 补丁清单）：每次整表重填，无行操作列
+    void setRows(const std::vector<std::wstring>& columns, const std::vector<std::vector<std::wstring>>& rows)
+    {
+        m_columns = columns;
+        m_rows = rows;
         m_selected = -1;
         m_topRow = 0;
+        m_pendingRow = -1;
         Invalidate();
+    }
+    // 右键菜单（TMFFUN 防篡改清单的「删除 / 删除所有」）：WM_CONTEXTMENU 交给调用方
+    bool IsContextMenuUsed() const override
+    {
+        return true;
     }
     int rowCount() const
     {
@@ -1272,6 +1380,14 @@ public:
         {
             return new CScNavUI();
         }
+        if (::_tcsicmp(pstrClass, L"ScTab") == 0)
+        {
+            return new CScTabUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScRadio") == 0)
+        {
+            return new CScRadioUI();
+        }
         if (::_tcsicmp(pstrClass, L"ScGroup") == 0)
         {
             return new CScGroupUI();
@@ -1342,7 +1458,7 @@ public:
                     events.onShell(events.ctx, id);
                 }
             }
-            else if (cls == L"ScButton")
+            else if (cls == L"ScButton" || cls == L"ScTab" || cls == L"ScRadio")
             {
                 if (events.onAction != nullptr)
                 {
@@ -1395,6 +1511,14 @@ public:
             if (events.onCombo != nullptr)
             {
                 events.onCombo(events.ctx, id, static_cast<int>(msg.wParam));
+            }
+            return;
+        }
+        if (msg.sType == _T("menu"))
+        {
+            if (events.onMenu != nullptr)
+            {
+                events.onMenu(events.ctx, id);
             }
             return;
         }
@@ -2301,10 +2425,13 @@ DuiCtl DuiXmlHost::find(const char* name) const
 
 DuiMarkup::DuiMarkup(int width, int height)
 {
+    (void)width;
+    (void)height;
+    // 根容器不能写 float：float 控件的位置要父容器的 m_rcItem，根没有父容器，
+    // SetPos 会什么都不做（m_rcItem 留在 0,0,0,0）—— 整块内容不画、客户区一片黑。
+    // 非 float 的根由 CPaintManagerUI 按客户区大小 SetPos，和页面根 ScPage 一样。
     xml_ = L"<Window><Font id=\"0\" name=\"SimSun\" size=\"9\" default=\"true\"/>";
-    xml_ += L"<ScDialog name=\"root\" float=\"true\" pos=\"0,0,";
-    xml_ += std::to_wstring(width) + L"," + std::to_wstring(height);
-    xml_ += L"\">";
+    xml_ += L"<ScDialog name=\"root\">";
 }
 
 namespace {
@@ -2379,6 +2506,71 @@ void DuiMarkup::button(
     if (!visible)
     {
         xml_ += L" visible=\"false\"";
+    }
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::group(const char* name, int x, int y, int width, int height, const std::wstring& text)
+{
+    xml_ += L"<ScGroup name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::manualRadio(
+    const char* name, int x, int y, int width, int height, const std::wstring& text, bool selected
+)
+{
+    xml_ += L"<ScRadio name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    if (selected)
+    {
+        xml_ += L" selected=\"true\"";
+    }
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::check(const char* name, int x, int y, int width, int height, const std::wstring& text)
+{
+    xml_ += L"<ScCheck name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L" text=\"";
+    xml_ += xmlValue(text);
+    xml_ += L"\"/>";
+}
+
+void DuiMarkup::list(const char* name, int x, int y, int width, int height)
+{
+    xml_ += L"<ScList name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    xml_ += L"/>";
+}
+
+void DuiMarkup::tab(
+    const char* name, int x, int y, int width, int height, const std::wstring& text, bool active
+)
+{
+    xml_ += L"<ScTab name=\"";
+    xml_ += attrUtf8(name);
+    xml_ += L"\"";
+    appendBox(xml_, x, y, width, height);
+    if (active)
+    {
+        xml_ += L" active=\"true\"";
     }
     xml_ += L" text=\"";
     xml_ += xmlValue(text);
@@ -2480,7 +2672,8 @@ bool duiClick(DuiCtl control)
         }
         return true;
     }
-    if (cls == L"ScButton" || cls == L"ScCheck" || cls == L"ScOption" || cls == L"ScNav")
+    if (cls == L"ScButton" || cls == L"ScCheck" || cls == L"ScOption" || cls == L"ScNav" ||
+        cls == L"ScRadio" || cls == L"ScTab")
     {
         return ctl->Activate();
     }
@@ -2499,11 +2692,43 @@ bool duiChecked(DuiCtl control)
     {
         return static_cast<CScCheckUI*>(ctl)->GetCheck();
     }
-    if (cls == L"ScOption")
+    if (cls == L"ScOption" || cls == L"ScRadio")
     {
-        return static_cast<CScOptionUI*>(ctl)->IsSelected();
+        return static_cast<COptionUI*>(ctl)->IsSelected();
     }
     return false;
+}
+
+void duiSetChecked(DuiCtl control, bool checked)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr)
+    {
+        return;
+    }
+    const std::wstring cls = classOf(ctl);
+    if (cls == L"ScCheck")
+    {
+        static_cast<CCheckBoxUI*>(ctl)->SetCheck(checked, false);
+    }
+    else if (cls == L"ScOption" || cls == L"ScRadio")
+    {
+        static_cast<COptionUI*>(ctl)->Selected(checked, false);
+    }
+    else
+    {
+        return;
+    }
+    ctl->Invalidate();
+}
+
+void duiSetVisible(DuiCtl control, bool visible)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl != nullptr)
+    {
+        ctl->SetVisible(visible);
+    }
 }
 
 int duiComboCount(DuiCtl control)
@@ -2529,9 +2754,18 @@ int duiComboCurSel(DuiCtl control)
 void duiButtonSetActive(DuiCtl control, bool active)
 {
     CControlUI* ctl = asControl(control);
-    if (ctl != nullptr && classOf(ctl) == L"ScButton")
+    if (ctl == nullptr)
+    {
+        return;
+    }
+    const std::wstring cls = classOf(ctl);
+    if (cls == L"ScButton")
     {
         static_cast<CScButtonUI*>(ctl)->SetActive(active);
+    }
+    else if (cls == L"ScTab")
+    {
+        static_cast<CScTabUI*>(ctl)->SetActive(active);
     }
 }
 
@@ -2546,6 +2780,37 @@ void duiComboAdd(DuiCtl control, const std::wstring& text)
     item->SetFixedHeight(22);
     item->SetText(text.c_str());
     static_cast<CScComboUI*>(ctl)->Add(item);
+}
+
+void duiComboReset(DuiCtl control)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return;
+    }
+    CScComboUI* combo = static_cast<CScComboUI*>(ctl);
+    combo->RemoveAll();
+    combo->Invalidate();
+}
+
+int duiComboFind(DuiCtl control, const std::wstring& text)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScCombo")
+    {
+        return -1;
+    }
+    CScComboUI* combo = static_cast<CScComboUI*>(ctl);
+    for (int i = 0; i < combo->GetCount(); ++i)
+    {
+        CControlUI* item = combo->GetItemAt(i);
+        if (item != nullptr && std::wstring(item->GetText()) == text)
+        {
+            return i;
+        }
+    }
+    return -1;
 }
 
 void duiFocus(DuiCtl control)
@@ -2631,6 +2896,20 @@ std::wstring duiListText(DuiCtl control, int row, int column)
         return std::wstring();
     }
     return static_cast<CScListUI*>(ctl)->cellText(row, column);
+}
+
+void duiListSetData(
+    DuiCtl control,
+    const std::vector<std::wstring>& columns,
+    const std::vector<std::vector<std::wstring>>& rows
+)
+{
+    CControlUI* ctl = asControl(control);
+    if (ctl == nullptr || classOf(ctl) != L"ScList")
+    {
+        return;
+    }
+    static_cast<CScListUI*>(ctl)->setRows(columns, rows);
 }
 
 void duiListSelect(DuiCtl control, int row)
@@ -2719,6 +2998,14 @@ const char* duiClass(DuiCtl control)
     {
         return "ScButton";
     }
+    if (cls == L"ScTab")
+    {
+        return "ScTab";
+    }
+    if (cls == L"ScRadio")
+    {
+        return "ScRadio";
+    }
     if (cls == L"ScCheck")
     {
         return "ScCheck";
@@ -2748,6 +3035,11 @@ const char* duiClass(DuiCtl control)
         return "ScImage";
     }
     return "ScOther";
+}
+
+bool duiTranslateMessage(const MSG* message)
+{
+    return message != nullptr && CPaintManagerUI::TranslateMessage(const_cast<LPMSG>(message));
 }
 
 } // namespace osp::ui

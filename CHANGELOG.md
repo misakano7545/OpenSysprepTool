@@ -10,6 +10,22 @@
 - **冒烟测试补真实输入路径**（不走 dui 门面）：真鼠标消息弹出下拉弹层（ComboWnd）并
   点选第 2 项回写模型、点编辑框建出原生 EditWnd 后 `WM_CHAR` 输入中英文并回写模型且
   光标在末尾、`SetCursorPos` 悬停出 tooltip。
+- **TMFFUN 高级设置总窗体迁到 duilib**（740×400，19 个页签、235 个图纸控件）：
+  外层仍是带标题栏的原生对话框，客户区换成 `DuiXmlHost` 的 duilib 控件树 ——
+  页签头是新增的 `ScTab` 自绘控件（按文字宽度自动换行排两行），页内控件全部是
+  `Sc*`（标签/组框/编辑框/复选框/`ScRadio` 手动单选/下拉/`ScList` 列表/只读换行标签）；
+  点击、勾选、下拉、编辑、列表右键菜单都经 `DuiPageEvents` 回传，保存/加载/联动逻辑
+  原样保留（控件令牌换成 `DuiCtl`，读写换 `dui*` 门面）。新增门面：`duiSetChecked` /
+  `duiSetVisible` / `duiComboReset` / `duiComboFind` / `duiListSetData` /
+  `duiTranslateMessage`（Esc/Enter/Tab 预翻译）。
+  - 修 `DuiXmlHost` 对话框根节点写 `float="true"` 导致 `m_rcItem` 停在 0 的 bug：
+    对话框（TSBOX / TAPPMSGFORM / TTLMF / TMFFUN）客户区曾经一片黑、什么都不画；
+    改成与页面同样的非 float 根容器
+  - 组内控件补上分组框标题带 15px 偏移（与主窗页面同一语义）；`gen_tmffun.py`
+    摊平第三级嵌套组（Gb_DM3_Basic → Gb_Hotkeyinfo）时补两层标题带，重新生成
+    `tmffun_table.inc`；页内内容起点从 7 改 2，补丁清单最右 4px 不再被裁
+  - 新增 `--ui-tmffun-shot <bmp> [页签序号]` 抓图口（置顶显示后截屏），用来肉眼核对
+    渲染；冒烟同步断言页签头是 duilib 自绘 `ScTab`、控件是 `Sc*`、隐藏页控件不可见
 - **TSBOX / TAPPMSGFORM / TTLMF 对话框内容区迁到 duilib**：新增 `DuiXmlHost`（对话框
   内容子窗口宿主）与 `DuiMarkup`（拼 `<ScDialog>` XML）；外层仍是带标题栏的原生对话框
   （拖动/关闭/模态循环照旧），客户区里两个单选 + 确定 / 两按钮提示框 / 任务表单（标签、
@@ -34,7 +50,7 @@
     （CStatic/CEdit/CComboBox/CListView/CProgressBarCtrl 的创建、OnCtlColor、OnDrawItem）
     整块删掉。`--ui-shot` 七张图与迁移前逐页比：差异 0.13%–2.67%（列表表头/字体渲染口径），
     像素验收 37 项与冒烟 403 项全绿。外壳与 TSBOX/TAPPMSGFORM/TTLMF 对话框已另行
-    迁到 duilib（见上两条）；TMFFUN 高级设置总窗体仍是原生控件
+    迁到 duilib（见上三条）；所有对话框内容区已是 duilib 自绘，只剩外层标题栏是系统画的
 - **SC 配置导入（设置段 + `.sc` 归档）**：`ospt --import-sc <Scset.ini|Scdata.sc> [--out cfg.json]`
   - 新增 `core/scimport`：按 12 月重构源码（`D:\dev\scpt\reconstructed`）的键表把
     `[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` /

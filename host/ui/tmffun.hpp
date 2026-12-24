@@ -34,4 +34,8 @@ bool smokeTmffunDialog(void* ownerHwnd, config::Config& cfg, std::string& detail
 // 页签在 kTabs 里的序号（按 DFM 顺序）；找不到返回 -1。
 int tmffunTabIndex(const std::string& tabId);
 
+// 把窗体（可见）抓成一张 BMP（--ui-tmffun-shot，像素验收/看一眼用）：不跑模态循环，
+// tab = 初始页签序号。返回进程退出码（0 = 成功）。
+int captureTmffunShot(const std::string& path, int tab);
+
 } // namespace osp::ui

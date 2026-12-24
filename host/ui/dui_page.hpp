@@ -31,6 +31,8 @@ struct DuiPageEvents
     void (*onListAction)(void* ctx, const std::string& controlId, const std::string& rowAction) = nullptr;
     // 外壳控件（导航项 nav0..nav4、窗口按钮 winbtn0..winbtn3）的点击
     void (*onShell)(void* ctx, const std::string& id) = nullptr;
+    // 列表右键菜单（ScList 收到 WM_CONTEXTMENU）
+    void (*onMenu)(void* ctx, const std::string& controlId) = nullptr;
 };
 
 // ---------------------------------------------------------------- 外壳几何
@@ -127,6 +129,8 @@ class DuiMarkup
 {
 public:
     DuiMarkup(int width, int height);
+    // 分组框（ScGroup：标题 + 标题右侧渐隐细线）
+    void group(const char* name, int x, int y, int width, int height, const std::wstring& text);
     void label(
         const char* name,
         int x,
@@ -159,7 +163,18 @@ public:
         const std::wstring& text,
         bool numberOnly = false
     );
+    // 手动单选（ScRadio：点击只发动作，不自动改选中态 —— 图纸里「再点一次取消」那类）
+    void manualRadio(
+        const char* name, int x, int y, int width, int height, const std::wstring& text, bool selected = false
+    );
+    // 复选框（ScCheck）。选中态不在 XML 里给：复选框初值由 loadTabInto 按配置写
+    void check(const char* name, int x, int y, int width, int height, const std::wstring& text);
     void combo(const char* name, int x, int y, int width, int height);
+    // 报表列表（ScList）。列与行在建树后经 duiListSetData 填
+    void list(const char* name, int x, int y, int width, int height);
+    // 对话框页签头（ScTab）：active = 当前页
+    void
+    tab(const char* name, int x, int y, int width, int height, const std::wstring& text, bool active = false);
     std::wstring xml() const;
 
 private:
@@ -176,11 +191,19 @@ void duiCommitEdit(DuiCtl control);
 // 模拟一次点击：按钮/可点标签发动作，复选/单选切换并通知
 bool duiClick(DuiCtl control);
 bool duiChecked(DuiCtl control);
+// 程序性设选中态，不发通知（等价原生 BM_SETCHECK）
+void duiSetChecked(DuiCtl control, bool checked);
+// 显示 / 隐藏（隐藏的控件不画、不响应、不参与 Tab 停点）
+void duiSetVisible(DuiCtl control, bool visible);
 int duiComboCount(DuiCtl control);
 // 当前选中项序号（没有选中返回 -1）
 int duiComboCurSel(DuiCtl control);
 // 给下拉加一项（对话框用：选项在控件建好后按数据填）
 void duiComboAdd(DuiCtl control, const std::wstring& text);
+// 清空下拉全部条目（并清掉当前选中）
+void duiComboReset(DuiCtl control);
+// 按文案找条目序号（找不到返回 -1）
+int duiComboFind(DuiCtl control, const std::wstring& text);
 // 按钮选中态（对话框的阶段按钮这类互斥选择用；画成主色）
 void duiButtonSetActive(DuiCtl control, bool active);
 void duiComboSelect(DuiCtl control, int index);
@@ -192,6 +215,12 @@ int duiProgress(DuiCtl control);
 void duiSetProgress(DuiCtl control, int percent);
 int duiListCount(DuiCtl control);
 std::wstring duiListText(DuiCtl control, int row, int column);
+// 整表重填（列头 + 全部行，单元格是宽字符）：清空旧行并取消选中
+void duiListSetData(
+    DuiCtl control,
+    const std::vector<std::wstring>& columns,
+    const std::vector<std::vector<std::wstring>>& rows
+);
 void duiListSelect(DuiCtl control, int row);
 int duiListSelected(DuiCtl control);
 // 模拟点某行的「处理」列（走与真实点击相同的 itemclick 通知）
@@ -203,5 +232,8 @@ bool duiIsVisible(DuiCtl control);
 RECT duiRect(DuiCtl control);
 // 控件对应的 duilib 类名（诊断/验收用）
 const char* duiClass(DuiCtl control);
+
+// 键盘预翻译（Tab 切焦点 / 快捷键）：模态对话框自己跑消息循环时先问它
+bool duiTranslateMessage(const MSG* message);
 
 } // namespace osp::ui

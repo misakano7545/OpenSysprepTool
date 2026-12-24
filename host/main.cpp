@@ -24,6 +24,7 @@
 #include "ui/deploy_runner.hpp"
 #include "core/deploy_progress.hpp"
 #include "core/stepprobe.hpp"
+#include "ui/tmffun.hpp"
 #include "ui/ui.hpp"
 
 namespace osp::host {
@@ -282,6 +283,9 @@ void printUsage()
     std::printf("                                                    封装前设置：预览 / 执行 / 回滚日志\n");
     std::printf("  ospt --rollback <journal.json> [--dry-run|--execute]  回滚封装前设置\n");
     std::printf("  ospt --prepare-selftest                          封装前设置自检（只写 HKCU）\n");
+    std::printf(
+        "  ospt --ui-tmffun-shot <bmp> [页签序号]                    TMFFUN 窗体抓图（看得见的那扇）\n"
+    );
     std::printf("  ospt --ui-smoke-test [--visible] [--report <json>]        界面冒烟测试\n");
     std::printf(
         "  ospt --ui-shot <前缀>                                     各页签离屏截图（WM_PRINT，无主题）\n"
@@ -1755,6 +1759,17 @@ int main(int argc, char** argv)
         }
         ::SetProcessDPIAware();
         return osp::ui::capturePagesToFiles(argv[2], false);
+    }
+
+    if (std::strcmp(arg, "--ui-tmffun-shot") == 0)
+    {
+        if (argc < 3)
+        {
+            std::fprintf(stderr, "--ui-tmffun-shot 需要 BMP 路径\n");
+            return 2;
+        }
+        ::SetProcessDPIAware();
+        return osp::ui::captureTmffunShot(argv[2], argc > 3 ? std::atoi(argv[3]) : 0);
     }
 
     if (std::strcmp(arg, "--ui-smoke-test") == 0)

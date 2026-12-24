@@ -14,6 +14,9 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# 分组框标题带高度：组内控件的 DFM Top 相对组框客户区（标题带以下）——
+# 与 host/ui/dui_page.cpp 的 kGroupCaptionBand、主窗体页面同一份语义。
+GROUP_CAPTION_BAND = 15
 LAYOUT = ROOT / "docs" / "sc_layout" / "TMFFUN.json"
 BINDINGS = ROOT / "tools" / "ui_bindings" / "tmffun.json"
 OUTPUT = ROOT / "host" / "ui" / "tmffun_table.inc"
@@ -156,8 +159,11 @@ def main():
                 parts = child["path"].split("/")
                 if len(parts) >= 6:
                     # 组框里再套组框（SC 的 Gb_DM3_Basic → Gb_Hotkeyinfo）。
-                    # createControl 只叠两级坐标，所以这里把第三级摊平：
-                    # 绝对坐标 = 外组框 + 内组框 + 控件，挂到页签上（parent=None）。
+                    # 运行期只叠一层组框偏移（parent != nullptr 的控件），所以这里把
+                    # 第三级摊平成「页内绝对坐标」挂到页签上（parent=None）：
+                    #   左 = 外组框 + 内组框 + 控件；
+                    #   上 = 外组框 + 内组框 + 控件 + 两层标题带（组内控件的 DFM Top
+                    #        相对组框客户区，标题带 15px，与主窗体页面同一个值）。
                     inner = None
                     for candidate in controls:
                         if candidate["name"] == parts[4] and candidate["path"].endswith("/" + parts[4]):
@@ -167,7 +173,7 @@ def main():
                     dy = (row.get("top") or 0) + ((inner or {}).get("top") or 0)
                     shifted = dict(child)
                     shifted["left"] = (child.get("left") or 0) + dx
-                    shifted["top"] = (child.get("top") or 0) + dy
+                    shifted["top"] = (child.get("top") or 0) + dy + 2 * GROUP_CAPTION_BAND
                     rows.append((shifted, child_bound, None))
                 else:
                     rows.append((child, child_bound, name))
