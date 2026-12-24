@@ -26,7 +26,7 @@ add_executable(ospt
   cli_scimport.cpp
   # 补丁安装（--hotfix：扫描 .msu/.cab/.exe → DISM /add-package）
   cli_hotfix.cpp
-  # M7a：主界面框架（外壳：导航按钮 / 页脚 / 菜单；页面区已迁 duilib）
+  # M7a：主窗与交互层（外壳与页面都由 ui/dui_page.cpp 的 duilib 宿主渲染）
   ui/ui_frame.cpp
   cli_oem_logo.cpp
   ui/ui_pages.cpp

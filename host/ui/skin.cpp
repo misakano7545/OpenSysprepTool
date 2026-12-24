@@ -467,6 +467,38 @@ void drawLine(HDC dc, int x1, int y1, int x2, int y2, COLORREF color)
     ::DeleteObject(pen);
 }
 
+void paintShellBackground(HDC dc, const RECT& client)
+{
+    const Palette& p = palette();
+
+    // 底色分三段（nav0_win.png 逐像素实测）：0..100 平涂蓝，101..129 渐白，130 起纯白。
+    // 页面容器与分组框按行取同一份颜色，过渡带才不会被切成生硬的白块。
+    RECT white = {client.left, kFadeBottom, client.right, client.bottom};
+    HBRUSH pageBrush = ::CreateSolidBrush(p.pageBg);
+    ::FillRect(dc, &white, pageBrush);
+    ::DeleteObject(pageBrush);
+
+    RECT fade = {client.left, kBandHeight, client.right, kFadeBottom};
+    fillPageBackground(dc, fade, kBandHeight);
+
+    RECT band = {client.left, client.top, client.right, kBandHeight};
+    HBRUSH bandBrush = ::CreateSolidBrush(p.topBand);
+    ::FillRect(dc, &band, bandBrush);
+    ::DeleteObject(bandBrush);
+
+    // 页脚上沿那条 1px 分隔线：实测 y=506 通宽、色 (227,227,227)
+    drawLine(dc, client.left, 506, client.right - 1, 506, RGB(0xE3, 0xE3, 0xE3));
+
+    // 顶栏右侧品牌区：SC 实测占 x 622..786, y 51..88（图形标 + 主标题 + 副标题），
+    // 位置照实测，品牌字样用本项目的名字（不搬 SC 的品牌）。
+    const RECT brand = {622, 50, 792, 90};
+    paintBrand(dc, brand, L"OpenSysprepTool", L"sysprep tool");
+
+    // 页脚左侧蓝色圆徽（SC 实测 14x14 @ (16,517)）
+    const RECT badge = {16, 517, 30, 531};
+    paintFooterBadge(dc, badge);
+}
+
 void paintLabel(
     HDC dc, const RECT& box, const std::wstring& text, int align, COLORREF color, HFONT font, int topInset
 )

@@ -74,6 +74,10 @@ constexpr int kFadeBottom = 130;
 // 窗口内坐标 y 处的背景色（含过渡带）
 COLORREF pageBackgroundAt(int windowY);
 
+// 整窗外壳底色：白底 + 顶栏蓝带 + 过渡带 + 页脚分隔线 + 右上品牌区 + 页脚蓝圆徽。
+// 逐条照 SC 实测；duilib 外壳控件（ScShell）调它，ui_frame 不再自己画。
+void paintShellBackground(HDC dc, const RECT& client);
+
 // 用上面的背景刷一块客户区：box 是控件自己的客户区，windowY 是它左上角在窗口里的 y
 void fillPageBackground(HDC dc, const RECT& box, int windowY);
 

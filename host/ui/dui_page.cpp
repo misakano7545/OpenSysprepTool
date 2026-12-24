@@ -16,6 +16,7 @@
 #include "dui_page.hpp"
 
 #include <cmath>
+#include <cstdio>
 
 #include <windows.h>
 
@@ -164,6 +165,65 @@ public:
         );
         return true;
     }
+};
+
+// 外壳根容器（铺满整个客户区）：先画外壳底色（顶栏蓝带 + 过渡带 + 页脚分隔线 +
+// 品牌区 + 页脚徽标），再把导航项 / 窗口按钮 / 页脚标签当子控件画上去。
+class CScShellUI : public CContainerUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScShell");
+    }
+    bool DoPaint(HDC dc, const RECT& rcPaint, CControlUI* stop) override
+    {
+        skin::paintShellBackground(dc, m_rcItem);
+        return CContainerUI::DoPaint(dc, rcPaint, stop);
+    }
+};
+
+// 外壳上的导航项（glyph 0..4）与顶栏窗口按钮（glyph 5..8）：点击语义沿用 CButtonUI，
+// 画面走 skin::paintNavItem（与原生外壳版同一份画法）。
+class CScNavUI : public CButtonUI
+{
+public:
+    LPCTSTR GetClass() const override
+    {
+        return _T("ScNav");
+    }
+    void SetAttribute(LPCTSTR name, LPCTSTR value) override
+    {
+        if (::_tcsicmp(name, _T("glyph")) == 0)
+        {
+            m_glyph = ::_ttoi(value);
+            return;
+        }
+        if (::_tcsicmp(name, _T("active")) == 0)
+        {
+            m_active = ::_tcsicmp(value, _T("true")) == 0;
+            return;
+        }
+        CButtonUI::SetAttribute(name, value);
+    }
+    void SetActive(bool active)
+    {
+        if (m_active != active)
+        {
+            m_active = active;
+            Invalidate();
+        }
+    }
+    bool DoPaint(HDC dc, const RECT&, CControlUI*) override
+    {
+        const bool hot = (m_uButtonState & UISTATE_HOT) != 0;
+        skin::paintNavItem(dc, m_rcItem, std::wstring(m_sText.GetData()), m_glyph, m_active, hot);
+        return true;
+    }
+
+private:
+    int m_glyph = 0;
+    bool m_active = false;
 };
 
 class CScLabelUI : public CLabelUI
@@ -1067,6 +1127,13 @@ public:
     // 模型（调用方持有）
     Page* model = nullptr;
     DuiPageEvents events;
+    // 外壳模式：不绑 Page 模型，按 SC 实测几何出外壳控件树（nav0..4 / winbtn0..3 /
+    // StatusLeft / Copyright）。下面几项是外壳的当前状态，重建时编进 XML。
+    bool shellMode = false;
+    std::vector<std::string> navTitles;
+    int activeNav = -1;
+    std::wstring statusText;
+    std::wstring copyrightText;
     std::vector<CControlUI*> flat; // 与模型扁平序号一一对应
     // 控件名 → 控件。duilib 的 CPaintManagerUI::AttachDialog 在已有根时会
     // m_mNameHash.Resize(0)（buckets 归零），之后内置 FindControl(name) 全部返回空，
@@ -1090,6 +1157,13 @@ public:
         return m_hWnd;
     }
 
+    // 按控件名查（含外壳控件）：AttachDialog 之后 duilib 自带的 FindControl 失效，
+    // 统一走这里。
+    CControlUI* findByName(const std::wstring& name) const
+    {
+        return lookup(name);
+    }
+
     std::wstring m_pendingXml;
 
     void setPendingXml(const std::wstring& xml)
@@ -1100,13 +1174,13 @@ public:
     // 重建：把当前模型编成 XML，解析成新的控件树挂到窗口上
     void rebuild()
     {
-        if (m_hWnd == nullptr || model == nullptr)
+        if (m_hWnd == nullptr || (!shellMode && model == nullptr))
         {
             return;
         }
         RECT client = {};
         ::GetClientRect(m_hWnd, &client);
-        const std::wstring xml = buildXml(client.right, client.bottom);
+        const std::wstring xml = shellMode ? buildShellXml() : buildXml(client.right, client.bottom);
         building = true;
         CDialogBuilder builder;
         CControlUI* root = builder.Create(
@@ -1118,6 +1192,7 @@ public:
             return;
         }
         m_PaintManager.AttachDialog(root);
+
         fillControls();
         placeHiddenControls();
         refreshTooltip();
@@ -1141,6 +1216,14 @@ public:
         if (::_tcsicmp(pstrClass, L"ScPage") == 0)
         {
             return new CScPageUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScShell") == 0)
+        {
+            return new CScShellUI();
+        }
+        if (::_tcsicmp(pstrClass, L"ScNav") == 0)
+        {
+            return new CScNavUI();
         }
         if (::_tcsicmp(pstrClass, L"ScGroup") == 0)
         {
@@ -1204,7 +1287,15 @@ public:
         if (msg.sType == _T("click"))
         {
             const std::wstring cls(sender->GetClass());
-            if (cls == L"ScButton")
+            if (cls == L"ScNav")
+            {
+                // 外壳导航项 / 窗口按钮（id = nav0.. / winbtn0..）
+                if (events.onShell != nullptr)
+                {
+                    events.onShell(events.ctx, id);
+                }
+            }
+            else if (cls == L"ScButton")
             {
                 if (events.onAction != nullptr)
                 {
@@ -1310,8 +1401,52 @@ protected:
     {
         return _T("OSPTDuiPage");
     }
+    // 外壳窗口盖住整个客户区：顶栏那条蓝带（按钮之外）仍要能拖动主窗体，
+    // 与外壳还在主窗原生控件里时 OnNcHitTest 的热区一致。
+    LRESULT OnNcHitTest(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled) override
+    {
+        if (!shellMode)
+        {
+            return WindowImplBase::OnNcHitTest(uMsg, wParam, lParam, bHandled);
+        }
+        POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ::ScreenToClient(m_hWnd, &pt);
+        if (pt.y >= 0 && pt.y < kTopBandHeight)
+        {
+            for (int i = 0; i < kNavCount; ++i)
+            {
+                if (pt.x >= kNavX[i] && pt.x < kNavX[i] + kNavWidth && pt.y >= kNavTop &&
+                    pt.y < kNavTop + kNavHeight)
+                {
+                    bHandled = TRUE;
+                    return HTCLIENT;
+                }
+            }
+            for (int i = 0; i < kWinBtnCount; ++i)
+            {
+                if (pt.x >= kWinBtnX[i] && pt.x < kWinBtnX[i] + kWinBtnWidth && pt.y >= kWinBtnTop &&
+                    pt.y < kWinBtnTop + kWinBtnHeight)
+                {
+                    bHandled = TRUE;
+                    return HTCLIENT;
+                }
+            }
+            bHandled = TRUE;
+            return HTCAPTION;
+        }
+        bHandled = TRUE;
+        return HTCLIENT;
+    }
+
     LRESULT HandleCustomMessage(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled) override
     {
+        if (uMsg == WM_NCLBUTTONDOWN && shellMode && wParam == HTCAPTION)
+        {
+            // 子窗口上按到「标题栏」：把这次拖动交给顶层窗口，否则主窗挪不动
+            ::SendMessageW(::GetAncestor(m_hWnd, GA_ROOT), WM_NCLBUTTONDOWN, HTCAPTION, lParam);
+            bHandled = TRUE;
+            return 0;
+        }
         if (uMsg == WM_TIMER && wParam == kSpinTimerId)
         {
             advanceSpin();
@@ -1504,12 +1639,12 @@ protected:
     void fillControls()
     {
         named.clear();
+        collectNames(m_PaintManager.GetRoot(), named);
         flat.assign(model == nullptr ? 0 : fieldCount(*model), nullptr);
         if (model == nullptr)
         {
             return;
         }
-        collectNames(m_PaintManager.GetRoot(), named);
         int index = 0;
         for (const Group& group : model->groups)
         {
@@ -1542,6 +1677,61 @@ protected:
                 ++index;
             }
         }
+    }
+
+    // 外壳 → XML。几何不随窗口缩放：主窗体是 800x540 固定尺寸对话框。
+    std::wstring buildShellXml() const
+    {
+        std::wstring xml;
+        xml.reserve(1024);
+        xml += L"<Window>";
+        xml += L"<Font id=\"0\" name=\"SimSun\" size=\"9\" default=\"true\"/>";
+        xml += L"<ScShell name=\"shell\">";
+        for (int i = 0; i < kNavCount; ++i)
+        {
+            xml += L"<ScNav name=\"nav";
+            xml += std::to_wstring(i);
+            xml += L"\" float=\"true\" pos=\"";
+            xml += std::to_wstring(kNavX[i]) + L"," + std::to_wstring(kNavTop) + L"," +
+                std::to_wstring(kNavX[i] + kNavWidth) + L"," + std::to_wstring(kNavTop + kNavHeight);
+            xml += L"\" glyph=\"";
+            xml += std::to_wstring(i);
+            xml += L"\"";
+            if (i == activeNav)
+            {
+                xml += L" active=\"true\"";
+            }
+            xml += L" text=\"";
+            if (i < static_cast<int>(navTitles.size()))
+            {
+                xml += attr(navTitles[static_cast<std::size_t>(i)]);
+            }
+            xml += L"\"/>";
+        }
+        for (int i = 0; i < kWinBtnCount; ++i)
+        {
+            xml += L"<ScNav name=\"winbtn";
+            xml += std::to_wstring(i);
+            xml += L"\" float=\"true\" pos=\"";
+            xml += std::to_wstring(kWinBtnX[i]) + L"," + std::to_wstring(kWinBtnTop) + L"," +
+                std::to_wstring(kWinBtnX[i] + kWinBtnWidth) + L"," +
+                std::to_wstring(kWinBtnTop + kWinBtnHeight);
+            xml += L"\" glyph=\"";
+            xml += std::to_wstring(i + 5);
+            xml += L"\"/>";
+        }
+        xml += L"<ScLabel name=\"StatusLeft\" float=\"true\" pos=\"36,";
+        xml += std::to_wstring(kFooterTop) + L",518," + std::to_wstring(kFooterTop + 16);
+        xml += L"\" salign=\"0\" text=\"";
+        xml += xmlValue(statusText);
+        xml += L"\"/>";
+        xml += L"<ScLabel name=\"Copyright\" float=\"true\" pos=\"524,";
+        xml += std::to_wstring(kFooterTop) + L",792," + std::to_wstring(kFooterTop + 16);
+        xml += L"\" salign=\"0\" text=\"";
+        xml += xmlValue(copyrightText);
+        xml += L"\"/>";
+        xml += L"</ScShell></Window>";
+        return xml;
     }
 
     // Page → XML。坐标 = DFM 坐标 × 缩放；组内控件叠加分组框原点 + 标题带 15px。
@@ -1898,6 +2088,86 @@ HWND DuiPageHost::tooltip() const
     return impl_ == nullptr ? nullptr : impl_->window->tooltip;
 }
 
+void DuiPageHost::setShellMode(bool on)
+{
+    if (impl_ != nullptr)
+    {
+        impl_->window->shellMode = on;
+    }
+}
+
+void DuiPageHost::setNavTitles(const std::vector<std::string>& titles)
+{
+    if (impl_ == nullptr)
+    {
+        return;
+    }
+    impl_->window->navTitles = titles;
+    for (int i = 0; i < kNavCount && i < static_cast<int>(titles.size()); ++i)
+    {
+        CControlUI* ctl = impl_->window->findByName(L"nav" + std::to_wstring(i));
+        if (ctl != nullptr)
+        {
+            ctl->SetText(toWide(titles[static_cast<std::size_t>(i)]).c_str());
+            ctl->Invalidate();
+        }
+    }
+}
+
+void DuiPageHost::setActiveNav(int navIndex)
+{
+    if (impl_ == nullptr)
+    {
+        return;
+    }
+    impl_->window->activeNav = navIndex;
+    for (int i = 0; i < kNavCount; ++i)
+    {
+        CControlUI* ctl = impl_->window->findByName(L"nav" + std::to_wstring(i));
+        if (ctl != nullptr)
+        {
+            static_cast<CScNavUI*>(ctl)->SetActive(i == navIndex);
+        }
+    }
+}
+
+void DuiPageHost::setStatusText(const std::wstring& text)
+{
+    if (impl_ == nullptr)
+    {
+        return;
+    }
+    impl_->window->statusText = text;
+    if (CControlUI* ctl = impl_->window->findByName(L"StatusLeft"))
+    {
+        ctl->SetText(text.c_str());
+        ctl->Invalidate();
+    }
+}
+
+void DuiPageHost::setCopyrightText(const std::wstring& text)
+{
+    if (impl_ == nullptr)
+    {
+        return;
+    }
+    impl_->window->copyrightText = text;
+    if (CControlUI* ctl = impl_->window->findByName(L"Copyright"))
+    {
+        ctl->SetText(text.c_str());
+        ctl->Invalidate();
+    }
+}
+
+DuiCtl DuiPageHost::find(const char* name) const
+{
+    if (impl_ == nullptr || name == nullptr)
+    {
+        return nullptr;
+    }
+    return impl_->window->findByName(toWide(name));
+}
+
 // ---------------------------------------------------------------- 控件门面
 
 namespace {
@@ -1961,7 +2231,7 @@ bool duiClick(DuiCtl control)
         }
         return true;
     }
-    if (cls == L"ScButton" || cls == L"ScCheck" || cls == L"ScOption")
+    if (cls == L"ScButton" || cls == L"ScCheck" || cls == L"ScOption" || cls == L"ScNav")
     {
         return ctl->Activate();
     }
@@ -2146,6 +2416,14 @@ const char* duiClass(DuiCtl control)
     if (cls == L"ScLabel")
     {
         return "ScLabel";
+    }
+    if (cls == L"ScNav")
+    {
+        return "ScNav";
+    }
+    if (cls == L"ScShell")
+    {
+        return "ScShell";
     }
     if (cls == L"ScButton")
     {

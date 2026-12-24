@@ -7,6 +7,15 @@
 
 ### Added
 
+- **冒烟测试补真实输入路径**（不走 dui 门面）：真鼠标消息弹出下拉弹层（ComboWnd）并
+  点选第 2 项回写模型、点编辑框建出原生 EditWnd 后 `WM_CHAR` 输入中英文并回写模型且
+  光标在末尾、`SetCursorPos` 悬停出 tooltip。
+- **外壳也迁到 duilib**：主窗不再有原生导航按钮 / 窗口按钮 / 页脚 static ——
+  外壳宿主窗口铺满 800x540，控件树是 `ScShell`（底色：蓝顶栏 + 过渡带 + 页脚线 +
+  品牌区 + 页脚蓝圆徽）+ 5 个 `ScNav` 导航项 + 4 个 `ScNav` 窗口按钮 + `ScLabel`
+  版本/版权行，画法全部复用 `skin.cpp`（`paintShellBackground` / `paintNavItem`）。
+  外壳与页面两个 duilib 宿主窗口重叠时，`--ui-shot` 按 Z 序从底往上 BitBlt（原先按
+  顶到底会把页面盖掉）。外壳像素与迁移前逐页比对 0.000%（`--ui-shot`）。
 - **UI 换肤框架改用 duilib（MIT，静态编入）**：按用户 2026-12-24 拍板，宪章 §1 的
   UI 决策从「Win32 + WTL 原生控件」改为 duilib；第三方登记见 `third_party/LICENSES.md`，
   上游源码以 GBK 原样入库（`third_party/duilib/`，`-text -eol` 逐字节保留 + MANIFEST sha256），
@@ -18,8 +27,8 @@
     再走原来的动作与联动；`PagePanel` 只剩「当前页 + 模型绑定」的壳，原生控件那一套
     （CStatic/CEdit/CComboBox/CListView/CProgressBarCtrl 的创建、OnCtlColor、OnDrawItem）
     整块删掉。`--ui-shot` 七张图与迁移前逐页比：差异 0.13%–2.67%（列表表头/字体渲染口径），
-    像素验收 37 项与冒烟 403 项全绿。外壳（5 个导航按钮 / 页脚 / 顶栏）与
-    TMFFUN/TTLMF/TSBOX/提示框仍是原生控件（不是页面，未在本轮范围）
+    像素验收 37 项与冒烟 403 项全绿。外壳已另行迁到 duilib（见上一条）；
+    TMFFUN/TTLMF/TSBOX/提示框四个对话框仍是原生控件
 - **SC 配置导入（设置段 + `.sc` 归档）**：`ospt --import-sc <Scset.ini|Scdata.sc> [--out cfg.json]`
   - 新增 `core/scimport`：按 12 月重构源码（`D:\dev\scpt\reconstructed`）的键表把
     `[System]` / `[Deploy]` / `[Sysprep]` / 模块节 / `Tasklist1..5` / `UserList` /

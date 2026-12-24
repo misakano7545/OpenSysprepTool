@@ -1,13 +1,11 @@
 // 主程序 UI 的窗口层（宪章 §8 M7b）
 //
-// 原生 Win32 标准控件 + WTL 薄封装：Tab 用 WC_TABCONTROL、标签用 static、
-// 勾选/单选/下拉/编辑框/进度条/列表都是系统标准类（comctl32 的 PROGRESS_CLASS、
-// SysListView32 也算系统标准控件）；没有一个控件是自绘的，也没有引入任何图片或
-// 字体资源（视觉完全自研 = 不做 SC 那种换肤）。
-//
-// 渲染是数据驱动的：PagePanel 按 Page/Group/Field 的 kind 决定用哪个控件类，
-// 控件消息再写回 Field，最后由 applyTo() 落到 core/config 的模型上。
-// 冒烟测试与窗口层放在同一个 TU：它需要直接按控件 ID 驱动它们。
+// 界面渲染已整体走 duilib（host/ui/dui_page.cpp）：七页内容与外壳（5 个导航项 /
+// 顶栏四枚窗口按钮 / 页脚两行 / 顶栏底色）都是 duilib 自绘控件（Sc*），画法在
+// skin.cpp。本文件只剩主窗（WS_POPUP 800x540）+ 两个 duilib 宿主窗口的创建、
+// 外壳/页面回传的动作落地、模型与配置读写、冒烟测试。
+// TMFFUN / TTLMF / TSBOX / TAPPMSGFORM 四个对话框仍是原生控件（在各自 TU 里）。
+// 冒烟测试与窗口层放在同一个 TU：它要直接驱动会话里的控件与状态。
 //
 // 按钮的安全性：本文件里所有按钮都不调用 ExitWindowsEx、不启动 sysprep、
 // 不执行 dism —— 冒烟测试会点一遍全部按钮，绝不能让机器真的重启或开始封装。
@@ -61,47 +59,11 @@ CAppModule _Module;
 namespace osp::ui {
 namespace {
 
-// ---------------------------------------------------------------- 控件 ID
-
-constexpr int kIdcStatus = 1002;
-constexpr int kIdcNavBase = 1200;    // 导航按钮：base + 序号（0..4）
-constexpr int kIdcWinBtnBase = 1310; // 顶栏右侧四枚窗口按钮：base + 序号（0..3）
-
-// ---------------------------------------------------------------- 外壳几何
+// ---------------------------------------------------------------- 外壳
 //
-// 严格照 SC 实测（不是估计）：2026-12-03 在虚拟机里用 EnumChildWindows 遍历
-// Scpt.exe 的活体窗口，拿到主窗体 TScmf 的完整子控件矩形，据此逐条还原：
-//
-//   TScmf                          800x540（无系统标题栏，整窗自绘）
-//   TMlSkinButton  32x26 @ y=0      x=669 / 702 / 735 / 768   ← 用户 / 菜单 / 最小化 / 关闭
-//   TMlSkinButton 100x78 @ y=23     x=16 / 122 / 228 / 334 / 440 ← 五个页面导航
-//   TMlSkinPageControl 800x398 @ y=107              ← 页面容器
-//   TMlSkinLabel 482x16 @ 36,516   「版本:3.0.0.178 [Windows 10 x64 桌面环境]」
-//   TMlSkinLabel 268x16 @ 524,516  「Copyright © ...」
-//   TMlSkinPanel 14x14  @ 16,517                    ← 版本行前的状态小图标
-//
-// 这几条是硬约束：挪一个像素就不再是 1:1。之前那版「左侧功能列 + 底栏四按钮」
-// 是照另一张参考图（Easy Sysprep）做的，与 SC 无关，已整体回退。
-constexpr int kNavCount = 5;
-constexpr int kNavX[kNavCount] = {16, 122, 228, 334, 440};
-constexpr int kNavTop = 23;
-constexpr int kNavWidth = 100;
-constexpr int kNavHeight = 78;
-constexpr int kTopBandHeight = 107;    // 顶栏（蓝底 + 导航）占到 y=106
-constexpr int kPageDesignWidth = 800;  // PageControl 宽
-constexpr int kPageDesignHeight = 398; // PageControl 高
-constexpr int kFooterRuleY = 506;      // 页脚上沿那条 1px 分隔线
-constexpr int kFooterTop = 516;        // 版本 / 版权行的上沿
-
-// 顶栏右侧四枚窗口按钮：SC 是 32x26、贴右缘、y=0，没有最大化
-constexpr int kWinBtnCount = 4;
-constexpr int kWinBtnX[kWinBtnCount] = {669, 702, 735, 768};
-constexpr int kWinBtnTop = 0;
-constexpr int kWinBtnWidth = 32;
-constexpr int kWinBtnHeight = 26;
-
-constexpr int kMainWindowWidth = 800;
-constexpr int kMainWindowHeight = 540;
+// 几何（导航 5 项 / 窗口按钮 4 枚 / 页脚两行 / 页面容器）定义在 dui_page.hpp：
+// 外壳与页面一样由 duilib 渲染（dui_page.cpp 的 ScShell / ScNav / ScLabel），
+// 主窗只负责挂窗口、转动作。
 
 // 分组框标题带高度：组内控件的 DFM Top 相对分组框**客户区**，
 // 而客户区从这条带子下沿才开始。实测值 15（SC 的 TMlSkinGroupBox）。
@@ -233,9 +195,18 @@ constexpr UINT kMsgPackFinish = WM_APP + 22;
 // 递归时把已累计的绝对偏移传下去，子控件的子控件才能摆对。
 void printWindowTree(HWND parent, HDC target, int parentAbsX, int parentAbsY, COLORREF pageBg)
 {
+    // GW_CHILD 给的是 Z 序**最上面**的子窗口，逐个 GW_HWNDNEXT 是往下走。这里要按
+    // 「底层先画、上层后画」的顺序 BitBlt，否则叠着的兄弟（外壳盖满整窗 + 页面容器
+    // 在上面）会反过来被底下的盖掉 —— 截出来页面整片消失。
+    std::vector<HWND> children;
     for (HWND child = ::GetWindow(parent, GW_CHILD); child != nullptr;
          child = ::GetWindow(child, GW_HWNDNEXT))
     {
+        children.push_back(child);
+    }
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+    {
+        HWND child = *it;
         if (::IsWindowVisible(child) == FALSE)
         {
             continue;
@@ -296,26 +267,15 @@ class MainFrame : public CWindowImpl<MainFrame>
 public:
     DECLARE_WND_CLASS(L"OSPTMainFrame")
 
-    // 外壳：SC 用 5 个 100x78 大按钮而不是页签控件（实测 Btn_sys 等在
-    // x=16/122/228/334/440、y=23）。页签控件已移除 —— 自绘外壳与页签条是两种外观，
-    // 留着它只会在版面里多出一条 SC 没有的东西。
-    CButton navButton[kNavCount];
+    // 外壳（导航 5 项 + 顶栏 4 枚窗口按钮 + 页脚两行 + 顶栏底色）走 duilib，
+    // 与页面同一个宿主；这里只留窗口与当前选中的导航序号。
+    DuiPageHost shellHost;
     int currentNav = 0;
     // 页脚左段的两半：当前页名与状态消息，合成一条显示
     std::string currentPageTitle;
     std::string statusText;
 
-    // 顶栏右侧四枚窗口按钮（实测 32x26 @ y=0, x=669/702/735/768）：
-    // 用户 / 菜单 / 最小化 / 关闭。SC 没有最大化钮 —— 窗口是固定尺寸的对话框。
-    CButton winButton[kWinBtnCount];
-
     PagePanel* panel = nullptr; // 由 OnCreate 创建，随窗口销毁
-    // 页脚左侧那行（版本 / 状态）。用 STATIC 而不是 STATUSCLASSNAME ——
-    // 后者不响应 WM_PRINT，离屏截图（--ui-shot）里会整条消失。
-    CStatic statusLeft;
-    CStatic statusLine;
-    // 页脚右侧版权行（实测 524,516 268x16）
-    CStatic footerCopyright;
 
     // 应用状态：页面表由配置模型构建，按钮动作可能改配置并重建页面
     config::Config cfg;
@@ -375,12 +335,7 @@ public:
     MESSAGE_HANDLER(kMsgRebuildPages, OnRebuildPages)
     MESSAGE_HANDLER(kMsgPackProgress, OnPackProgress)
     MESSAGE_HANDLER(kMsgPackFinish, OnPackFinish)
-    MESSAGE_HANDLER(WM_PRINTCLIENT, OnPrintClient)
-    // 外壳底色（蓝顶栏 / 过渡带 / 页脚徽标）只在 WM_ERASEBKGND 里画：
-    // 这一条漏了，--ui-shot 走 WM_PRINTCLIENT 是蓝的，而真窗口是白的 —— 用户看到的
-    // 就是「顶栏白底、没有页脚徽标」。WM_PRINTCLIENT 只在离屏截图时被调用。
     MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBackground)
-    MESSAGE_HANDLER(WM_CTLCOLORSTATIC, OnCtlColorStatic)
     MESSAGE_HANDLER(WM_NCPAINT, OnNcPaint)
     MESSAGE_HANDLER(WM_NCACTIVATE, OnNcActivate)
     MESSAGE_HANDLER(WM_NCHITTEST, OnNcHitTest)
@@ -416,13 +371,10 @@ public:
         }
         selectPageIndex(index);
         pumpForCapture(2);
-        // 走真实交互路径（点导航按钮），不直接碰 PagePanel —— 它在 MainFrame 之后才定义
-        if (index < kNavCount)
+        // 走真实交互路径（点导航项），不直接碰 PagePanel —— 它在 MainFrame 之后才定义
+        if (DuiCtl nav = navControl(index))
         {
-            if (HWND button = navButtonHandle(index))
-            {
-                ::SendMessageW(button, BM_CLICK, 0, 0);
-            }
+            duiClick(nav);
         }
         RECT client = {};
         ::GetClientRect(m_hWnd, &client);
@@ -430,73 +382,9 @@ public:
         pumpForCapture(4);
     }
 
-    // 状态条用窗口底色（BCU 那种灰条），内容区是白的
-    LRESULT OnCtlColorStatic(UINT, WPARAM wParam, LPARAM, BOOL&)
+    // 整个客户区被外壳子窗口盖住：主窗自己不画背景，省一次无用的填充
+    LRESULT OnEraseBackground(UINT, WPARAM, LPARAM, BOOL&)
     {
-        HDC dc = reinterpret_cast<HDC>(wParam);
-        ::SetBkMode(dc, TRANSPARENT);
-        ::SetTextColor(dc, skin::palette().text);
-        static HBRUSH pageBrush = ::CreateSolidBrush(skin::palette().pageBg);
-        return reinterpret_cast<LRESULT>(pageBrush);
-    }
-
-    // 外壳背景，逐条照 SC 实测：整窗白底；顶栏 0..106 是蓝底横带；
-    // 页脚从 y=516 起。三条边界都不加边框线 —— SC 那里靠色块分界，没有描边。
-    static void paintShell(HDC dc, const RECT& client)
-    {
-        const skin::Palette& p = skin::palette();
-
-        // 底色分三段，全部照 nav0_win.png 逐像素实测：
-        //   0..100    顶栏平涂蓝 (26,142,255)，不是渐变
-        //   101..129  由 (202,228,254) 一行行渐白到纯白（29 行实测表，见 skin.cpp）
-        //   130 起    纯白
-        // 这三段一起铺到底，页面容器与分组框再按行取同一份颜色，
-        // 否则那条淡蓝过渡会被打成一块生硬的白。
-        RECT white = {client.left, skin::kFadeBottom, client.right, client.bottom};
-        HBRUSH pageBrush = ::CreateSolidBrush(p.pageBg);
-        ::FillRect(dc, &white, pageBrush);
-        ::DeleteObject(pageBrush);
-
-        RECT fade = {client.left, skin::kBandHeight, client.right, skin::kFadeBottom};
-        skin::fillPageBackground(dc, fade, skin::kBandHeight);
-
-        RECT band = {client.left, client.top, client.right, skin::kBandHeight};
-        HBRUSH bandBrush = ::CreateSolidBrush(p.topBand);
-        ::FillRect(dc, &band, bandBrush);
-        ::DeleteObject(bandBrush);
-
-        // 页脚上沿那条 1px 分隔线：实测 y=506 通宽、色 (227,227,227)
-        skin::drawLine(dc, client.left, kFooterRuleY, client.right - 1, kFooterRuleY, RGB(0xE3, 0xE3, 0xE3));
-
-        // 顶栏右侧品牌区：SC 实测占 x 622..786, y 51..88（图形标 + 主标题 + 副标题），
-        // 位置照实测，品牌字样用本项目的名字（不搬 SC 的品牌）。
-        const RECT brand = {622, 50, 792, 90};
-        skin::paintBrand(dc, brand, L"OpenSysprepTool", L"sysprep tool");
-
-        // 页脚左侧蓝色圆徽（SC 实测 14x14 @ (16,517)）
-        const RECT badge = {16, 517, 30, 531};
-        skin::paintFooterBadge(dc, badge);
-    }
-
-    // 离屏截图用（--ui-shot）：同上，只填背景，子控件由 DefWindowProc 遍历
-    LRESULT OnPrintClient(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        RECT client = {};
-        ::GetClientRect(m_hWnd, &client);
-        paintShell(reinterpret_cast<HDC>(wParam), client);
-        return 0;
-    }
-
-    // 内容区刷白：所有自绘控件都假定自己坐在白色页面上（圆角外面露出来的那一圈）
-    LRESULT OnEraseBackground(UINT, WPARAM wParam, LPARAM, BOOL&)
-    {
-        if (wParam == 0)
-        {
-            return 1;
-        }
-        RECT client = {};
-        ::GetClientRect(m_hWnd, &client);
-        paintShell(reinterpret_cast<HDC>(wParam), client);
         return 1;
     }
 
@@ -536,12 +424,15 @@ public:
     void selectPageIndex(int pageIndex);
     // 同步导航按钮的选中态
     void refreshNavState();
-    // 导航按钮句柄（冒烟与 --ui-shot 用真实控件路径切换页面）
-    HWND navButtonHandle(int navIndex) const;
-    // 外壳排版：导航按钮按 DFM 坐标 + 页面面板铺满 + 页脚贴底
+    // 外壳控件令牌（冒烟与 --ui-shot 走真实点击路径切换页面）
+    DuiCtl navControl(int navIndex) const;
+    DuiCtl winControl(int winIndex) const;
+    // 外壳排版：外壳宿主铺满整窗 + 页面宿主铺页面容器
     void layoutShell();
-    // 外壳控件的字体：导航按钮、页脚、状态栏统一 9pt
-    void applyUiFontToShell();
+    // 建外壳宿主（导航 / 窗口按钮 / 页脚 / 顶栏底色）
+    bool createShell();
+    // 外壳点的动作：nav0..4 → 切页；winbtn0..3 → 用户 / 菜单 / 最小化 / 关闭
+    void onShell(const std::string& id);
     // 完成页：按结果显示成功/失败图与文案，并起倒计时
     void enterDonePage(bool success, const std::string& error);
     // 关机 / 重启（真的执行；冒烟测试只记录）
@@ -605,6 +496,11 @@ void onDuiComboCb(void* ctx, const std::string& id, int index)
 void onDuiListActionCb(void* ctx, const std::string& id, const std::string& action)
 {
     static_cast<MainFrame*>(ctx)->onDuiListAction(id, action);
+}
+
+void onShellCb(void* ctx, const std::string& id)
+{
+    static_cast<MainFrame*>(ctx)->onShell(id);
 }
 
 class PagePanel
@@ -1870,26 +1766,85 @@ bool MainFrame::startDeployment(std::string& error)
     return true;
 }
 
-HWND MainFrame::navButtonHandle(int navIndex) const
+DuiCtl MainFrame::navControl(int navIndex) const
 {
     if (navIndex < 0 || navIndex >= kNavCount)
     {
         return nullptr;
     }
-    return const_cast<CButton&>(navButton[navIndex]).m_hWnd;
+    return shellHost.find(("nav" + std::to_string(navIndex)).c_str());
+}
+
+DuiCtl MainFrame::winControl(int winIndex) const
+{
+    if (winIndex < 0 || winIndex >= kWinBtnCount)
+    {
+        return nullptr;
+    }
+    return shellHost.find(("winbtn" + std::to_string(winIndex)).c_str());
 }
 
 void MainFrame::refreshNavState()
 {
-    for (int i = 0; i < kNavCount; ++i)
+    // 选中态跟着「当前页」走：运行 / 完成页不属于任何导航项，
+    // 那时 5 个都不高亮，用户能看出「现在不在配置页」
+    shellHost.setActiveNav(currentNav);
+}
+
+bool MainFrame::createShell()
+{
+    DuiPageEvents events;
+    events.ctx = this;
+    events.onShell = &onShellCb;
+    if (!shellHost.create(m_hWnd, events))
     {
-        if (navButton[i].m_hWnd == nullptr)
+        return false;
+    }
+    shellHost.setShellMode(true);
+    std::vector<std::string> titles;
+    for (int i = 0; i < kNavCount && i < static_cast<int>(pages.size()); ++i)
+    {
+        titles.push_back(pages[static_cast<std::size_t>(i)].title);
+    }
+    shellHost.setNavTitles(titles);
+    shellHost.setActiveNav(currentNav);
+    shellHost.setCopyrightText(toWide(std::string("Copyright © OpenSysprepTool   GPL-3.0")));
+    return true;
+}
+
+void MainFrame::onShell(const std::string& id)
+{
+    if (id.rfind("nav", 0) == 0)
+    {
+        selectPageIndex(std::atoi(id.c_str() + 3));
+        return;
+    }
+    if (id.rfind("winbtn", 0) != 0)
+    {
+        return;
+    }
+    // 顶栏右侧四枚按钮，顺序照 SC 实测：用户 / 菜单 / 最小化 / 关闭
+    switch (std::atoi(id.c_str() + 6))
+    {
+    case 0: // 用户：SC 那里是账户入口，我们如实说明「暂未实现」
+        if (!powerActionsDryRun)
         {
-            continue;
+            osp::ui::showMessageDialog(
+                m_hWnd, "账户入口暂未实现。\n\n配置的打开 / 另存为在「菜单」里。", osp::ui::MessageKind::Info
+            );
         }
-        // 选中态跟着「当前页」走：运行 / 完成页不属于任何导航按钮，
-        // 那时 5 个按钮都不高亮，用户能看出「现在不在配置页」
-        skin::setNavActive(navButton[i].m_hWnd, i == currentNav);
+        break;
+    case 1: // 菜单：文件 / 工具 的下拉
+        showShellMenu();
+        break;
+    case 2: // 最小化
+        ::ShowWindow(m_hWnd, SW_MINIMIZE);
+        break;
+    case 3: // 关闭
+        SendMessageW(WM_CLOSE, 0, 0);
+        break;
+    default:
+        break;
     }
 }
 
@@ -2034,70 +1989,19 @@ void MainFrame::requestPowerAction(bool reboot)
 
 LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
 {
-    // 页面表先建好：导航按钮的标题就取页名（避免在循环里反复 pagesFromConfig）
+    // 页面表先建好：导航标题就取页名（避免在循环里反复 pagesFromConfig）
     pages = pagesFromConfig(cfg);
 
-    // 外壳：5 个 100x78 导航按钮（SC 的 Btn_sys/Btn_Targetsys/Btn_Task/Btn_deploy/Btn_prep）。
-    // 标题文字沿用我们自己的页名，SC 那 5 个按钮的 Caption 在 DFM 里是空的（纯图标），
-    // 只有图标没有文字的导航对第一次用的人等于猜谜，这里两者都给。
-    for (int i = 0; i < kNavCount; ++i)
+    // 外壳-host 先建（整窗大小），页面宿主后建（盖在 Y=107 起的页面容器上）。
+    // 两者都是 duilib 窗口：外壳是 ScShell / ScNav / ScLabel，页面是 ScPage 那一棵。
+    if (!createShell())
     {
-        const std::wstring caption = i < static_cast<int>(pages.size())
-            ? toWide(pages[static_cast<std::size_t>(i)].title)
-            : std::wstring();
-        navButton[i].Create(
-            m_hWnd,
-            rcDefault,
-            caption.c_str(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-            0,
-            static_cast<UINT>(kIdcNavBase + i)
-        );
-        skin::attachPaint(navButton[i].m_hWnd, skin::PaintRole::NavButton, i);
+        return -1;
     }
 
     panel = new PagePanel();
     panel->owner = this;
     panel->create(m_hWnd);
-
-    // 顶栏右侧四枚窗口按钮（实测 32x26 @ y=0, x=669/702/735/768）：
-    // 用户 / 菜单 / 最小化 / 关闭。按 SC 的排布，没有最大化 —— 它是固定尺寸对话框。
-    {
-        const wchar_t* captions[kWinBtnCount] = {L"", L"", L"", L""};
-        for (int i = 0; i < kWinBtnCount; ++i)
-        {
-            winButton[i].Create(
-                m_hWnd,
-                rcDefault,
-                captions[i],
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                0,
-                static_cast<UINT>(kIdcWinBtnBase + i)
-            );
-            skin::attachPaint(
-                winButton[i].m_hWnd, skin::PaintRole::NavButton, i + 5
-            ); // 5..8 = 用户/菜单/最小化/关闭
-        }
-    }
-
-    statusLine.Create(m_hWnd, rcDefault, nullptr, WS_CHILD, 0, kIdcStatus);
-    statusLeft.Create(
-        m_hWnd, rcDefault, L"就绪", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, 0, kIdcStatus + 1
-    );
-    footerCopyright.Create(
-        m_hWnd, rcDefault, L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_ENDELLIPSIS, 0, kIdcStatus + 4
-    );
-    {
-        // 全窗同一字体：页脚也要套，否则它们还是系统默认的宋体
-        const HFONT font = skin::uiFont();
-        if (font != nullptr)
-        {
-            ::SendMessageW(statusLeft.m_hWnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-            ::SendMessageW(footerCopyright.m_hWnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        }
-    }
-    skin::attachPaint(statusLeft.m_hWnd, skin::PaintRole::Status, 0);
-    skin::attachPaint(footerCopyright.m_hWnd, skin::PaintRole::Status, 1);
 
     // 菜单：只用系统标准菜单，配置的打开 / 另存为 / 退出，加一个与「封装体检」同源的立即体检
     if (HMENU menu = ::CreateMenu())
@@ -2126,14 +2030,10 @@ LRESULT MainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&)
         mainMenu.Attach(menu); // 交给窗口持有，随窗口一起销毁
     }
 
-    // 页脚：左「版本:... [环境]」、右「版权」。坐标照 SC 实测
-    // （482x16 @ 36,516 与 268x16 @ 524,516）。
-    setStatus("就绪");
-    // 268px 是 SC 版权行的实测宽度，容得下就这一行；不写 SC 的 SysCeo.com。
-    footerCopyright.SetWindowTextW(toWide(std::string("Copyright © OpenSysprepTool   GPL-3.0")).c_str());
-
-    applyUiFontToShell();
+    // 外壳与页面宿主按 DFM 实测坐标摆好后再建控件树（外壳树按客户区尺寸出）
     layoutShell();
+    shellHost.rebuild();
+    setStatus("就绪");
     selectPageIndex(0);
     updateTitle();
     return 0;
@@ -2242,11 +2142,12 @@ void MainFrame::showShellMenu()
     {
         return;
     }
-    RECT box = {};
-    ::GetWindowRect(winButton[1].m_hWnd, &box);
+    const RECT box = duiRect(winControl(1));
+    POINT anchor = {box.left, box.top};
+    ::ClientToScreen(m_hWnd, &anchor);
     // 按钮在顶栏，下拉必然往下弹（往上会跑出屏幕）
     const UINT flags = TPM_LEFTALIGN | TPM_RIGHTBUTTON;
-    ::TrackPopupMenu(mainMenu.m_hMenu, flags, box.left, box.top, 0, m_hWnd, nullptr);
+    ::TrackPopupMenu(mainMenu.m_hMenu, flags, anchor.x, anchor.y, 0, m_hWnd, nullptr);
 }
 
 void MainFrame::goToFirstPage()
@@ -2367,10 +2268,6 @@ static std::string environmentSummary()
 
 void MainFrame::refreshStatusLabel()
 {
-    if (statusLeft.m_hWnd == nullptr)
-    {
-        return;
-    }
     // SC 的页脚左段是「版本:3.0.0.178 [Windows 10 x64 桌面环境]」，恒定显示；
     // 它没有状态消息这一栏。我们保留状态能力，但按 SC 的语义排：
     // 平时就是版本行，只有在真有事发生时（部署中/失败/未保存）才在后面追一句，
@@ -2380,7 +2277,7 @@ void MainFrame::refreshStatusLabel()
     {
         line += "  ·  " + statusText;
     }
-    statusLeft.SetWindowTextW(toWide(line).c_str());
+    shellHost.setStatusText(toWide(line));
 }
 
 void MainFrame::applyAllPages()
@@ -2392,14 +2289,13 @@ void MainFrame::applyAllPages()
 void MainFrame::refreshPagesFromConfig()
 {
     pages = pagesFromConfig(cfg);
-    // 导航按钮的标题随页名更新（页名是稳定的，但换配置后仍以模型为准）
+    // 导航标题随页名更新（页名是稳定的，但换配置后仍以模型为准）
+    std::vector<std::string> titles;
     for (int i = 0; i < kNavCount && i < static_cast<int>(pages.size()); ++i)
     {
-        if (navButton[i].m_hWnd != nullptr)
-        {
-            ::SetWindowTextW(navButton[i].m_hWnd, toWide(pages[static_cast<std::size_t>(i)].title).c_str());
-        }
+        titles.push_back(pages[static_cast<std::size_t>(i)].title);
     }
+    shellHost.setNavTitles(titles);
     selectPageIndex(0);
     updateTitle();
 }
@@ -2499,42 +2395,7 @@ bool MainFrame::promptSaveConfigAs()
 LRESULT MainFrame::OnCommand(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
 {
     const int id = LOWORD(wParam);
-
-    // 导航按钮（BD_CLICKED，lParam 是按钮句柄）：切到对应页
-    if (id >= kIdcNavBase && id < kIdcNavBase + kNavCount && HIWORD(wParam) == BN_CLICKED)
-    {
-        selectPageIndex(id - kIdcNavBase);
-        return 0;
-    }
-
-    if (HIWORD(wParam) == BN_CLICKED && lParam != 0)
-    {
-        // 顶栏右侧四枚按钮，顺序照 SC 实测：用户 / 菜单 / 最小化 / 关闭
-        switch (id - kIdcWinBtnBase)
-        {
-        case 0: // 用户：SC 那里是账户入口，我们如实说明「暂未实现」
-            if (!powerActionsDryRun)
-            {
-                osp::ui::showMessageDialog(
-                    m_hWnd,
-                    "账户入口暂未实现。\n\n配置的打开 / 另存为在「菜单」里。",
-                    osp::ui::MessageKind::Info
-                );
-            }
-            return 0;
-        case 1: // 菜单：文件 / 工具 的下拉
-            showShellMenu();
-            return 0;
-        case 2: // 最小化
-            ::ShowWindow(m_hWnd, SW_MINIMIZE);
-            return 0;
-        case 3: // 关闭
-            SendMessageW(WM_CLOSE, 0, 0);
-            return 0;
-        default:
-            break;
-        }
-    }
+    // 导航项 / 窗口按钮的点击现在由 duilib 外壳回传（onShell），这里只剩菜单命令。
 
     if (HIWORD(wParam) == 0 && lParam == 0)
     {
@@ -2583,47 +2444,14 @@ LRESULT MainFrame::OnCommand(UINT, WPARAM wParam, LPARAM lParam, BOOL&)
 
 void MainFrame::layoutShell()
 {
-    RECT client = {};
-    ::GetClientRect(m_hWnd, &client);
-    const int width = client.right;
-    const int height = client.bottom;
-    if (width <= 0 || height <= 0)
+    // 外壳宿主铺满整窗客户区（800x540 固定尺寸对话框，不随窗口缩放）
+    if (HWND shell = shellHost.hwnd(); shell != nullptr)
     {
-        return;
-    }
-
-    // 五个页面导航：100x78 @ y=23，x=16/122/228/334/440（逐条照 SC 实测）
-    for (int i = 0; i < kNavCount; ++i)
-    {
-        if (navButton[i].m_hWnd == nullptr)
-        {
-            continue;
-        }
         ::SetWindowPos(
-            navButton[i], nullptr, kNavX[i], kNavTop, kNavWidth, kNavHeight, SWP_NOZORDER | SWP_NOACTIVATE
+            shell, nullptr, 0, 0, kMainWindowWidth, kMainWindowHeight, SWP_NOZORDER | SWP_NOACTIVATE
         );
     }
-
-    // 顶栏右侧四枚窗口按钮：32x26 @ y=0，x=669/702/735/768
-    for (int i = 0; i < kWinBtnCount; ++i)
-    {
-        if (winButton[i].m_hWnd == nullptr)
-        {
-            continue;
-        }
-        ::SetWindowPos(
-            winButton[i],
-            nullptr,
-            kWinBtnX[i],
-            kWinBtnTop,
-            kWinBtnWidth,
-            kWinBtnHeight,
-            SWP_NOZORDER | SWP_NOACTIVATE
-        );
-    }
-
-    // 页面容器：800x398 @ (0,107)。SC 是固定尺寸对话框，这里也不随窗口缩放 ——
-    // 窗口本身不允许改变大小，所以设计空间就是客户区。
+    // 页面容器：800x398 @ (0,107)
     if (panel != nullptr && panel->m_hWnd != nullptr)
     {
         ::SetWindowPos(
@@ -2635,41 +2463,6 @@ void MainFrame::layoutShell()
             kPageDesignHeight,
             SWP_NOZORDER | SWP_NOACTIVATE
         );
-    }
-
-    // 页脚两行：版本/状态 482x16 @ 36,516；版权 268x16 @ 524,516
-    if (statusLeft.m_hWnd != nullptr)
-    {
-        ::SetWindowPos(statusLeft.m_hWnd, nullptr, 36, kFooterTop, 482, 16, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if (footerCopyright.m_hWnd != nullptr)
-    {
-        ::SetWindowPos(
-            footerCopyright.m_hWnd, nullptr, 524, kFooterTop, 268, 16, SWP_NOZORDER | SWP_NOACTIVATE
-        );
-    }
-}
-
-void MainFrame::applyUiFontToShell()
-{
-    const HFONT font = skin::uiFont();
-    for (int i = 0; i < kNavCount; ++i)
-    {
-        if (navButton[i].m_hWnd != nullptr)
-        {
-            ::SendMessageW(navButton[i].m_hWnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        }
-    }
-    HWND shell[] = {
-        statusLeft.m_hWnd,
-        footerCopyright.m_hWnd,
-    };
-    for (HWND control : shell)
-    {
-        if (control != nullptr)
-        {
-            ::SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        }
     }
 }
 
@@ -2765,18 +2558,6 @@ void pumpMessages(int rounds)
         }
         Sleep(1);
     }
-}
-
-// 真实点导航按钮时，按钮会向父窗口发 WM_COMMAND(BN_CLICKED)。
-// 冒烟与 --ui-shot 都走这条，和用户手点完全同一条路径。
-void notifyNavClick(HWND frame, HWND button, int navIndex)
-{
-    ::SendMessageW(
-        frame,
-        WM_COMMAND,
-        MAKEWPARAM(static_cast<WORD>(kIdcNavBase + navIndex), static_cast<WORD>(BN_CLICKED)),
-        reinterpret_cast<LPARAM>(button)
-    );
 }
 
 // 一个页面上按这个页面的字段去驱动控件。
@@ -3069,39 +2850,33 @@ SmokeResult runSmokeTest(bool visible)
     std::string navDetail;
     for (int i = 0; i < kNavCount; ++i)
     {
-        HWND button = context.frame.navButtonHandle(i);
-        if (button == nullptr)
+        DuiCtl nav = context.frame.navControl(i);
+        if (nav == nullptr)
         {
             navDetail += "[" + std::to_string(i) + "]缺失 ";
             continue;
         }
         ++navFound;
-        RECT box = {};
-        ::GetWindowRect(button, &box);
+        const RECT box = duiRect(nav);
         const int width = box.right - box.left;
         const int height = box.bottom - box.top;
-        wchar_t caption[64] = {};
-        ::GetWindowTextW(button, caption, static_cast<int>(std::size(caption)));
+        const std::wstring caption = duiText(nav);
         // 图纸逐字：100x78。尺寸漂了说明排版没照 DFM 走
         context.record(
-            width == kNavWidth && height == kNavHeight && caption[0] != L'\0',
+            width == kNavWidth && height == kNavHeight && !caption.empty(),
             "导航按钮 " + std::to_string(i) + " 尺寸与文案符合图纸",
-            "size=" + std::to_string(width) + "x" + std::to_string(height) +
-                " caption=" + fromWide(std::wstring(caption))
+            "size=" + std::to_string(width) + "x" + std::to_string(height) + " caption=" + fromWide(caption)
         );
     }
     context.record(
         navFound == kNavCount, "五个导航按钮全部就位", "found=" + std::to_string(navFound) + " " + navDetail
     );
 
-    // 导航按钮必须是系统标准 Button 类（自绘是子类化接管绘制，不是自造窗口类）
-    if (HWND firstNav = context.frame.navButtonHandle(0); firstNav != nullptr)
+    // 外壳导航项与页面一样是 duilib 自绘控件（ScNav），不再挂在原生 Button 上
+    if (DuiCtl firstNav = context.frame.navControl(0); firstNav != nullptr)
     {
-        wchar_t className[64] = {};
-        ::GetClassNameW(firstNav, className, static_cast<int>(std::size(className)));
-        context.record(
-            std::wstring(className) == L"Button", "导航按钮是系统标准的 Button 类", fromWide(className)
-        );
+        const std::string className = duiClass(firstNav);
+        context.record(className == "ScNav", "导航项是 duilib ScNav 自绘控件", className);
         context.record(::GetModuleHandleW(L"comctl32.dll") != nullptr, "通用控件库 comctl32 已加载");
     }
 
@@ -3127,9 +2902,9 @@ SmokeResult runSmokeTest(bool visible)
             // 5/6（运行/完成）不属于导航，按程序里真实的 showPage 路径切。
             if (pageIndex < kNavCount)
             {
-                if (HWND button = context.frame.navButtonHandle(pageIndex); button != nullptr)
+                if (DuiCtl nav = context.frame.navControl(pageIndex))
                 {
-                    ::SendMessageW(button, BM_CLICK, 0, 0);
+                    duiClick(nav);
                 }
             }
             else
@@ -3408,9 +3183,9 @@ SmokeResult runSmokeTest(bool visible)
     if (panelHandle != nullptr)
     {
         const int deployIndex = 3; // pages 顺序：system/target/tasks/deploy/sysprep/run/done
-        if (HWND button = context.frame.navButtonHandle(deployIndex); button != nullptr)
+        if (DuiCtl nav = context.frame.navControl(deployIndex))
         {
-            ::SendMessageW(button, BM_CLICK, 0, 0);
+            duiClick(nav);
         }
         pumpMessages(3);
 
@@ -3483,9 +3258,9 @@ SmokeResult runSmokeTest(bool visible)
     if (panelHandle != nullptr)
     {
         const int tasksIndex = 2; // pages 顺序：system/target/tasks/deploy/sysprep/run/done
-        if (HWND button = context.frame.navButtonHandle(tasksIndex); button != nullptr)
+        if (DuiCtl nav = context.frame.navControl(tasksIndex))
         {
-            ::SendMessageW(button, BM_CLICK, 0, 0);
+            duiClick(nav);
         }
         pumpMessages(3);
 
@@ -3821,23 +3596,21 @@ SmokeResult runSmokeTest(bool visible)
         int winFound = 0;
         for (int i = 0; i < kWinBtnCount; ++i)
         {
-            HWND button = context.frame.winButton[i].m_hWnd;
+            DuiCtl button = context.frame.winControl(i);
             if (button == nullptr)
             {
                 winDetail += "[" + std::to_string(i) + "]缺失 ";
                 continue;
             }
             ++winFound;
-            RECT box = {};
-            ::GetWindowRect(button, &box);
+            // duiRect 是外壳窗口客户区坐标；外壳铺满整窗且原点 (0,0)，即主窗客户区坐标
+            const RECT box = duiRect(button);
             const int bw = box.right - box.left;
             const int bh = box.bottom - box.top;
-            POINT origin = {box.left, box.top};
-            ::MapWindowPoints(nullptr, handle, &origin, 1);
-            if (bw != kWinBtnWidth || bh != kWinBtnHeight || origin.x != kWinBtnX[i])
+            if (bw != kWinBtnWidth || bh != kWinBtnHeight || box.left != kWinBtnX[i] || box.top != kWinBtnTop)
             {
                 winDetail += "[" + std::to_string(i) + "]" + std::to_string(bw) + "x" + std::to_string(bh) +
-                    "@" + std::to_string(origin.x) + " ";
+                    "@" + std::to_string(box.left) + "," + std::to_string(box.top) + " ";
             }
         }
         context.record(
@@ -3851,21 +3624,20 @@ SmokeResult runSmokeTest(bool visible)
         int navGeomBad = 0;
         for (int i = 0; i < kNavCount; ++i)
         {
-            HWND button = context.frame.navButtonHandle(i);
-            if (button == nullptr)
-            {
-                continue;
-            }
-            RECT box = {};
-            ::GetWindowRect(button, &box);
-            POINT origin = {box.left, box.top};
-            ::MapWindowPoints(nullptr, handle, &origin, 1);
-            if ((box.right - box.left) != kNavWidth || (box.bottom - box.top) != kNavHeight ||
-                origin.x != kNavX[i] || origin.y != kNavTop)
+            DuiCtl nav = context.frame.navControl(i);
+            if (nav == nullptr)
             {
                 ++navGeomBad;
-                navGeomDetail += "[" + std::to_string(i) + "]" + std::to_string(origin.x) + "," +
-                    std::to_string(origin.y) + " " + std::to_string(box.right - box.left) + "x" +
+                navGeomDetail += "[" + std::to_string(i) + "]缺失 ";
+                continue;
+            }
+            const RECT box = duiRect(nav);
+            if ((box.right - box.left) != kNavWidth || (box.bottom - box.top) != kNavHeight ||
+                box.left != kNavX[i] || box.top != kNavTop)
+            {
+                ++navGeomBad;
+                navGeomDetail += "[" + std::to_string(i) + "]" + std::to_string(box.left) + "," +
+                    std::to_string(box.top) + " " + std::to_string(box.right - box.left) + "x" +
                     std::to_string(box.bottom - box.top) + " ";
             }
         }
@@ -3876,29 +3648,26 @@ SmokeResult runSmokeTest(bool visible)
             std::string footDetail;
             const struct
             {
-                HWND handle;
+                DuiCtl control;
                 int x;
                 int w;
                 const char* name;
             } footRows[] = {
-                {context.frame.statusLeft.m_hWnd, 36, 482, "版本行"},
-                {context.frame.footerCopyright.m_hWnd, 524, 268, "版权行"},
+                {context.frame.shellHost.find("StatusLeft"), 36, 482, "版本行"},
+                {context.frame.shellHost.find("Copyright"), 524, 268, "版权行"},
             };
             for (const auto& row : footRows)
             {
-                if (row.handle == nullptr)
+                if (row.control == nullptr)
                 {
                     footDetail += std::string(row.name) + "缺失 ";
                     continue;
                 }
-                RECT box = {};
-                ::GetWindowRect(row.handle, &box);
-                POINT origin = {box.left, box.top};
-                ::MapWindowPoints(nullptr, handle, &origin, 1);
-                if (origin.x != row.x || origin.y != kFooterTop || (box.right - box.left) != row.w)
+                const RECT box = duiRect(row.control);
+                if (box.left != row.x || box.top != kFooterTop || (box.right - box.left) != row.w)
                 {
-                    footDetail += std::string(row.name) + "=" + std::to_string(origin.x) + "," +
-                        std::to_string(origin.y) + " " + std::to_string(box.right - box.left) + " ";
+                    footDetail += std::string(row.name) + "=" + std::to_string(box.left) + "," +
+                        std::to_string(box.top) + " " + std::to_string(box.right - box.left) + " ";
                 }
             }
             context.record(footDetail.empty(), "页脚两行几何符合 SC 实测（36,516 与 524,516）", footDetail);
@@ -4018,9 +3787,17 @@ SmokeResult runSmokeTest(bool visible)
         const bool v6 = std::wstring(modulePath).find(L"WinSxS") != std::wstring::npos;
         context.record(v6, "控件使用 comctl32 v6 视觉样式（manifest 依赖生效）");
 
-        // 页面控件已迁到 duilib（不是原生 Button），探针改用外壳的导航按钮 ——
-        // 它仍是系统 Button 类，照样能证明 comctl32 v6 主题挂上了。
-        HWND firstButton = context.frame.navButtonHandle(0);
+        // 页面与外壳控件都迁到 duilib 了，主窗上没有原生 Button 可探；临时造一个标准
+        // Button 再摘掉主题离场 —— 它证明的是 manifest 的 comctl32 v6 依赖生效，
+        // 遗留的原生对话框（TMFFUN / TTLMF / TAPPMSGFORM）靠的就是这个。
+        HWND probe = ::CreateWindowExW(
+            0, L"Button", L"", WS_CHILD, 0, 0, 10, 10, handle, nullptr, ::GetModuleHandleW(nullptr), nullptr
+        );
+        const void* probeTheme = probe != nullptr ? ::GetWindowTheme(probe) : nullptr;
+        if (probe != nullptr)
+        {
+            ::DestroyWindow(probe);
+        }
         // 会话 0（vmtoolsd 拉起）、经典主题、Server Core 上 IsThemeActive()=0，
         // 这时按钮本来就不该有视觉样式 —— 那是环境的属性，不是程序的缺陷。
         // 但它也不能静默放过：有主题的会话里必须真的挂上，否则等于没验。
@@ -4036,10 +3813,9 @@ SmokeResult runSmokeTest(bool visible)
         else
         {
             context.record(
-                firstButton != nullptr && ::GetWindowTheme(firstButton) != nullptr,
+                probe != nullptr && probeTheme != nullptr,
                 "真实按钮挂上了视觉样式（GetWindowTheme 非空）",
-                firstButton == nullptr ? "导航按钮不存在"
-                                       : "IsThemeActive=" + std::to_string(::IsThemeActive())
+                probe == nullptr ? "临时按钮没建出来" : "IsThemeActive=" + std::to_string(::IsThemeActive())
             );
         }
     }

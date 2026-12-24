@@ -4,11 +4,13 @@
 //
 // 分工：ui_pages.cpp 仍是唯一的版面数据源（DFM 坐标 + 字段表）；本模块只负责
 // "Page → duilib 控件树" 的映射与交互回传；skin.cpp 仍负责所有画法。
-// 主窗体的外壳（5 个导航按钮 / 页脚 / 顶栏）不在这里 —— 它只有几个按钮和标签。
+// 外壳（5 个导航项 / 顶栏四枚窗口按钮 / 页脚两行 / 顶栏底色）也由这里渲染：
+// setShellMode(true) 后不绑 Page 模型，按 SC 实测几何出外壳控件树。
 
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 #include "ui.hpp"
 
@@ -27,7 +29,33 @@ struct DuiPageEvents
     void (*onEdit)(void* ctx, const std::string& controlId, const std::string& text) = nullptr;
     void (*onCombo)(void* ctx, const std::string& controlId, int index) = nullptr;
     void (*onListAction)(void* ctx, const std::string& controlId, const std::string& rowAction) = nullptr;
+    // 外壳控件（导航项 nav0..nav4、窗口按钮 winbtn0..winbtn3）的点击
+    void (*onShell)(void* ctx, const std::string& id) = nullptr;
 };
+
+// ---------------------------------------------------------------- 外壳几何
+//
+// 严格照 SC 实测（2026-12-03 活体窗口遍历 Scpt.exe 拿到的子控件矩形）：
+//   5 个导航块 100x78 @ y=23，x=16/122/228/334/440
+//   顶栏右侧 4 枚窗口按钮 32x26 @ y=0，x=669/702/735/768（无最大化）
+//   页脚分隔线 y=506；版本行 482x16 @ 36,516；版权行 268x16 @ 524,516
+constexpr int kNavCount = 5;
+constexpr int kNavX[kNavCount] = {16, 122, 228, 334, 440};
+constexpr int kNavTop = 23;
+constexpr int kNavWidth = 100;
+constexpr int kNavHeight = 78;
+constexpr int kWinBtnCount = 4;
+constexpr int kWinBtnX[kWinBtnCount] = {669, 702, 735, 768};
+constexpr int kWinBtnTop = 0;
+constexpr int kWinBtnWidth = 32;
+constexpr int kWinBtnHeight = 26;
+constexpr int kFooterRuleY = 506;
+constexpr int kFooterTop = 516;
+constexpr int kTopBandHeight = 107;    // 顶栏（蓝底 + 导航）占到 y=106
+constexpr int kPageDesignWidth = 800;  // 页面容器宽
+constexpr int kPageDesignHeight = 398; // 页面容器高
+constexpr int kMainWindowWidth = 800;
+constexpr int kMainWindowHeight = 540;
 
 class DuiPageHost
 {
@@ -52,6 +80,18 @@ public:
     DuiCtl controlAt(int flatIndex) const;
     // 悬停提示窗口（没挂上时为 nullptr）
     HWND tooltip() const;
+
+    // 外壳（duilib 自绘的顶栏/导航/窗口按钮/页脚标签）状态：
+    // 标题、当前选中导航、页脚状态行与版权行。改了以后下一次 rebuild 生效（窗口已建时
+    // 文本类会就地刷新，不重建整棵树）。
+    // 切到外壳模式后再 rebuild()：不绑 Page，出 nav0..4 / winbtn0..3 / StatusLeft / Copyright
+    void setShellMode(bool on);
+    void setNavTitles(const std::vector<std::string>& titles);
+    void setActiveNav(int navIndex);
+    void setStatusText(const std::wstring& text);
+    void setCopyrightText(const std::wstring& text);
+    // 按控件名找外壳控件（nav0..、winbtn0..、StatusLeft、Copyright）
+    DuiCtl find(const char* name) const;
 
 private:
     struct Impl;
