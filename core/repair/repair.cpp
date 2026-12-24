@@ -30,11 +30,43 @@ std::wstring toWide(const std::string& text)
     return wide;
 }
 
-// 跑一条命令行并等它结束。用 cmd.exe /c 是为了与用户在命令行里敲的效果一致：
-// 内建命令（powercfg 不是内建，但 del/mkdir 那类必须是）与带参数的形式都能用。
+// 命令行里不接受 cmd 会二次解释的字符：引号会破坏参数边界，
+// % 会在执行前被展开成环境变量（/v:off 只关 ! 展开）。控制字符同样拒绝。
+bool hasUnsafeCmdChars(const std::string& command)
+{
+    for (unsigned char ch : command)
+    {
+        if (ch == '"' || ch == '%' || ch < 0x20 || ch == 0x7f)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 跑一条命令行并等它结束。用 cmd.exe /d /s /v:off /c 是为了与用户在命令行里敲的
+// 效果一致：内建命令（powercfg 不是内建，但 del/mkdir 那类必须是）与带参数的形式
+// 都能用；/d 跳过 AutoRun 注册表命令，/v:off 关掉 !VAR! 展开，/s 按 cmd 规则统一
+// 处理最外层引号，命令正文整体用双引号包住。
 bool runCommand(const std::string& command, unsigned long& exitCode, std::string& error)
 {
-    const std::wstring line = L"cmd.exe /c " + toWide(command);
+    if (command.empty())
+    {
+        error = "命令为空";
+        return false;
+    }
+    if (hasUnsafeCmdChars(command))
+    {
+        error = "命令含不安全字符（引号/%/控制字符），拒绝执行：" + command;
+        return false;
+    }
+    const std::wstring wideCommand = toWide(command);
+    if (wideCommand.empty())
+    {
+        error = "命令无法转换为 UTF-16";
+        return false;
+    }
+    const std::wstring line = L"cmd.exe /d /s /v:off /c \"" + wideCommand + L"\"";
     std::wstring buffer(line.begin(), line.end());
     STARTUPINFOW startup = {};
     startup.cb = sizeof(startup);
