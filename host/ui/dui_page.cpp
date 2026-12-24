@@ -971,6 +971,9 @@ public:
     HWND tooltip = nullptr;
     std::deque<std::wstring> tooltipTexts;
     bool spinActive = false;
+    // 重建控件树期间（含 XML 属性落地：selected/checked 会触发 selectchanged）不回传事件 ——
+    // 那些通知是「按模型摆初始状态」，不是用户操作，回传会把 configDirty 污染成 true。
+    bool building = false;
 
     HWND windowHandle() const
     {
@@ -994,12 +997,14 @@ public:
         RECT client = {};
         ::GetClientRect(m_hWnd, &client);
         const std::wstring xml = buildXml(client.right, client.bottom);
+        building = true;
         CDialogBuilder builder;
         CControlUI* root = builder.Create(
             (LPCTSTR)xml.c_str(), _T("xml"), static_cast<IDialogBuilderCallback*>(this), &m_PaintManager
         );
         if (root == nullptr)
         {
+            building = false;
             return;
         }
         m_PaintManager.AttachDialog(root);
@@ -1007,6 +1012,7 @@ public:
         placeHiddenControls();
         refreshTooltip();
         updateSpinTimer();
+        building = false;
         ::InvalidateRect(m_hWnd, nullptr, TRUE);
         ::UpdateWindow(m_hWnd);
     }
@@ -1075,6 +1081,10 @@ public:
 
     void Notify(TNotifyUI& msg) override
     {
+        if (building)
+        {
+            return;
+        }
         CControlUI* sender = msg.pSender;
         if (sender == nullptr)
         {
