@@ -55,6 +55,31 @@ std::string normalizeImage(const std::string& image)
     return out;
 }
 
+// 用 Job 对象兜底清理子孙进程。Win7 上若当前进程已在不允许嵌套的 Job 里，
+// AssignProcessToJobObject 可能失败 —— 那种情况下仍退化为只终止直接子进程。
+HANDLE createChildJob()
+{
+    return ::CreateJobObjectW(nullptr, nullptr);
+}
+
+void assignChildJob(HANDLE job, HANDLE process)
+{
+    if (job != nullptr)
+    {
+        ::AssignProcessToJobObject(job, process);
+    }
+}
+
+void terminateChild(HANDLE job, HANDLE process)
+{
+    if (job != nullptr)
+    {
+        ::TerminateJobObject(job, 1);
+    }
+    ::TerminateProcess(process, 1);
+    ::WaitForSingleObject(process, 5000);
+}
+
 } // namespace
 
 std::vector<DriverPackage> scan(const std::string& utf8Dir, std::string& error)
@@ -368,7 +393,9 @@ std::string toJson(const Plan& plan)
     return root.dump(2) + "\n";
 }
 
-bool runCommand(const std::string& commandLine, std::uint32_t& exitCode, std::string& error)
+bool runCommand(
+    const std::string& commandLine, std::uint32_t& exitCode, std::string& error, std::uint32_t timeoutMs
+)
 {
     exitCode = 0;
     error.clear();
@@ -388,6 +415,7 @@ bool runCommand(const std::string& commandLine, std::uint32_t& exitCode, std::st
     startup.dwFlags = STARTF_USESHOWWINDOW;
     startup.wShowWindow = SW_HIDE;
 
+    HANDLE job = createChildJob();
     PROCESS_INFORMATION process = {};
     // 32 位进程直接写 C:\Windows\System32\<tool>.exe 会被 WOW64 静默重定向到
     // SysWOW64，而 bcdedit / dism / powercfg / net / sfc / wevtutil / vssadmin /
@@ -401,7 +429,7 @@ bool runCommand(const std::string& commandLine, std::uint32_t& exitCode, std::st
             nullptr,
             nullptr,
             FALSE,
-            0,
+            CREATE_SUSPENDED,
             nullptr,
             nullptr,
             &startup,
@@ -409,22 +437,66 @@ bool runCommand(const std::string& commandLine, std::uint32_t& exitCode, std::st
         ) == 0)
     {
         error = "CreateProcess 失败，GetLastError=" + std::to_string(GetLastError());
+        if (job != nullptr)
+        {
+            ::CloseHandle(job);
+        }
+        return false;
+    }
+    assignChildJob(job, process.hProcess);
+    if (::ResumeThread(process.hThread) == static_cast<DWORD>(-1))
+    {
+        error = "ResumeThread 失败，GetLastError=" + std::to_string(GetLastError());
+        terminateChild(job, process.hProcess);
+        ::CloseHandle(process.hThread);
+        ::CloseHandle(process.hProcess);
+        if (job != nullptr)
+        {
+            ::CloseHandle(job);
+        }
         return false;
     }
 
-    // 这类工具必须等它跑完 —— 不看退出码就往下走是没有意义的
-    WaitForSingleObject(process.hProcess, INFINITE);
+    // 这类工具必须等它跑完 —— 不看退出码就往下走是没有意义的。
+    // 但等待必须有上限：dism 等子进程一旦卡死，封装流程不能永远停在这里。
+    const DWORD wait =
+        ::WaitForSingleObject(process.hProcess, timeoutMs == 0 ? INFINITE : static_cast<DWORD>(timeoutMs));
+    const bool timedOut = wait == WAIT_TIMEOUT;
+    const bool waitFailed = wait == WAIT_FAILED;
+    const DWORD waitError = waitFailed ? ::GetLastError() : 0;
+    if (timedOut || waitFailed)
+    {
+        terminateChild(job, process.hProcess);
+    }
     DWORD code = 0;
-    GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    ::GetExitCodeProcess(process.hProcess, &code);
+    ::CloseHandle(process.hThread);
+    ::CloseHandle(process.hProcess);
+    if (job != nullptr)
+    {
+        ::CloseHandle(job);
+    }
 
     exitCode = code;
+    if (timedOut)
+    {
+        error = "命令执行超时（" + std::to_string(timeoutMs) + " ms），已终止子进程：" + commandLine;
+        return false;
+    }
+    if (waitFailed)
+    {
+        error = "WaitForSingleObject 失败，GetLastError=" + std::to_string(waitError);
+        return false;
+    }
     return true;
 }
 
 bool runCommandCaptured(
-    const std::string& commandLine, std::uint32_t& exitCode, std::string& output, std::string& error
+    const std::string& commandLine,
+    std::uint32_t& exitCode,
+    std::string& output,
+    std::string& error,
+    std::uint32_t timeoutMs
 )
 {
     exitCode = 0;
@@ -461,6 +533,7 @@ bool runCommandCaptured(
     std::vector<wchar_t> mutableCommandLine(wide.begin(), wide.end());
     mutableCommandLine.push_back(L'\0');
 
+    HANDLE job = createChildJob();
     PROCESS_INFORMATION process = {};
     // 同 runCommand：32 位进程必须关掉 WOW64 重定向才能找到 System32 下的 64 位工具
     win7::ScopedWow64FsRedirection redirect;
@@ -470,7 +543,7 @@ bool runCommandCaptured(
         nullptr,
         nullptr,
         TRUE,
-        CREATE_NO_WINDOW,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED,
         nullptr,
         nullptr,
         &startup,
@@ -482,25 +555,137 @@ bool runCommandCaptured(
     if (created == 0)
     {
         CloseHandle(readEnd);
+        if (job != nullptr)
+        {
+            ::CloseHandle(job);
+        }
         error = "CreateProcess 失败，GetLastError=" + std::to_string(GetLastError());
         return false;
     }
-
-    char buffer[4096] = {};
-    DWORD read = 0;
-    while (ReadFile(readEnd, buffer, sizeof(buffer), &read, nullptr) != 0 && read > 0)
+    assignChildJob(job, process.hProcess);
+    if (::ResumeThread(process.hThread) == static_cast<DWORD>(-1))
     {
-        output.append(buffer, read);
+        error = "ResumeThread 失败，GetLastError=" + std::to_string(GetLastError());
+        terminateChild(job, process.hProcess);
+        CloseHandle(readEnd);
+        ::CloseHandle(process.hThread);
+        ::CloseHandle(process.hProcess);
+        if (job != nullptr)
+        {
+            ::CloseHandle(job);
+        }
+        return false;
+    }
+
+    // 不能像旧实现那样先阻塞 ReadFile 再 Wait：子进程一挂，管道不关，就永久卡死。
+    // 改成边等进程边用 PeekNamedPipe 非阻塞地收输出，并给整个等待设截止时间。
+    const ULONGLONG startedAt = ::GetTickCount64();
+    bool timedOut = false;
+    bool waitFailed = false;
+    DWORD waitError = 0;
+    for (;;)
+    {
+        for (;;)
+        {
+            DWORD available = 0;
+            if (::PeekNamedPipe(readEnd, nullptr, 0, nullptr, &available, nullptr) == 0 || available == 0)
+            {
+                break;
+            }
+            char buffer[4096] = {};
+            const DWORD want = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
+            DWORD got = 0;
+            if (::ReadFile(readEnd, buffer, want, &got, nullptr) == 0 || got == 0)
+            {
+                break;
+            }
+            output.append(buffer, got);
+        }
+
+        const DWORD state = ::WaitForSingleObject(process.hProcess, 0);
+        if (state == WAIT_OBJECT_0)
+        {
+            // 进程已退出：把管道里剩下的输出读干净再走
+            for (;;)
+            {
+                DWORD available = 0;
+                if (::PeekNamedPipe(readEnd, nullptr, 0, nullptr, &available, nullptr) == 0 || available == 0)
+                {
+                    break;
+                }
+                char buffer[4096] = {};
+                const DWORD want =
+                    available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
+                DWORD got = 0;
+                if (::ReadFile(readEnd, buffer, want, &got, nullptr) == 0 || got == 0)
+                {
+                    break;
+                }
+                output.append(buffer, got);
+            }
+            break;
+        }
+        if (state == WAIT_FAILED)
+        {
+            waitFailed = true;
+            waitError = ::GetLastError();
+            break;
+        }
+
+        DWORD waitSlice = 100;
+        if (timeoutMs != 0)
+        {
+            const ULONGLONG elapsed = ::GetTickCount64() - startedAt;
+            if (elapsed >= timeoutMs)
+            {
+                timedOut = true;
+                break;
+            }
+            const ULONGLONG remaining = timeoutMs - elapsed;
+            if (remaining < waitSlice)
+            {
+                waitSlice = static_cast<DWORD>(remaining);
+            }
+            if (waitSlice == 0)
+            {
+                waitSlice = 1;
+            }
+        }
+        const DWORD waited = ::WaitForSingleObject(process.hProcess, waitSlice);
+        if (waited == WAIT_FAILED)
+        {
+            waitFailed = true;
+            waitError = ::GetLastError();
+            break;
+        }
+    }
+
+    if (timedOut || waitFailed)
+    {
+        terminateChild(job, process.hProcess);
     }
     CloseHandle(readEnd);
 
-    WaitForSingleObject(process.hProcess, INFINITE);
     DWORD code = 0;
-    GetExitCodeProcess(process.hProcess, &code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    ::GetExitCodeProcess(process.hProcess, &code);
+    ::CloseHandle(process.hThread);
+    ::CloseHandle(process.hProcess);
+    if (job != nullptr)
+    {
+        ::CloseHandle(job);
+    }
 
     exitCode = code;
+    if (timedOut)
+    {
+        error = "命令执行超时（" + std::to_string(timeoutMs) + " ms），已终止子进程：" + commandLine;
+        return false;
+    }
+    if (waitFailed)
+    {
+        error = "WaitForSingleObject 失败，GetLastError=" + std::to_string(waitError);
+        return false;
+    }
     return true;
 }
 

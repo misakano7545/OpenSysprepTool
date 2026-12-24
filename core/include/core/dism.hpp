@@ -75,15 +75,27 @@ std::string toJson(const Plan& plan);
 // M6 共用的 CreateProcess 封装：启动一条命令行并等它结束。
 // 放在 dism 模块里是因为 M6 只允许改 core/dism、core/srsinject、core/sysprep 三个目录，
 // 而 dism 与 sysprep 都要用它。绝不使用 system()。
-// 返回 false 表示启动失败；启动成功则 exitCode 是子进程退出码。
-bool runCommand(const std::string& commandLine, std::uint32_t& exitCode, std::string& error);
+// 返回 false 表示启动失败或等待超时（超时会终止子进程并清理句柄）；
+// 启动成功且正常结束时 exitCode 是子进程退出码。
+// timeoutMs 默认 30 分钟（覆盖 DISM 这类长任务）；0 表示不设超时（不推荐）。
+bool runCommand(
+    const std::string& commandLine,
+    std::uint32_t& exitCode,
+    std::string& error,
+    std::uint32_t timeoutMs = 30u * 60u * 1000u
+);
 
 // 同上，但把子进程的 stdout+stderr 一起收回来。
 // 用于「先读旧值再改」的场合（bcdedit 的启动菜单超时）与需要解析工具输出的检查
 // （fsutil dirty query）。输出按原始字节返回，不做编码转换 —— 调用方只解析
 // ASCII 关键字与数字，所以中文系统的 GBK 输出不影响判定。
+// 等待同样受 timeoutMs 限制（默认 5 分钟），超时会终止子进程并返回 false。
 bool runCommandCaptured(
-    const std::string& commandLine, std::uint32_t& exitCode, std::string& output, std::string& error
+    const std::string& commandLine,
+    std::uint32_t& exitCode,
+    std::string& output,
+    std::string& error,
+    std::uint32_t timeoutMs = 5u * 60u * 1000u
 );
 
 } // namespace osp::dism
