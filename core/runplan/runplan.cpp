@@ -8,12 +8,14 @@
 #include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "core/md5.hpp"
 #include "core/sysinfo.hpp"
 
 namespace osp::runplan {
@@ -215,6 +217,52 @@ std::string quote(const std::string& value)
     return "\"" + value + "\"";
 }
 
+// reg.exe 由 CreateProcess 直接拉起，按 CRT 规则解析参数：路径末尾的反斜杠
+// 若原样放在闭合引号前会把引号转义掉，必须成对写成 \\"。
+// cmd 内建命令（del/rd）不吃这套转义，仍用 quote()。
+std::string quoteCrt(const std::string& value)
+{
+    std::string out = "\"";
+    std::size_t backslashes = 0;
+    for (unsigned char ch : value)
+    {
+        if (ch == '\\')
+        {
+            ++backslashes;
+            continue;
+        }
+        if (ch == '"')
+        {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+            backslashes = 0;
+            continue;
+        }
+        out.append(backslashes, '\\');
+        backslashes = 0;
+        out.push_back(static_cast<char>(ch));
+    }
+    out.append(backslashes * 2, '\\');
+    out.push_back('"');
+    return out;
+}
+
+bool hasUnsafePathChars(const std::string& path, bool forCmd)
+{
+    for (unsigned char ch : path)
+    {
+        if (ch == '"' || ch == '\r' || ch == '\n' || ch < 0x20)
+        {
+            return true;
+        }
+        if (forCmd && ch == '%')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------- 命令行
 
 std::string buildCommandLine(TaskType type, const std::string& path, const std::string& arguments)
@@ -224,17 +272,29 @@ std::string buildCommandLine(TaskType type, const std::string& path, const std::
     case TaskType::Run:
         return arguments.empty() ? path : path + " " + arguments;
     case TaskType::ImportReg:
-        return "reg.exe import " + quote(path);
+        return "reg.exe import " + quoteCrt(path);
     case TaskType::RemoveFile:
-        return "cmd /c del /f /q " + quote(path);
+        // cmd /s /c 会剥掉最外层引号；路径再用双引号包住，% 不可安全转义所以由 build 拒绝。
+        return "cmd /d /s /v:off /c \"del /f /q " + quote(path) + "\"";
     case TaskType::RemoveDir:
-        return "cmd /c rd /s /q " + quote(path);
+        return "cmd /d /s /v:off /c \"rd /s /q " + quote(path) + "\"";
     }
     return path;
 }
 
 std::uint32_t timeoutMsOf(int waitSeconds)
 {
+    if (waitSeconds <= 0)
+    {
+        return 0;
+    }
+    // 结果存入 int 的 timeoutMs（并序列化给部署阶段当 DWORD 用），
+    // 秒数过大乘 1000 会溢出成负数；上限截到 INT_MAX 毫秒。
+    const int maxSeconds = std::numeric_limits<int>::max() / 1000;
+    if (waitSeconds > maxSeconds)
+    {
+        waitSeconds = maxSeconds;
+    }
     return static_cast<std::uint32_t>(waitSeconds) * 1000u;
 }
 
@@ -802,13 +862,15 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
         plan.error = "deploy.verifyIntegrity 已开启，但 deploy.tamperFiles 为空 —— 没有可校验的文件";
         return plan;
     }
-    for (const auto& entry : plan.checks.tamperFiles)
+    for (auto& entry : plan.checks.tamperFiles)
     {
-        if (entry.md5.size() != 32)
+        const std::string normalized = osp::crypto::normalizeMd5Hex(entry.md5);
+        if (normalized.empty())
         {
             plan.error = "防篡改条目的 MD5 必须是 32 位十六进制：" + entry.path;
             return plan;
         }
+        entry.md5 = normalized; // 大写/带空白旧配置也能校验通过，输出统一为小写
     }
     if (plan.checks.hijackMode != "continue" && plan.checks.hijackMode != "terminate")
     {
@@ -966,6 +1028,13 @@ PlanResult build(const osp::config::Config& cfg, const DriveTable& drives)
 
         for (const auto& [path, drive] : resolved)
         {
+            const bool cmdTask = type == TaskType::RemoveFile || type == TaskType::RemoveDir;
+            if (hasUnsafePathChars(path, cmdTask))
+            {
+                plan.error = std::string("路径含不安全字符（引号/控制符") + (cmdTask ? "/%" : "") +
+                    "），拒绝生成命令：" + path;
+                return plan;
+            }
             ResolvedTask item;
             item.index = static_cast<int>(target.tasks.size()) + 1;
             item.type = type;
