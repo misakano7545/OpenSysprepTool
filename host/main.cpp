@@ -447,6 +447,37 @@ std::string toUtf8(const std::filesystem::path& path)
     return std::string(reinterpret_cast<const char*>(u8.c_str()), u8.size());
 }
 
+// 按 Windows 命令行（CommandLineToArgvW / CRT）规则给单个参数加引号：
+// 反斜杠只有紧挨着双引号之前或位于参数末尾时才需要成对，其余原样保留。
+// CreateProcess 直接拉起 curl.exe（不经过 cmd），这样传 URL 与临时载荷路径
+// 不会被空格、& 或其他字符拆成第二个参数。
+std::string quoteCrtArg(const std::string& arg)
+{
+    std::string out = "\"";
+    std::size_t backslashes = 0;
+    for (unsigned char ch : arg)
+    {
+        if (ch == '\\')
+        {
+            ++backslashes;
+            continue;
+        }
+        if (ch == '"')
+        {
+            out.append(backslashes * 2 + 1, '\\');
+            out.push_back('"');
+            backslashes = 0;
+            continue;
+        }
+        out.append(backslashes, '\\');
+        backslashes = 0;
+        out.push_back(static_cast<char>(ch));
+    }
+    out.append(backslashes * 2, '\\');
+    out.push_back('"');
+    return out;
+}
+
 bool writeTextFile(const std::string& utf8Path, const std::string& text, std::string& error)
 {
     const std::filesystem::path path = osp::win7::pathFromUtf8(utf8Path);
@@ -1141,6 +1172,12 @@ int runSysprep(int argc, char** argv)
             // 共享文件夹在部分 guest 上不可写，再给一条 TCP 通道：
             // 把结果 POST 到指定 URL（宿主上起个监听即可）。
             notifyUrl = value("--notify");
+            std::string notifyError;
+            if (!osp::sysprep::validateNotifyUrl(notifyUrl, notifyError))
+            {
+                std::printf("%s\n", notifyError.c_str());
+                return 2;
+            }
         }
         else if (arg == "--audit")
         {
@@ -1292,29 +1329,51 @@ int runSysprep(int argc, char** argv)
     // 用系统自带 curl.exe，避免自己实现 HTTP。
     if (!notifyUrl.empty())
     {
-        // 载荷先落盘：curl 用 --data-binary @file 读，避免命令行转义问题
-        std::string payloadPath = reportPath.empty() ? std::string("C:\\Windows\\Temp\\ospt_notify.json")
-                                                     : reportPath + ".notify.json";
-        std::string writeError;
-        if (!writeTextFile(payloadPath, osp::sysprep::runResultJson(outcome), writeError))
+        // 载荷先落到 %TEMP% 下由系统生成的唯一文件（GetTempFileName 原子占位，
+        // 避免固定文件名被预置/符号链接抢跑，并把带凭据信息的结果留在固定位置）；
+        // curl 用 --data-binary @file 读。无论写盘或发送成败，退出前都删掉这个临时文件。
+        std::wstring tempDir(MAX_PATH + 1, L'\0');
+        const DWORD tempLength = ::GetTempPathW(static_cast<DWORD>(tempDir.size()), tempDir.data());
+        std::wstring tempFile(MAX_PATH + 1, L'\0');
+        const DWORD tempFileLength = tempLength == 0 || tempLength >= tempDir.size()
+            ? 0
+            : ::GetTempFileNameW(tempDir.c_str(), L"osp", 0, tempFile.data());
+        if (tempFileLength == 0)
         {
-            std::printf("notify 载荷写盘失败：%s\n", writeError.c_str());
+            std::printf("notify 临时载荷文件创建失败：GetLastError=%lu\n", ::GetLastError());
         }
         else
         {
-            const std::string curl =
-                "C:\\Windows\\System32\\curl.exe -s -m 20 -X POST -H \"Content-Type: application/json\""
-                " --data-binary @\"" +
-                payloadPath + "\" \"" + notifyUrl + "\"";
-            std::uint32_t code = 0;
-            std::string runError;
-            if (!osp::dism::runCommand(curl, code, runError))
+            tempFile.resize(tempFileLength);
+            const std::string payloadPath = toUtf8(std::filesystem::path(tempFile));
+            std::string writeError;
+            if (!writeTextFile(payloadPath, osp::sysprep::runResultJson(outcome), writeError))
             {
-                std::printf("notify 失败：%s\n", runError.c_str());
+                std::printf("notify 载荷写盘失败：%s\n", writeError.c_str());
             }
             else
             {
-                std::printf("notify 已发送（curl 退出码 %u）\n", code);
+                // --disable 忽略用户目录里的 .curlrc（防止被注入默认参数），
+                // --globoff 关掉 URL 的 []/{} 通配，-- 明确终止选项，URL 只能当位置参数。
+                const std::string curl = quoteCrtArg("C:\\Windows\\System32\\curl.exe") +
+                    " --disable --silent --show-error --globoff --max-time 20"
+                    " --output NUL --request POST --header " +
+                    quoteCrtArg("Content-Type: application/json") + " --data-binary " +
+                    quoteCrtArg("@" + payloadPath) + " -- " + quoteCrtArg(notifyUrl);
+                std::uint32_t code = 0;
+                std::string runError;
+                if (!osp::dism::runCommand(curl, code, runError))
+                {
+                    std::printf("notify 失败：%s\n", runError.c_str());
+                }
+                else
+                {
+                    std::printf("notify 已发送（curl 退出码 %u）\n", code);
+                }
+            }
+            if (::DeleteFileW(tempFile.c_str()) == 0)
+            {
+                std::printf("notify 临时载荷清理失败：GetLastError=%lu\n", ::GetLastError());
             }
         }
     }
