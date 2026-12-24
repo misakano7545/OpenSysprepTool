@@ -1065,6 +1065,55 @@ static bool isElevated()
     return ok != 0 && elevation.TokenIsElevated != 0;
 }
 
+// 提权重启时把每个参数都包成引号：既满足子进程 CRT 的参数解析（尾随反斜杠
+// 要成对），也满足 cmd /c 的引号规则。要经过 cmd 的场合直接拒绝内嵌引号、
+// 换行与 %（cmd 在双引号内仍会展开 %VAR%，没法可靠转义）。
+static bool quoteElevationArg(const std::wstring& arg, bool cmdSafe, std::wstring& out)
+{
+    if (arg.find_first_of(L"\r\n") != std::wstring::npos)
+    {
+        return false;
+    }
+    if (cmdSafe && arg.find_first_of(L"\"%") != std::wstring::npos)
+    {
+        return false;
+    }
+    out = L"\"";
+    for (std::size_t i = 0; i < arg.size();)
+    {
+        std::size_t backslashes = 0;
+        while (i < arg.size() && arg[i] == L'\\')
+        {
+            ++backslashes;
+            ++i;
+        }
+        if (i == arg.size())
+        {
+            out.append(backslashes * 2, L'\\');
+            break;
+        }
+        if (arg[i] == L'"')
+        {
+            out.append(backslashes * 2, L'\\');
+            out += L"\\\"";
+            ++i;
+        }
+        else
+        {
+            out.append(backslashes, L'\\');
+            out += arg[i];
+            ++i;
+        }
+    }
+    out += L"\"";
+    return true;
+}
+
+static bool isCmdSafeLiteral(const std::wstring& text)
+{
+    return text.find_first_of(L"\"\r\n%") == std::wstring::npos;
+}
+
 // 未提权时用 runas 重启，等待并返回真实退出码；控制台输出经临时文件回传。
 static int relaunchElevatedAndWait(int argc, char** argv)
 {
@@ -1082,29 +1131,44 @@ static int relaunchElevatedAndWait(int argc, char** argv)
         }
         const char* a = argv[i];
         const int wlen = ::MultiByteToWideChar(CP_UTF8, 0, a, -1, nullptr, 0);
+        if (wlen <= 0)
+        {
+            std::fprintf(stderr, "提权失败：参数编码无法转换为 UTF-16\n");
+            return -2;
+        }
         std::wstring wa(static_cast<size_t>(wlen - 1), L'\0');
         ::MultiByteToWideChar(CP_UTF8, 0, a, -1, wa.data(), wlen);
-        if (wa.find(L' ') != std::wstring::npos || wa.find(L'"') != std::wstring::npos)
+        std::wstring quoted;
+        if (!quoteElevationArg(wa, !wantsUi, quoted))
         {
-            std::wstring escaped = L"\"";
-            for (wchar_t c : wa)
-            {
-                escaped += (c == L'"') ? L"\\\"" : std::wstring(1, c);
-            }
-            escaped += L'"';
-            wa = std::move(escaped);
+            std::fprintf(stderr, "提权失败：参数含无法安全传递的字符（引号/换行/%%）\n");
+            return -2;
         }
-        args += wa;
+        args += quoted;
     }
 
     wchar_t exePath[MAX_PATH] = {};
-    ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (::GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0)
+    {
+        std::fprintf(stderr, "提权失败：无法取得自身程序路径\n");
+        return -2;
+    }
     wchar_t tempDir[MAX_PATH] = {};
     wchar_t logPath[MAX_PATH] = {};
-    ::GetTempPathW(MAX_PATH, tempDir);
-    ::GetTempFileNameW(tempDir, L"osp", 0, logPath);
-    const std::wstring command = L"/d /s /c \"\"" + std::wstring(exePath) + L"\" " + args + L" > \"" +
-        std::wstring(logPath) + L"\" 2>&1\"";
+    if (::GetTempPathW(MAX_PATH, tempDir) == 0 || ::GetTempFileNameW(tempDir, L"osp", 0, logPath) == 0)
+    {
+        std::fprintf(stderr, "提权失败：无法创建临时输出文件\n");
+        return -2;
+    }
+    if (!isCmdSafeLiteral(exePath) || !isCmdSafeLiteral(logPath))
+    {
+        ::DeleteFileW(logPath);
+        std::fprintf(stderr, "提权失败：程序路径/日志路径含 cmd 无法安全传递的字符\n");
+        return -2;
+    }
+    const std::wstring inner =
+        L"\"" + std::wstring(exePath) + L"\" " + args + L" > \"" + std::wstring(logPath) + L"\" 2>&1";
+    const std::wstring command = L"/d /s /v:off /c \"" + inner + L"\"";
 
     SHELLEXECUTEINFOW sei = {};
     sei.cbSize = sizeof(sei);
