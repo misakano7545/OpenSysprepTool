@@ -122,9 +122,9 @@ def command_line(task_type: str, path: str, arguments: str) -> str:
     if task_type == "reg":
         return f'reg.exe import "{path}"'
     if task_type == "deleteFile":
-        return f'cmd /c del /f /q "{path}"'
+        return f'cmd /d /s /v:off /c "del /f /q "{path}""'
     if task_type == "deleteDir":
-        return f'cmd /c rd /s /q "{path}"'
+        return f'cmd /d /s /v:off /c "rd /s /q "{path}""'
     return path
 
 
